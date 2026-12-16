@@ -14,6 +14,7 @@ import {
   Trash2,
   HardDrive,
   Loader2,
+  AudioLines,
 } from 'lucide-react';
 import { cyberAudio } from '../utils/audio';
 import { safeGetItem, safeSetItem, safeRemoveItem } from '../utils/storage';
@@ -36,6 +37,7 @@ interface ChatInputProps {
   onToggleLocation?: () => void;
   onDismissLocationError?: () => void;
   onInputFocus?: () => void;
+  onOpenLiveVoice?: () => void;
   isKeyboardOpen?: boolean;
   theme?: ThemeMode;
 }
@@ -52,6 +54,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onToggleLocation,
   onDismissLocationError,
   onInputFocus,
+  onOpenLiveVoice,
   isKeyboardOpen = false,
   theme = 'cyber',
 }) => {
@@ -919,7 +922,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               >
                 <Square className="w-4 h-4 fill-current" />
               </button>
-            ) : (
+            ) : input.trim().length > 0 || attachments.length > 0 || isKeyboardOpen ? (
               <button
                 type="button"
                 onClick={handleSend}
@@ -936,6 +939,19 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 ) : (
                   <Send className="w-4 h-4" />
                 )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  cyberAudio.playVoice();
+                  onOpenLiveVoice?.();
+                }}
+                disabled={isLoading}
+                className={`p-2.5 rounded-xl flex items-center justify-center transition-all duration-200 shrink-0 hover:scale-105 active:scale-95 ${colors.sendBtn}`}
+                title="Conversa em tempo real por voz"
+              >
+                <AudioLines className="w-4 h-4" />
               </button>
             )}
           </div>

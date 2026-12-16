@@ -51,6 +51,7 @@ interface ChatMessageProps {
   reminders?: Reminder[];
   isBusy?: boolean;
   isStreaming?: boolean;
+  isHighlighted?: boolean;
   textSize?: 'small' | 'medium' | 'large';
   voiceName?: AiVoiceId;
   theme?: ThemeMode;
@@ -86,6 +87,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
   reminders = [],
   isBusy = false,
   isStreaming = false,
+  isHighlighted = false,
   textSize = 'medium',
   voiceName = 'Kore',
   theme = 'cyber',
@@ -427,39 +429,71 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
         {/* Voice / Audio Attachments */}
         {audios.length > 0 && (
           <div className="space-y-2 w-full min-w-0">
-            {audios.map((aud) => (
-              <div
-                key={aud.id}
-                className={`flex flex-col gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-mono w-full min-w-0 ${
-                  theme === 'simple'
-                    ? 'bg-white/5 border-white/20 text-slate-200'
-                    : theme === 'nebula'
-                    ? 'bg-purple-950/50 border-purple-500/40 text-purple-200'
-                    : 'bg-cyan-950/50 border-cyan-500/40 text-cyan-200'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="p-1.5 rounded-lg bg-cyan-500/20 text-cyan-300 shrink-0">
-                      <Mic className="w-3.5 h-3.5" />
-                    </span>
-                    <span className="truncate font-semibold text-[11px] sm:text-xs">
-                      Mensagem de Áudio
-                    </span>
+            {audios.map((aud) => {
+              const rawTranscript = aud.textContent?.trim() || '';
+              const isSilentTag = rawTranscript === '[Áudio vazio ou inaudível]';
+              const isUnreadableTag = rawTranscript === '[Áudio não compreendido]';
+              const isGenericOldTag = rawTranscript === '[Áudio enviado anteriormente]';
+              const isSameAsMessageContent =
+                Boolean(rawTranscript) &&
+                !isSilentTag &&
+                !isUnreadableTag &&
+                !isGenericOldTag &&
+                rawTranscript === (message.content || '').trim();
+
+              return (
+                <div
+                  key={aud.id}
+                  className={`flex flex-col gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-mono w-full min-w-0 ${
+                    theme === 'simple'
+                      ? 'bg-white/5 border-white/20 text-slate-200'
+                      : theme === 'nebula'
+                      ? 'bg-purple-950/50 border-purple-500/40 text-purple-200'
+                      : 'bg-cyan-950/50 border-cyan-500/40 text-cyan-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="p-1.5 rounded-lg bg-cyan-500/20 text-cyan-300 shrink-0">
+                        <Mic className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="truncate font-semibold text-[11px] sm:text-xs">
+                        Mensagem de Áudio
+                      </span>
+                      {isSameAsMessageContent && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 shrink-0">
+                          Transcrito
+                        </span>
+                      )}
+                    </div>
+                    {aud.durationSec !== undefined && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/30 text-cyan-300 shrink-0 tabular-nums">
+                        {formatDuration(aud.durationSec)}
+                      </span>
+                    )}
                   </div>
-                  {aud.durationSec !== undefined && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/30 text-cyan-300 shrink-0 tabular-nums">
-                      {formatDuration(aud.durationSec)}
-                    </span>
+                  {aud.dataUrl ? (
+                    <audio controls src={aud.dataUrl} className="w-full h-8 rounded-lg" />
+                  ) : (
+                    <span className="text-[10px] opacity-70">Áudio processado na sessão anterior</span>
+                  )}
+                  {rawTranscript && !isGenericOldTag && !isSameAsMessageContent && (
+                    <div className="text-[11px] leading-snug pt-1 border-t border-white/10 font-sans">
+                      {isSilentTag ? (
+                        <span className="opacity-75 italic">Áudio vazio ou sem fala detectada</span>
+                      ) : isUnreadableTag ? (
+                        <span className="opacity-75 italic">Não foi possível compreender o áudio</span>
+                      ) : (
+                        <>
+                          <span className="opacity-60 font-mono text-[10px] mr-1.5">TRANSCRIÇÃO:</span>
+                          <span>{rawTranscript}</span>
+                        </>
+                      )}
+                    </div>
                   )}
                 </div>
-                {aud.dataUrl ? (
-                  <audio controls src={aud.dataUrl} className="w-full h-8 rounded-lg" />
-                ) : (
-                  <span className="text-[10px] opacity-70">Áudio processado na sessão anterior</span>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -537,7 +571,12 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
     };
 
     return (
-      <div className="flex items-start justify-end gap-2.5 sm:gap-3 my-4 group animate-fadeIn w-full min-w-0">
+      <div
+        id={`msg-${message.id}`}
+        className={`flex items-start justify-end gap-2.5 sm:gap-3 my-4 group animate-fadeIn w-full min-w-0 rounded-2xl transition-all ${
+          isHighlighted ? 'ring-2 ring-cyan-400/80 bg-cyan-500/10 p-1.5 -m-1.5' : ''
+        }`}
+      >
         <div className="flex flex-col items-end max-w-[88%] sm:max-w-xl md:max-w-2xl min-w-0">
           <div className="flex items-center gap-2 mb-1 text-[11px] font-mono text-slate-400">
             {onEditMessage && !isEditing && (
@@ -684,7 +723,12 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
       : 'text-cyan-400/40';
 
   return (
-    <div className="flex items-start gap-2.5 sm:gap-3.5 my-5 group animate-fadeIn w-full min-w-0">
+    <div
+      id={`msg-${message.id}`}
+      className={`flex items-start gap-2.5 sm:gap-3.5 my-5 group animate-fadeIn w-full min-w-0 rounded-2xl transition-all ${
+        isHighlighted ? 'ring-2 ring-cyan-400/80 bg-cyan-500/10 p-1.5 -m-1.5' : ''
+      }`}
+    >
       <div
         className={`relative w-8 h-8 sm:w-9 sm:h-9 shrink-0 flex items-center justify-center rounded-xl mt-1 ${aiAvatarClass}`}
       >
@@ -938,6 +982,7 @@ export const ChatMessage = React.memo(
     prev.message === next.message &&
     prev.isBusy === next.isBusy &&
     prev.isStreaming === next.isStreaming &&
+    prev.isHighlighted === next.isHighlighted &&
     prev.textSize === next.textSize &&
     prev.voiceName === next.voiceName &&
     prev.theme === next.theme &&

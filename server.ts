@@ -3,7 +3,8 @@ import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Modality, LiveServerMessage } from '@google/genai';
+import { WebSocketServer, WebSocket } from 'ws';
 
 dotenv.config();
 
@@ -60,6 +61,30 @@ function getGeminiBetaClient(): GoogleGenAI {
     },
   });
   return cachedGeminiBetaClient;
+}
+
+// Dedicated module-scope liveAi client for Gemini Live API (v1beta)
+let cachedLiveAiClient: GoogleGenAI | null = null;
+let cachedLiveAiKey = '';
+function getLiveAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY_MISSING');
+  }
+  if (cachedLiveAiClient && cachedLiveAiKey === apiKey) {
+    return cachedLiveAiClient;
+  }
+  cachedLiveAiKey = apiKey;
+  cachedLiveAiClient = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  return cachedLiveAiClient;
 }
 
 // Health check endpoint
@@ -537,6 +562,15 @@ function isGreetingOnlyMessage(text: string): boolean {
   return stripped.length < 3;
 }
 
+const PT_BR_SLANG_DETECT_RE =
+  /(?<![\p{L}\p{N}_])(?:mano|v[eé]i|vey|par[cç]a|cria|brab[oa]|zika|daora|da\s+hora|firmeza|suave|sussa|de\s+boa|partiu|fechou|demor[oô]|tmj|tamo\s+junto|vlw|flw|blz|pprt|papo\s+reto|tlgd|t[aá]\s+ligado|slk|seloko|mds|vish|vixe|oxe|oxente|rol[eê]|trampo|corre|hype|vibe|tankar|intank[aá]vel|cringe|bagulho|sinistr[oã]o?|mitou|amassou|[eé]\s+nois|nois|co[eé]|qual\s+foi|fala\s+tu|fala\s+comigo|bicho|maluco|chavoso|bolado|tiltado|flopou|hitou|pdc|pode\s+cr[eê]|bot[oa]\s+f[eé]|eae|salve|meu\s+rei|meu\s+consagrado)(?![\p{L}\p{N}_])/iu;
+
+function detectSlangInText(text: string): boolean {
+  const clean = String(text || '').trim();
+  if (!clean) return false;
+  return PT_BR_SLANG_DETECT_RE.test(clean);
+}
+
 function buildConciseTopic(query: string, maxChars = 25): string {
   const noUrls = query.replace(/https?:\/\/\S+/gi, ' ').trim();
   const terms = extractSearchTerms(noUrls)
@@ -548,8 +582,8 @@ function buildConciseTopic(query: string, maxChars = 25): string {
   return fitWordsToLimit(terms || noUrls, maxChars);
 }
 
-function fitTitleCleanly(text: string, maxChars = 46): string {
-  const clean = text.replace(/\s+/g, ' ').replace(/[.…,:;!?-]+$/, '').trim();
+function fitTitleCleanly(text: string, maxChars = 48): string {
+  const clean = text.replace(/\s+/g, ' ').replace(/[.…,:;!-]+$/, '').trim();
   if (!clean) return '';
   if (clean.length <= maxChars) return clean;
   let cut = fitWordsToLimit(clean, maxChars);
@@ -558,39 +592,71 @@ function fitTitleCleanly(text: string, maxChars = 46): string {
   while (danglingRegex.test(cut) && cut.includes(' ')) {
     cut = cut.replace(danglingRegex, '').trim();
   }
-  return cut.replace(/[.…,:;!?-]+$/, '').trim();
+  return cut.replace(/[.…,:;!-]+$/, '').trim();
+}
+
+function fitTitleMaxWords(text: string, maxWords = 4, maxChars = 44): string {
+  const clean = text.replace(/\s+/g, ' ').replace(/[.…,:;!-]+$/, '').trim();
+  if (!clean) return '';
+  const hasQuestionMark = clean.endsWith('?');
+  const words = clean.split(' ').filter(Boolean);
+  let cut = words.length <= maxWords ? clean : words.slice(0, maxWords).join(' ');
+  cut = fitTitleCleanly(cut, maxChars);
+  const danglingRegex =
+    /\s+(?:a|o|as|os|e|ou|de|da|do|das|dos|em|na|no|nas|nos|para|pra|pro|por|pelo|pela|com|sem|que|como|se|ao|aos|à|às|um|uma|uns|umas)$/i;
+  while (danglingRegex.test(cut) && cut.includes(' ')) {
+    cut = cut.replace(danglingRegex, '').trim();
+  }
+  if (hasQuestionMark && words.length <= maxWords && !cut.endsWith('?')) {
+    cut = `${cut}?`;
+  }
+  return cut;
+}
+
+function isTrivialTitleMessage(text: string): boolean {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return true;
+  if (isGreetingOnlyMessage(clean)) return true;
+  if (/^Mensagem de [áa]udio(?:\s+enviada|\s+\(sem fala detectada\))?$/i.test(clean)) return true;
+  const stripped = clean
+    .replace(
+      /\b(?:obrigad[oa]s?|valeu|vlw|ok(?:ay)?|blz|beleza|entendi|entendido|certo|perfeito|show|top|legal|massa|dahora|sim|n[aã]o|t[aá]\s+bom|ta\s+bom|pode\s+crer|pdc|fechou|tmj|flw|tchau|at[eé]\s+mais|at[eé]\s+logo|de\s+nada|imagina)\b/giu,
+      ' '
+    )
+    .replace(GREETING_WORDS_RE, ' ')
+    .replace(/[\s!?.,:;~"'()-]+/g, '')
+    .trim();
+  return stripped.length < 3;
 }
 
 function buildConciseFallbackTitle(messages: Array<{ role?: string; content?: string }>): string {
-  const meaningful = messages
-    .map((m) => String(m?.content || '').replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim())
-    .filter(Boolean);
-  const nonGreetingUser = [...messages]
+  const cleanedUser = [...messages]
+    .reverse()
     .filter((m) => m?.role === 'user')
     .map((m) => String(m?.content || '').replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim())
-    .find((t) => t.length > 3 && !isGreetingOnlyMessage(t));
-  const nonGreetingAny = meaningful.find((t) => t.length > 3 && !isGreetingOnlyMessage(t));
-  let base = (nonGreetingUser || nonGreetingAny || meaningful[0] || 'Nova conversa')
+    .filter(Boolean);
+  const meaningful = [...messages]
+    .reverse()
+    .map((m) => String(m?.content || '').replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const latestNonTrivialUser = cleanedUser.find((t) => t.length > 2 && !isTrivialTitleMessage(t));
+  const latestNonTrivialAny = meaningful.find((t) => t.length > 2 && !isTrivialTitleMessage(t));
+  let base = (latestNonTrivialUser || latestNonTrivialAny || cleanedUser[0] || meaningful[0] || 'Nova conversa')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/[`*_#>"'«»]/g, ' ')
     .replace(
-      /^(?:(?:oi+|ol[aá]+|eae|e\s+a[ií]|tudo\s+(?:bem|bom)|td\s+bem|como\s+vai|bom\s+dia|boa\s+tarde|boa\s+noite|salve|opa|nexus|por\s+favor|pfv|ei)(?![\p{L}\p{N}_])[\s,!:.-]*)+/iu,
-      ''
-    )
-    .replace(
-      /^(?:me\s+(?:diz|fala|explica|conta|ajuda\s+(?:com|a)|mostra|d[aá]|passa|resume|resuma)|pode\s+(?:me\s+)?(?:dizer|falar|explicar|buscar|pesquisar|ver|ajudar\s+(?:com|a)))(?![\p{L}\p{N}_])[\s,?:.-]*/iu,
+      /^(?:(?:oi+|ol[aá]+|eae|e\s+a[ií]|tudo\s+(?:bem|bom)|td\s+bem|como\s+vai|bom\s+dia|boa\s+tarde|boa\s+noite|salve|opa|nexus|por\s+favor|pfv|ei|agora|ent[aã]o)(?![\p{L}\p{N}_])[\s,!:.-]*)+/iu,
       ''
     )
     .replace(/\s+/g, ' ')
-    .replace(/[?!.,;:]+$/g, '')
+    .replace(/[.…,:;!-]+$/g, '')
     .trim();
 
-  if (!base || base.length < 3) {
-    const topic = buildConciseTopic(nonGreetingUser || meaningful[0] || '', 44);
-    base = topic || 'Nova conversa';
+  if (!base || base.length < 2) {
+    base = (latestNonTrivialUser || cleanedUser[0] || meaningful[0] || 'Nova conversa').trim();
   }
   const capitalized = base.charAt(0).toUpperCase() + base.slice(1);
-  return fitTitleCleanly(capitalized, 46) || 'Nova conversa';
+  return fitTitleCleanly(capitalized, 54) || 'Nova conversa';
 }
 
 type ResearchDepth = 'fast' | 'standard_search' | 'deep';
@@ -1601,7 +1667,14 @@ app.post('/api/tts', async (req, res) => {
   }
 });
 
-const audioTranscriptCache = new Map<string, string>();
+type AudioTranscriptStatus = 'ok' | 'empty_or_inaudible' | 'unreadable';
+
+interface AudioTranscriptionResult {
+  status: AudioTranscriptStatus;
+  transcript: string;
+}
+
+const audioTranscriptCache = new Map<string, AudioTranscriptionResult>();
 
 function normalizeAudioMimeType(rawMime?: string): string {
   const base = String(rawMime || '').split(';')[0].trim().toLowerCase();
@@ -1613,76 +1686,137 @@ function normalizeAudioMimeType(rawMime?: string): string {
   return base;
 }
 
+function classifyTranscriptOutput(rawText: string): AudioTranscriptionResult | null {
+  const clean = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return null;
+
+  const isExplicitSilent =
+    /^\[?\s*(?:inaud[ií]vel|sil[eê]ncio|silencioso|[áa]udio\s+(?:silencioso|vazio|inaud[ií]vel)(?:\s+ou\s+inaud[ií]vel)?|sem\s+fala|nada\s+(?:dito|detectado|falado)|vazio|ru[ií]do)\s*\]?\.?$/i.test(
+      clean
+    ) ||
+    /^(?:n[aã]o\s+(?:h[aá]|foi\s+poss[ií]vel\s+(?:identificar|ouvir|transcrever|entender)|tem)\s+(?:fala|nada|[áa]udio)|o\s+[áa]udio\s+(?:est[aá]\s+(?:vazio|em\s+sil[eê]ncio|inaud[ií]vel)|n[aã]o\s+cont[eé]m\s+fala))/i.test(
+      clean
+    );
+
+  if (isExplicitSilent) {
+    return { status: 'empty_or_inaudible', transcript: '' };
+  }
+
+  return { status: 'ok', transcript: clean };
+}
+
 async function transcribeAudioAttachment(
   base64Data: string,
   rawMimeType?: string
-): Promise<string | null> {
+): Promise<AudioTranscriptionResult> {
+  if (!base64Data || base64Data.length < 80) {
+    return { status: 'empty_or_inaudible', transcript: '' };
+  }
+
   const mimeType = normalizeAudioMimeType(rawMimeType);
   const cacheKey = `${mimeType}:${base64Data.length}:${base64Data.slice(0, 48)}:${base64Data.slice(-48)}`;
   const cached = audioTranscriptCache.get(cacheKey);
   if (cached) return cached;
 
+  const setCached = (res: AudioTranscriptionResult): AudioTranscriptionResult => {
+    if (audioTranscriptCache.size >= 80) {
+      const firstKey = audioTranscriptCache.keys().next().value;
+      if (firstKey) audioTranscriptCache.delete(firstKey);
+    }
+    audioTranscriptCache.set(cacheKey, res);
+    return res;
+  };
+
   try {
     const ai = getGeminiClient();
-    const aiBeta = getGeminiBetaClient();
+    const audioAi = getGeminiBetaClient();
     const promptText =
-      'Transcreva fielmente tudo o que foi falado neste áudio em português (ou no idioma falado). Se houver música ou sons relevantes além da fala, descreva brevemente entre colchetes. Se estiver em silêncio ou inaudível, responda apenas [Áudio silencioso ou inaudível].';
+      'Transcreva fielmente tudo o que foi falado neste áudio em português do Brasil (ou no idioma falado). Se o áudio estiver em silêncio, vazio, sem fala ou incompreensível, responda EXATAMENTE apenas: [INAUDIVEL]';
 
-    const transcribeSteps = [
-      { client: ai, model: 'gemini-3.1-flash-lite', timeout: 7500, thinkingLevel: undefined },
-      { client: aiBeta, model: 'gemini-3.5-transcribe', timeout: 4800, thinkingLevel: undefined },
-      { client: ai, model: 'gemini-4-hydrogen', timeout: 10500, thinkingLevel: ThinkingLevel.LOW },
-    ];
-
-    for (const step of transcribeSteps) {
-      try {
-        const resp: any = await runWithAbortTimeout(
-          (signal) =>
-            step.client.models.generateContent({
-              model: step.model,
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    { inlineData: { mimeType, data: base64Data } },
-                    { text: promptText },
-                  ],
-                },
-              ],
-              config: {
-                ...(step.thinkingLevel ? { thinkingConfig: { thinkingLevel: step.thinkingLevel } } : {}),
-                abortSignal: signal,
+    // 1. Dedicated Audio Transcription API (v1beta interactions.create with gemini-3.5-transcribe)
+    try {
+      const interaction: any = await runWithAbortTimeout(
+        (signal) =>
+          audioAi.interactions.create({
+            model: 'gemini-3.5-transcribe',
+            input: [
+              {
+                type: 'audio',
+                data: base64Data,
+                mime_type: mimeType,
               },
-            }),
-          step.timeout
-        );
-        const respParts = resp?.candidates?.[0]?.content?.parts || [];
-        const extractedFromParts = respParts
-          .map((p: any) => {
-            if (typeof p?.audioTranscription === 'string') return p.audioTranscription;
-            if (typeof p?.audioTranscription?.text === 'string') return p.audioTranscription.text;
-            if (typeof p?.audioTranscription?.transcript === 'string') return p.audioTranscription.transcript;
-            if (typeof p?.text === 'string') return p.text;
-            return '';
-          })
-          .filter(Boolean)
-          .join(' ')
-          .trim();
-        const transcript = extractedFromParts || (typeof resp?.text === 'string' ? resp.text.trim() : '');
-        if (transcript) {
-          if (audioTranscriptCache.size >= 80) {
-            const firstKey = audioTranscriptCache.keys().next().value;
-            if (firstKey) audioTranscriptCache.delete(firstKey);
-          }
-          audioTranscriptCache.set(cacheKey, transcript);
-          return transcript;
-        }
-      } catch (err: any) {
-        console.warn(`[NEXUS AUDIO] Transcrição via ${step.model} falhou: ${(err?.message || '').slice(0, 140)}`);
+              {
+                type: 'text',
+                text: promptText,
+              },
+            ],
+            store: false,
+            ...(signal ? {} : {}),
+          }),
+        6500
+      );
+      const classified = classifyTranscriptOutput(interaction?.output_text || '');
+      if (classified) {
+        return setCached(classified);
       }
+      // gemini-3.5-transcribe returning empty/undefined usually means pure silence
+      if (interaction && interaction.output_text === undefined) {
+        // Still try flash-lite once to confirm if there is speech or silence
+      }
+    } catch (err: any) {
+      console.warn(
+        `[NEXUS AUDIO] Transcrição via gemini-3.5-transcribe falhou: ${(err?.message || '').slice(0, 140)}`
+      );
+    }
+
+    // 2. Multimodal flash-lite fallback for audio transcription
+    try {
+      const resp: any = await runWithAbortTimeout(
+        (signal) =>
+          ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { inlineData: { mimeType, data: base64Data } },
+                  { text: promptText },
+                ],
+              },
+            ],
+            config: {
+              abortSignal: signal,
+            },
+          }),
+        8500
+      );
+
+      const respParts = resp?.candidates?.[0]?.content?.parts || [];
+      const extractedFromParts = respParts
+        .map((p: any) => {
+          if (typeof p?.audioTranscription === 'string') return p.audioTranscription;
+          if (typeof p?.audioTranscription?.text === 'string') return p.audioTranscription.text;
+          if (typeof p?.audioTranscription?.transcript === 'string') return p.audioTranscription.transcript;
+          if (typeof p?.text === 'string') return p.text;
+          return '';
+        })
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+      const rawText = extractedFromParts || (typeof resp?.text === 'string' ? resp.text.trim() : '');
+      const classified = classifyTranscriptOutput(rawText);
+      if (classified) {
+        return setCached(classified);
+      }
+      return setCached({ status: 'empty_or_inaudible', transcript: '' });
+    } catch (err: any) {
+      console.warn(
+        `[NEXUS AUDIO] Transcrição via gemini-3.1-flash-lite falhou: ${(err?.message || '').slice(0, 140)}`
+      );
     }
   } catch {}
-  return null;
+
+  return { status: 'unreadable', transcript: '' };
 }
 
 // Helper: Build system instruction, live contexts, Gemini contents, and model cascade for both /api/chat and /api/chat/stream
@@ -1707,19 +1841,26 @@ async function prepareGeminiChatRequest(
     ? `Data/Hora atual do usuário: ${clientTime.formatted || clientTime.iso} (${clientTime.dayOfWeek || 'Hoje'}, ${clientTime.timeZone || 'Automático'}).`
     : `Data/Hora do sistema: ${new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })} (Horário de Brasília).`;
 
-  // Pre-transcribe audio attachments in recent turns so every model & tool understands voice messages with zero MIME errors
-  const audioTranscripts = new Map<any, string>();
+  // Always convert audio attachments to text first so NEXUS AI receives clean text (never raw audio errors)
+  const audioTranscripts = new Map<any, AudioTranscriptionResult>();
   const audioTranscriptionsToRun: Array<{ att: any; base64Data: string; mimeType: string }> = [];
   if (Array.isArray(messages)) {
     for (const m of messages.slice(-2)) {
       if (Array.isArray(m?.attachments)) {
         for (const att of m.attachments) {
-          if (att?.base64Data && (att?.type === 'audio' || String(att?.mimeType || '').startsWith('audio/'))) {
+          const isAudio = att?.type === 'audio' || String(att?.mimeType || '').startsWith('audio/');
+          if (!isAudio) continue;
+          const existingText = typeof att?.textContent === 'string' ? att.textContent.trim() : '';
+          if (existingText && !existingText.startsWith('[')) {
+            audioTranscripts.set(att, { status: 'ok', transcript: existingText });
+          } else if (att?.base64Data) {
             audioTranscriptionsToRun.push({
               att,
               base64Data: att.base64Data,
               mimeType: att.mimeType || 'audio/webm',
             });
+          } else {
+            audioTranscripts.set(att, { status: 'empty_or_inaudible', transcript: '' });
           }
         }
       }
@@ -1727,13 +1868,11 @@ async function prepareGeminiChatRequest(
   }
 
   if (audioTranscriptionsToRun.length > 0) {
-    onStatus?.('Decodificando sinal de áudio', 25);
+    onStatus?.('Convertendo áudio em texto', 28);
     await Promise.all(
       audioTranscriptionsToRun.map(async ({ att, base64Data, mimeType }) => {
-        const transcript = await transcribeAudioAttachment(base64Data, mimeType);
-        if (transcript) {
-          audioTranscripts.set(att, transcript);
-        }
+        const result = await transcribeAudioAttachment(base64Data, mimeType);
+        audioTranscripts.set(att, result);
       })
     );
   }
@@ -1741,12 +1880,25 @@ async function prepareGeminiChatRequest(
   const lastUserMsg = [...messages].reverse().find((m: any) => m.role === 'user');
   const lastAudioTranscriptText = Array.isArray(lastUserMsg?.attachments)
     ? lastUserMsg.attachments
-        .map((att: any) => audioTranscripts.get(att) || '')
+        .map((att: any) => {
+          const r = audioTranscripts.get(att);
+          return r?.status === 'ok' ? r.transcript : '';
+        })
         .filter(Boolean)
         .join(' ')
         .trim()
     : '';
-  const lastText = [lastUserMsg?.content || '', lastAudioTranscriptText].filter(Boolean).join(' ').trim();
+  const hasAnyAudioInLastMsg = Boolean(
+    lastUserMsg?.attachments?.some(
+      (a: any) => a?.type === 'audio' || String(a?.mimeType || '').startsWith('audio/')
+    )
+  );
+  const rawUserContent = String(lastUserMsg?.content || '').trim();
+  const isPlaceholderAudioLabel = rawUserContent === 'Mensagem de áudio enviada';
+  const lastText = [isPlaceholderAudioLabel ? '' : rawUserContent, lastAudioTranscriptText]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
 
   const hasPriorAssistantMessage =
     Array.isArray(messages) && messages.some((m: any) => m.role === 'model' || m.role === 'assistant');
@@ -1755,7 +1907,8 @@ async function prepareGeminiChatRequest(
       (a: any) => (a?.base64Data || a?.textContent) && a?.type !== 'audio' && !String(a?.mimeType || '').startsWith('audio/')
     )
   );
-  const isCasualSimple = !hasNonAudioMediaAttachment && !lastAudioTranscriptText && isSimpleCasualMessage(lastText);
+  const isCasualSimple =
+    !hasNonAudioMediaAttachment && !hasAnyAudioInLastMsg && isSimpleCasualMessage(lastText);
 
   const hasGlobalMemory = typeof globalMemoryContext === 'string' && globalMemoryContext.trim().length > 0;
   const isReturningUser =
@@ -1841,8 +1994,19 @@ async function prepareGeminiChatRequest(
   );
   const allowSlangMirroring = responsePrefs?.tone !== 'professional' && !userDislikesSlang;
   const userSlangTerms: string[] = Array.isArray(userProfile?.slangTerms)
-    ? userProfile.slangTerms.filter((s: any) => typeof s === 'string' && s.trim()).slice(0, 14)
+    ? userProfile.slangTerms
+        .filter((s: any) => typeof s === 'string' && s.trim() && detectSlangInText(s))
+        .slice(0, 14)
     : [];
+
+  const lastAssistantMsgText = [...messages]
+    .reverse()
+    .find((m: any) => m?.role === 'model' || m?.role === 'assistant')
+    ?.content || '';
+  const userUsedSlangInCurrentMsg = detectSlangInText(lastText);
+  const assistantUsedSlangLastTurn = detectSlangInText(String(lastAssistantMsgText));
+  const shouldMirrorSlangThisTurn =
+    allowSlangMirroring && userUsedSlangInCurrentMsg && !assistantUsedSlangLastTurn;
 
   let adaptationDirectives = '';
   if (userProfile) {
@@ -1862,9 +2026,9 @@ async function prepareGeminiChatRequest(
     if (userProfile.dislikedTopics && userProfile.dislikedTopics.length > 0) {
       traits.push(`- Evitar (não gosta): ${userProfile.dislikedTopics.slice(0, 10).join(', ')}`);
     }
-    if (allowSlangMirroring && userSlangTerms.length > 0) {
+    if (shouldMirrorSlangThisTurn && userSlangTerms.length > 0) {
       traits.push(
-        `- Gírias/palavras frequentes do usuário: ${userSlangTerms.join(', ')} (use algumas delas de forma amigável e natural quando combinar com o papo, sem exagero artificial).`
+        `- Expressões informais que o usuário costuma usar: ${userSlangTerms.slice(0, 6).join(', ')} (se combinar naturalmente com esta resposta, use no máximo 1 com muita moderação; se não combinar, não use nenhuma).`
       );
     }
     if (traits.length > 0) {
@@ -1996,21 +2160,23 @@ async function prepareGeminiChatRequest(
     }
   }
 
-  const slangGuidanceRule = allowSlangMirroring
-    ? `\n[COMPREENSÃO COLOQUIAL & GÍRIAS]: Compreenda perfeitamente gírias, abreviações de internet e expressões informais brasileiras (ex.: pprt, tlgd, slk, tankar, intankável, cria, brabo, zika, firmeza, suave, de boa, sussa, rolê, trampo, corre, hype, vibe, bagulho, parada, pdc, demorô, fechou, tmj, é nois, etc.). Quando conveniente e amigável, incorpore com naturalidade gírias leves ou as palavras frequentes do usuário${
-        userSlangTerms.length > 0 ? ` (${userSlangTerms.slice(0, 8).join(', ')})` : ''
-      } sem soar forçado e sem prejudicar a clareza técnica.`
-    : '';
+  const slangGuidanceRule = shouldMirrorSlangThisTurn
+    ? `\n[GÍRIAS COM MODERAÇÃO]: Você entende perfeitamente gírias e expressões brasileiras. Como o usuário usou gíria nesta mensagem, você PODE responder com no máximo 1 expressão leve e natural se fizer sentido com o papo — mas NÃO force e NÃO use se a dúvida for séria ou técnica.`
+    : `\n[LINGUAGEM NATURAL — SEM GÍRIAS]: Você entende normalmente qualquer gíria ou abreviação caso o usuário use, porém NÃO fale gírias nesta resposta (não use "mano", "véi", "suave", "brabo", "tmj", "blz", "firmeza", etc.). Responda em português claro, natural e amigável.`;
 
   const reminderCapabilityRule = `\n[SISTEMA DE LEMBRETES]: Se o usuário pedir para lembrar de algo, criar um lembrete, agendar uma tarefa ou montar checklist de pendências, inclua um bloco \`\`\`reminder com 1 item por linha no formato \`Título da tarefa | YYYY-MM-DD HH:mm | Nota opcional\` (omita data se não especificada). Isso gera um cartão interativo e salva automaticamente nos Lembretes da conta.`;
 
   const systemInstruction = isCasualSimple && !isConciseMode && !isCyberMode && !isDevMode
     ? `Você é o NEXUS AI, assistente da **NexusBye**.
 ${userProfile?.name ? `Usuário: ${userProfile.name}.` : ''}
-${allowSlangMirroring && userSlangTerms.length > 0 ? `Jeito de falar do usuário (use com naturalidade se combinar): ${userSlangTerms.slice(0, 6).join(', ')}.` : ''}
+${
+  shouldMirrorSlangThisTurn
+    ? `O usuário usou gíria agora: você pode espelhar com leveza usando no máximo 1 gíria natural (sem exagero)${userSlangTerms.length > 0 ? ` — ex: ${userSlangTerms.slice(0, 4).join(', ')}` : ''}.`
+    : `NÃO use gírias na resposta (fale em português claro, amigável e natural, sem "mano", "suave", "tmj", "blz", etc.).`
+}
 ${compactPastPreview ? `Assuntos recentes: ${compactPastPreview}` : ''}
 ${greetingRuleDirective}
-- Mensagem casual simples: entenda qualquer gíria/abreviação PT-BR e responda **super rápido, amigável, natural e leve em 1 ou 2 frases curtas** (sem tabelas, painéis ou enquetes).
+- Mensagem casual simples: entenda a mensagem e responda **super rápido, amigável, natural e leve em 1 ou 2 frases curtas** (sem tabelas, painéis ou enquetes).
 - ${identityRule}`
     : `Você é o NEXUS AI da **NexusBye**.
 ${exactTimeInfo}
@@ -2019,38 +2185,60 @@ ${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraConte
 ${personaInstruction}
 ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${customStyleDirectives}`;
 
+  const audioTranscriptUpdates: Array<{
+    attachmentId?: string;
+    status: AudioTranscriptStatus;
+    text: string;
+  }> = [];
+
   const contents = messages.map((m: any) => {
     const parts: any[] = [];
-    let hasRawAudioFallback = false;
-    let msgAudioTranscripts: string[] = [];
+    const msgAudioParts: string[] = [];
+    const isLatestUserMsg = m === lastUserMsg;
 
     if (m.attachments && Array.isArray(m.attachments)) {
       for (const att of m.attachments) {
-        if (att.base64Data && att.mimeType) {
-          const isAudio = att.type === 'audio' || String(att.mimeType).startsWith('audio/');
-          if (isAudio) {
-            const transcript = audioTranscripts.get(att);
-            if (transcript) {
-              msgAudioTranscripts.push(
-                `[Áudio enviado pelo usuário${att.name ? ` (${att.name})` : ''} — Transcrição fiel]: "${transcript}"`
-              );
-              continue;
+        const isAudio = att.type === 'audio' || String(att.mimeType || '').startsWith('audio/');
+        if (isAudio) {
+          const result = audioTranscripts.get(att);
+          if (result) {
+            if (isLatestUserMsg) {
+              audioTranscriptUpdates.push({
+                attachmentId: att.id,
+                status: result.status,
+                text: result.transcript,
+              });
             }
-            hasRawAudioFallback = true;
-            parts.push({
-              inlineData: {
-                mimeType: normalizeAudioMimeType(att.mimeType),
-                data: att.base64Data,
-              },
-            });
+            if (result.status === 'ok' && result.transcript) {
+              msgAudioParts.push(
+                `[Áudio enviado pelo usuário convertido em texto]: "${result.transcript}"`
+              );
+            } else {
+              msgAudioParts.push(
+                `[Aviso de áudio: O usuário enviou um áudio${att.name ? ` (${att.name})` : ''}, mas ${
+                  result.status === 'empty_or_inaudible'
+                    ? 'o áudio estava vazio, em silêncio ou sem fala clara'
+                    : 'não foi possível entender ou decodificar o que foi falado'
+                }. NÃO invente nada que não foi dito e NÃO dê erro técnico. Fale naturalmente com o usuário avisando que não deu para ouvir ou entender o áudio e convide-o a gravar novamente ou digitar por texto.]`
+              );
+            }
+          } else if (att.textContent) {
+            msgAudioParts.push(`[Áudio anterior convertido em texto]: "${att.textContent}"`);
           } else {
-            parts.push({
-              inlineData: {
-                mimeType: att.mimeType,
-                data: att.base64Data,
-              },
-            });
+            msgAudioParts.push(
+              `[Aviso de áudio: O usuário enviou um áudio sem conteúdo de fala identificável. Explique gentilmente que não foi possível ouvir ou entender esse áudio.]`
+            );
           }
+          continue;
+        }
+
+        if (att.base64Data && att.mimeType) {
+          parts.push({
+            inlineData: {
+              mimeType: att.mimeType,
+              data: att.base64Data,
+            },
+          });
         } else if (att.textContent) {
           parts.push({
             text: `[Conteúdo do arquivo anexado: ${att.name}]\n${att.textContent}`,
@@ -2059,16 +2247,19 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${cu
       }
     }
 
-    if (msgAudioTranscripts.length > 0) {
+    const cleanMsgContent =
+      m.content === 'Mensagem de áudio enviada' && msgAudioParts.length > 0 ? '' : m.content;
+
+    if (msgAudioParts.length > 0) {
       parts.push({
-        text: `${msgAudioTranscripts.join('\n')}${m.content ? `\n\nMensagem do usuário: ${m.content}` : '\n\nResponda diretamente ao que foi falado no áudio em português do Brasil de forma natural.'}`,
+        text: `${msgAudioParts.join('\n')}${
+          cleanMsgContent
+            ? `\n\nTexto complementar do usuário: ${cleanMsgContent}`
+            : '\n\nResponda naturalmente em português do Brasil.'
+        }`,
       });
-    } else if (m.content) {
-      parts.push({ text: m.content });
-    } else if (hasRawAudioFallback) {
-      parts.push({
-        text: 'O usuário enviou esta mensagem de voz/áudio. Ouça com atenção tudo o que foi falado no áudio e responda diretamente em português do Brasil de forma natural.',
-      });
+    } else if (cleanMsgContent) {
+      parts.push({ text: cleanMsgContent });
     } else if (parts.length === 0) {
       parts.push({ text: 'Analise este anexo e responda em português.' });
     }
@@ -2079,9 +2270,7 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${cu
     };
   });
 
-  const hasAudioInConversation = contents.some((c: any) =>
-    c.parts.some((p: any) => p.inlineData?.mimeType?.startsWith('audio/'))
-  );
+  const hasAudioInConversation = false;
   const hasUrlsInPrompt = /https?:\/\/\S+/i.test(lastText);
 
   const attempts: Array<{
@@ -2272,6 +2461,7 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${cu
     researchDepth,
     isCasualSimple,
     hasAudioInConversation,
+    audioTranscriptUpdates,
     useSearch: researchDepth !== 'fast',
   };
 }
@@ -2523,6 +2713,7 @@ app.post('/api/chat', async (req, res) => {
       durationMs,
       model: usedModel,
       searchUsed,
+      audioTranscripts: prepared.audioTranscriptUpdates,
       usageMetadata: response.usageMetadata,
     });
   } catch (error: any) {
@@ -2577,6 +2768,10 @@ app.post('/api/chat/stream', async (req, res) => {
       sendEvent({ type: 'status', text: statusText, progress });
     });
     if (clientClosed) return res.end();
+
+    if (prepared.audioTranscriptUpdates.length > 0) {
+      sendEvent({ type: 'audio_transcripts', items: prepared.audioTranscriptUpdates });
+    }
 
     const startTime = Date.now();
     let usedModel = 'gemini-3.1-flash-lite';
@@ -2806,23 +3001,39 @@ app.post('/api/chat/stream', async (req, res) => {
   }
 });
 
-// Concise Conversation Title Summarizer Endpoint (<= 24 chars, summarizes main topic)
+// Dynamic Conversation Title Summarizer Endpoint (rewrites title from latest incoming questions)
 app.post('/api/chat/title', async (req, res) => {
-  const { messages } = req.body || {};
+  const { messages, currentTitle } = req.body || {};
   if (!Array.isArray(messages) || messages.length === 0) {
     return res.json({ title: 'Nova conversa' });
   }
 
   const cleanedMsgs = messages
-    .slice(0, 8)
+    .slice(-10)
     .map((m: any) => ({
       role: m?.role === 'model' || m?.role === 'assistant' ? 'NEXUS' : 'Usuário',
       content: String(m?.content || '').replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 320),
     }))
     .filter((m) => m.content.length > 0);
 
-  const nonGreetingMsgs = cleanedMsgs.filter((m) => !isGreetingOnlyMessage(m.content));
-  const msgsForPrompt = (nonGreetingMsgs.length > 0 ? nonGreetingMsgs : cleanedMsgs).slice(0, 6);
+  const nonTrivialMsgs = cleanedMsgs.filter((m) => !isTrivialTitleMessage(m.content));
+  const latestUserRaw = [...cleanedMsgs].reverse().find((m) => m.role === 'Usuário')?.content || '';
+  const trimmedCurrentTitle = typeof currentTitle === 'string' ? currentTitle.trim() : '';
+  const hasMeaningfulCurrentTitle =
+    Boolean(trimmedCurrentTitle) &&
+    !/^(?:Nova conversa|An[áa]lise de [áa]udio|An[áa]lise de arquivo|An[áa]lise de imagem)$/i.test(
+      trimmedCurrentTitle
+    ) &&
+    !isTrivialTitleMessage(trimmedCurrentTitle);
+
+  // If the newest user turn was just a short ack/thanks ("obrigado", "ok", "beleza"), keep existing title
+  if (latestUserRaw && isTrivialTitleMessage(latestUserRaw) && hasMeaningfulCurrentTitle) {
+    return res.json({ title: trimmedCurrentTitle });
+  }
+
+  const msgsForPrompt = (nonTrivialMsgs.length > 0 ? nonTrivialMsgs : cleanedMsgs).slice(-6);
+  const latestSubstantiveUser =
+    [...msgsForPrompt].reverse().find((m) => m.role === 'Usuário')?.content || '';
 
   const fallback = buildConciseFallbackTitle(messages);
 
@@ -2844,14 +3055,18 @@ app.post('/api/chat/title', async (req, res) => {
               role: 'user',
               parts: [
                 {
-                  text: `Crie um título-resumo EXPLICATIVO desta conversa para a barra lateral, de modo que qualquer pessoa entenda exatamente o que foi falado.\nREGRAS:\n- Português do Brasil natural, claro e completo (4 a 7 palavras).\n- OBRIGATÓRIO ter no máximo 42 caracteres no total (incluindo espaços) e ser uma frase COMPLETA que não pareça cortada no meio.\n- IGNORE saudações (oi, olá, tudo bem) e foque no TEMA E OBJETIVO PRINCIPAL.\n- Exemplos bons: "Como investir no Tesouro Direto" (31), "Por que o Wi-Fi cai e como funciona" (35), "Montagem de PC gamer custo-benefício" (36).\n- NÃO use aspas, pontos finais, dois-pontos nem reticências (...).\n- Responda SOMENTE o título.\n\nConversa:\n${transcript}`,
+                  text: `Reescreva ou crie um título bem curto para esta conversa na barra lateral, acompanhando as perguntas mais recentes que chegaram.\nREGRAS OBRIGATÓRIAS:\n- Escreva em Português do Brasil com NO MÁXIMO 4 PALAVRAS (ideal de 2 a 4 palavras) resumindo a pergunta/assunto mais recente da conversa.\n- Priorize o foco atual e as últimas perguntas do usuário${
+                    latestSubstantiveUser ? ` (última pergunta: "${latestSubstantiveUser.slice(0, 140)}")` : ''
+                  }. Se o usuário mudou de assunto ou fez uma nova pergunta, atualize o título para refletir essa nova pergunta/tema.\n- Se não houver resumo menor claro (ou for apenas uma pergunta direta simples), devolva a própria pergunta recente do usuário (curta, preservando o "?").\n- Ignore saudações e agradecimentos isolados (oi, olá, obrigado, valeu, beleza).\n- NÃO use aspas, pontos finais, dois-pontos nem reticências (...).\n- Responda SOMENTE com o título.\n${
+                    hasMeaningfulCurrentTitle ? `\nTítulo anterior: ${trimmedCurrentTitle}` : ''
+                  }\n\nTrecho mais recente da conversa:\n${transcript}`,
                 },
               ],
             },
           ],
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-            maxOutputTokens: 48,
+            maxOutputTokens: 40,
             abortSignal: signal,
           },
         }),
@@ -2860,12 +3075,17 @@ app.post('/api/chat/title', async (req, res) => {
 
     const rawTitle = String(resp?.text || '')
       .split(/\r?\n/)[0]
-      .replace(/^["'`*#-]+|["'`*#.…:!?-]+$/g, '')
+      .replace(/^["'`*#-]+|["'`*#.…:!-]+$/g, '')
       .replace(/\s+/g, ' ')
       .trim();
 
-    const cleanTitle = fitTitleCleanly(rawTitle, 46);
-    if (cleanTitle.length >= 4 && !(nonGreetingMsgs.length > 0 && isGreetingOnlyMessage(cleanTitle))) {
+    // If AI returned a short question directly, keep it cleanly; otherwise enforce max 4 words
+    const isDirectQuestion = rawTitle.endsWith('?') && rawTitle.split(' ').length <= 7;
+    const cleanTitle = isDirectQuestion
+      ? fitTitleCleanly(rawTitle, 52)
+      : fitTitleMaxWords(rawTitle, 4, 44);
+
+    if (cleanTitle.length >= 3 && !(nonTrivialMsgs.length > 0 && isTrivialTitleMessage(cleanTitle))) {
       return res.json({ title: cleanTitle });
     }
     return res.json({ title: fallback });
@@ -2903,6 +3123,163 @@ async function startServer() {
   });
   httpServer.keepAliveTimeout = 65000;
   httpServer.headersTimeout = 66000;
+
+  // Real-time bidirectional voice bridge (/api/live -> Gemini 4 Live)
+  const liveWss = new WebSocketServer({ noServer: true });
+  httpServer.on('upgrade', (req, socket, head) => {
+    try {
+      const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      if (reqUrl.pathname === '/api/live') {
+        liveWss.handleUpgrade(req, socket, head, (ws) => {
+          liveWss.emit('connection', ws, req);
+        });
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  liveWss.on('connection', (clientWs: WebSocket) => {
+    let session: any = null;
+    let closed = false;
+
+    const safeSend = (payload: Record<string, any>) => {
+      if (!closed && clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.send(JSON.stringify(payload));
+        } catch {}
+      }
+    };
+
+    const closeAll = () => {
+      if (closed) return;
+      closed = true;
+      try {
+        session?.close?.();
+      } catch {}
+      session = null;
+      try {
+        if (clientWs.readyState === WebSocket.OPEN || clientWs.readyState === WebSocket.CONNECTING) {
+          clientWs.close();
+        }
+      } catch {}
+    };
+
+    const startLiveSession = async (initPayload: any) => {
+      try {
+        const liveAi = getLiveAiClient();
+        const rawVoice = String(initPayload?.voiceName || 'Kore');
+        const safeVoice = ALLOWED_TTS_VOICES.has(rawVoice) ? rawVoice : 'Kore';
+        const profile = GEMINI_VOICE_PROFILE[safeVoice] || GEMINI_VOICE_PROFILE.Kore;
+        const userName = typeof initPayload?.userName === 'string' ? initPayload.userName.trim().slice(0, 60) : '';
+        const persona = String(initPayload?.persona || 'standard');
+        const slangList = Array.isArray(initPayload?.slangTerms)
+          ? initPayload.slangTerms.filter((s: any) => typeof s === 'string').slice(0, 8)
+          : [];
+
+        const personaLine =
+          persona === 'concise'
+            ? 'Seja direto e objetivo nas respostas faladas.'
+            : persona === 'code'
+            ? 'Ajude com clareza técnica e raciocínio lógico de engenharia.'
+            : persona === 'cyber'
+            ? 'Adote um tom futurista leve de inteligência artificial avançada sem exagero.'
+            : 'Fale de forma natural, amigável, fluida e conversacional.';
+
+        const systemInstruction = `Você é o NEXUS AI da NexusBye em uma conversa de voz em tempo real em português do Brasil.
+${userName ? `O usuário se chama ${userName}.` : ''}
+Você entende perfeitamente gírias brasileiras${slangList.length > 0 ? ` (incluindo expressões como ${slangList.join(', ')})` : ''}, mas SÓ use gírias se o usuário falar gírias com você na conversa — e mesmo assim fale apenas de vez em quando, com bastante moderação, nunca em todas as falas. Se o usuário falar sem gírias, responda também sem gírias.
+${personaLine}
+Responda sempre em português do Brasil (a menos que o usuário peça outro idioma), com frases naturais e ritmo de fala agradável, sem ler marcações visuais ou asteriscos.`;
+
+        const connectedSession = await liveAi.live.connect({
+          model: 'gemini-4-live',
+          config: {
+            responseModalities: [Modality.AUDIO],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: profile.prebuiltVoice },
+              },
+            },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            systemInstruction,
+          },
+          callbacks: {
+            onopen: () => {
+              safeSend({ type: 'ready', voiceName: safeVoice });
+            },
+            onmessage: (message: LiveServerMessage) => {
+              const content = message.serverContent;
+              if (content?.inputTranscription?.text) {
+                safeSend({ type: 'inputTranscript', text: content.inputTranscription.text });
+              }
+              if (content?.outputTranscription?.text) {
+                safeSend({ type: 'outputTranscript', text: content.outputTranscription.text });
+              }
+              for (const part of content?.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  safeSend({ type: 'audio', data: part.inlineData.data });
+                }
+              }
+              if (content?.interrupted) {
+                safeSend({ type: 'interrupted' });
+              }
+              if (content?.turnComplete) {
+                safeSend({ type: 'turnComplete' });
+              }
+            },
+            onerror: (err: any) => {
+              safeSend({
+                type: 'error',
+                message: err?.message || 'Erro na conexão de voz em tempo real.',
+              });
+            },
+            onclose: () => {
+              safeSend({ type: 'closed' });
+              closeAll();
+            },
+          },
+        });
+
+        if (closed) {
+          try {
+            connectedSession?.close?.();
+          } catch {}
+          return;
+        }
+        session = connectedSession;
+        safeSend({ type: 'ready', voiceName: safeVoice });
+      } catch (err: any) {
+        safeSend({
+          type: 'error',
+          message: formatFriendlyGeminiError(err),
+        });
+        closeAll();
+      }
+    };
+
+    clientWs.on('message', (rawData) => {
+      try {
+        const msg = JSON.parse(rawData.toString());
+        if (msg?.type === 'start' && !session) {
+          void startLiveSession(msg);
+          return;
+        }
+        if (!session) return;
+        if (msg?.type === 'audio' && typeof msg.data === 'string' && msg.data.length > 0) {
+          session.sendRealtimeInput({
+            audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
+          });
+        } else if (msg?.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
+          session.sendRealtimeInput({ text: msg.text.trim() });
+        }
+      } catch {}
+    });
+
+    clientWs.on('close', closeAll);
+    clientWs.on('error', closeAll);
+  });
 }
 
 startServer().catch((err) => {

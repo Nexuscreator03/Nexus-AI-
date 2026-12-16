@@ -27,10 +27,27 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'matheus.lima.brito05@gmail.com';
+    }
+
     function isValidStringList(val, maxItems) {
       return val is list
         && val.size() <= maxItems
         && (val.size() == 0 || val[0] is string);
+    }
+
+    function isValidUserDirectoryEntry(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'lastLoginAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'name', 'photoURL', 'lastLoginAt', 'updatedAt'])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!('name' in data) || (data.name is string && data.name.size() <= 100))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.lastLoginAt is number && data.lastLoginAt >= 0
+        && data.updatedAt == request.time;
     }
 
     function isValidUserProfile(data, userId) {
@@ -124,9 +141,106 @@ service cloud.firestore {
         && data.updatedAt is number && data.updatedAt >= 0;
     }
 
-    // Private PII, User Memory Profile & Synced Account Preferences (isolated per UID)
+    function isValidVisitorSession(data, visitorId) {
+      return data.keys().hasAll(['visitorId', 'visitorToken', 'label', 'createdAt', 'lastActiveAt', 'updatedAt'])
+        && data.keys().hasOnly(['visitorId', 'visitorToken', 'label', 'deviceHint', 'createdAt', 'lastActiveAt', 'updatedAt'])
+        && data.visitorId == visitorId
+        && isValidId(data.visitorId)
+        && data.visitorId.size() >= 12
+        && data.visitorToken is string
+        && data.visitorToken.size() >= 16
+        && data.visitorToken.size() <= 128
+        && data.visitorToken.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 100
+        && (!('deviceHint' in data) || (data.deviceHint is string && data.deviceHint.size() <= 80))
+        && data.createdAt is number && data.createdAt >= 0
+        && data.lastActiveAt is number && data.lastActiveAt >= 0
+        && data.updatedAt == request.time;
+    }
+
+    function isValidVisitorConversation(data, visitorId, convId) {
+      return data.keys().hasAll(['id', 'visitorId', 'visitorToken', 'title', 'messages', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'visitorId', 'visitorToken', 'title', 'messages', 'createdAt', 'updatedAt'])
+        && data.id == convId
+        && isValidId(data.id)
+        && data.visitorId == visitorId
+        && isValidId(data.visitorId)
+        && data.visitorId.size() >= 12
+        && data.visitorToken is string
+        && data.visitorToken.size() >= 16
+        && data.visitorToken.size() <= 128
+        && data.visitorToken.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.messages is list && data.messages.size() <= 120
+        && data.createdAt is number && data.createdAt >= 0
+        && data.updatedAt is number && data.updatedAt >= 0;
+    }
+
+    // Authenticated User Directory (owner writes own entry; verified admin can read/list all users)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserDirectoryEntry(incoming(), userId);
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserDirectoryEntry(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'name', 'photoURL', 'lastLoginAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // Visitor Sessions & Conversations (write-guarded by unguessable visitorToken; readable/deletable ONLY by verified Admin)
+    match /visitors/{visitorId} {
+      allow get, delete: if isValidId(visitorId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(visitorId)
+        && isValidVisitorSession(incoming(), visitorId);
+      allow update: if isValidId(visitorId)
+        && isValidVisitorSession(incoming(), visitorId)
+        && incoming().visitorId == existing().visitorId
+        && incoming().visitorToken == existing().visitorToken
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'label', 'deviceHint', 'lastActiveAt', 'updatedAt'
+        ]);
+    }
+
+    match /visitors/{visitorId}/conversations/{convId} {
+      allow get, delete: if isValidId(visitorId) && isValidId(convId) && isAdmin();
+      allow list: if isValidId(visitorId) && isAdmin();
+      allow create: if isValidId(visitorId)
+        && isValidId(convId)
+        && isValidVisitorConversation(incoming(), visitorId, convId)
+        && exists(/databases/$(database)/documents/visitors/$(visitorId))
+        && get(/databases/$(database)/documents/visitors/$(visitorId)).data.visitorToken == incoming().visitorToken;
+      allow update: if isValidId(visitorId)
+        && isValidId(convId)
+        && isValidVisitorConversation(incoming(), visitorId, convId)
+        && incoming().id == existing().id
+        && incoming().visitorId == existing().visitorId
+        && incoming().visitorToken == existing().visitorToken
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'messages', 'updatedAt'
+        ]);
+    }
+
+    // Collection group access strictly for verified Admin (supports legacy users & global audit)
+    match /{path=**}/private/{docId} {
+      allow get, list: if isAdmin();
+    }
+
+    match /{path=**}/conversations/{convId} {
+      allow get, list: if isAdmin();
+    }
+
+    // Private PII, User Memory Profile & Synced Account Preferences (isolated per UID; readable by verified Admin)
     match /users/{userId}/private/profile {
-      allow get: if isValidId(userId) && isOwner(userId);
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId);
@@ -147,10 +261,9 @@ service cloud.firestore {
 
     // Synced User Conversations
     match /users/{userId}/conversations/{convId} {
-      allow get: if isValidId(userId) && isValidId(convId) && isOwner(userId);
+      allow get: if isValidId(userId) && isValidId(convId) && (isOwner(userId) || isAdmin());
       allow list: if isValidId(userId)
-        && isOwner(userId)
-        && resource.data.ownerUid == request.auth.uid;
+        && ((isOwner(userId) && resource.data.ownerUid == request.auth.uid) || isAdmin());
       allow create: if isValidId(userId)
         && isValidId(convId)
         && isOwner(userId)

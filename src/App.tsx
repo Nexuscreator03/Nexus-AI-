@@ -10,7 +10,9 @@ import { ThinkingIndicator } from './components/ThinkingIndicator';
 import { AccountModal } from './components/AccountModal';
 import { RemindersModal } from './components/RemindersModal';
 import { NexusSite } from './components/NexusSite';
+import { AdminPanelView } from './components/AdminPanelView';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { LiveVoiceModal, LiveTranscriptTurn } from './components/LiveVoiceModal';
 import { exportConversationToPdf } from './utils/pdfExport';
 import {
   Conversation,
@@ -44,6 +46,7 @@ import {
   signOutEmailAccount,
   loadCloudUserProfile,
   saveCloudUserProfile,
+  registerCloudUserDirectory,
   loadCloudConversations,
   saveCloudConversation,
   deleteCloudConversation,
@@ -53,6 +56,9 @@ import {
   loadCloudReminders,
   saveCloudReminder,
   deleteCloudReminder,
+  isNexusAdminUser,
+  ensureVisitorSessionRegistered,
+  syncVisitorConversation,
 } from './firebase';
 
 const STORAGE_KEY = 'nexus_conversations_v1';
@@ -287,11 +293,15 @@ function buildConciseLocalTopic(raw: string, maxChars = 22): string {
 }
 
 function buildConciseLocalTitle(raw: string, attachments?: Attachment[]): string {
-  const clean = (raw || '').replace(/https?:\/\/\S+/gi, ' ').replace(/[`*_#>"'«»]/g, ' ').replace(/\s+/g, ' ').trim();
+  const clean = (raw || '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[`*_#>"'«»]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!clean) {
-    if (attachments?.some((a) => a.type === 'audio')) return 'Análise de mensagem de áudio';
-    if (attachments?.some((a) => a.type === 'image')) return 'Análise de imagem enviada';
-    if (attachments && attachments.length > 0) return 'Análise de arquivo enviado';
+    if (attachments?.some((a) => a.type === 'audio')) return 'Análise de áudio';
+    if (attachments?.some((a) => a.type === 'image')) return 'Análise de imagem';
+    if (attachments && attachments.length > 0) return 'Análise de arquivo';
     return 'Nova conversa';
   }
   const withoutGreeting = clean
@@ -299,19 +309,15 @@ function buildConciseLocalTitle(raw: string, attachments?: Attachment[]): string
       /^(?:(?:oi+|ol[aá]+|eae|e\s+a[ií]|tudo\s+(?:bem|bom)|td\s+bem|como\s+vai|bom\s+dia|boa\s+tarde|boa\s+noite|salve|opa|fala|ei|nexus|por\s+favor|pfv)\b[\s,!:.-]*)+/i,
       ''
     )
-    .replace(
-      /^(?:me\s+(?:diz|fala|explica|conta|ajuda\s+(?:com|a)|mostra|d[aá]|passa|resume|resuma)|pode\s+(?:me\s+)?(?:dizer|falar|explicar|buscar|pesquisar|ver|ajudar\s+(?:com|a)))\b[\s,?:.-]*/i,
-      ''
-    )
-    .replace(/[?!.,;:]+$/g, '')
+    .replace(/[.…,:;!-]+$/g, '')
     .trim();
 
-  const candidate = withoutGreeting.length >= 4 ? withoutGreeting : clean;
+  const candidate = withoutGreeting.length >= 3 ? withoutGreeting : clean;
   const capitalized = candidate.charAt(0).toUpperCase() + candidate.slice(1);
-  let fitted = fitWordsLocal(capitalized, 46).replace(/[.…,:;!?-]+$/, '').trim();
-  if (capitalized.length > 46) {
+  let fitted = fitWordsLocal(capitalized, 54).replace(/[.…,:;!-]+$/, '').trim();
+  if (capitalized.length > 54) {
     const danglingRegex =
-      /\s+(?:a|o|as|os|e|ou|de|da|do|das|dos|em|na|no|nas|nos|para|pra|pro|por|pelo|pela|com|sem|que|como|se|ao|aos|à|às|um|uma|uns|umas|vezes|mais|muito)$/i;
+      /\s+(?:a|o|as|os|e|ou|de|da|do|das|dos|em|na|no|nas|nos|para|pra|pro|por|pelo|pela|com|sem|que|como|se|ao|aos|à|às|um|uma|uns|umas)$/i;
     while (danglingRegex.test(fitted) && fitted.includes(' ')) {
       fitted = fitted.replace(danglingRegex, '').trim();
     }
@@ -381,6 +387,9 @@ export default function App() {
     return 'cyber';
   });
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [isLiveVoiceOpen, setIsLiveVoiceOpen] = useState(false);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
   const [locationEnabled, setLocationEnabled] = useState<boolean>(() => {
     return safeGetItem(LOCATION_ENABLED_KEY) === 'true';
   });
@@ -400,8 +409,11 @@ export default function App() {
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const hasRegisteredEmail = Boolean(authUser?.email || (userProfile.email && userProfile.email.trim()));
   const [allowSiteWhenSignedIn, setAllowSiteWhenSignedIn] = useState(false);
-  const [viewMode, setViewMode] = useState<'site' | 'chat'>(() => {
+  const [viewMode, setViewMode] = useState<'site' | 'chat' | 'admin'>(() => {
     const savedProfile = safeParseProfile(safeGetItem(PROFILE_KEY));
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')) {
+      return 'admin';
+    }
     if (savedProfile.email && savedProfile.email.trim()) {
       return 'chat';
     }
@@ -441,7 +453,7 @@ export default function App() {
   const hasActiveChatContentRef = useRef(false);
 
   useEffect(() => {
-    if (hasRegisteredEmail && viewMode !== 'chat' && !allowSiteWhenSignedIn) {
+    if (hasRegisteredEmail && viewMode !== 'chat' && viewMode !== 'admin' && !allowSiteWhenSignedIn) {
       setViewMode('chat');
       if (typeof window !== 'undefined' && window.location.pathname !== '/chat') {
         window.history.replaceState({}, '', '/chat');
@@ -451,7 +463,9 @@ export default function App() {
 
   useEffect(() => {
     const handlePopState = () => {
-      if ((hasRegisteredEmail && !allowSiteWhenSignedIn) || window.location.pathname.startsWith('/chat')) {
+      if (window.location.pathname.startsWith('/admin') && isNexusAdminUser(authUser)) {
+        setViewMode('admin');
+      } else if ((hasRegisteredEmail && !allowSiteWhenSignedIn) || window.location.pathname.startsWith('/chat')) {
         setViewMode('chat');
       } else {
         setViewMode('site');
@@ -459,7 +473,7 @@ export default function App() {
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [hasRegisteredEmail, allowSiteWhenSignedIn]);
+  }, [hasRegisteredEmail, allowSiteWhenSignedIn, authUser]);
 
   // Dynamically bind app height & top to window.visualViewport so mobile virtual keyboard never clips Navbar
   useEffect(() => {
@@ -629,10 +643,11 @@ export default function App() {
     scroller.scrollTop = scroller.scrollHeight;
   }, [viewportBox.height]);
 
-  const navigateToView = (nextView: 'site' | 'chat') => {
+  const navigateToView = (nextView: 'site' | 'chat' | 'admin') => {
     setViewMode(nextView);
     if (typeof window !== 'undefined') {
-      const targetPath = nextView === 'chat' ? '/chat' : '/';
+      const targetPath =
+        nextView === 'admin' ? '/admin' : nextView === 'chat' ? '/chat' : '/';
       if (window.location.pathname !== targetPath) {
         window.history.pushState({}, '', targetPath);
       }
@@ -649,6 +664,7 @@ export default function App() {
   const syncedUidRef = useRef<string | null>(null);
   const cloudProfileLoadedRef = useRef<string | null>(null);
   const profileSyncTimerRef = useRef<number | null>(null);
+  const visitorBackfilledRef = useRef(false);
 
   // Subscribe to Firebase Auth state & sync cloud memory, settings & reminders for logged-in email
   useEffect(() => {
@@ -657,7 +673,25 @@ export default function App() {
       if (!user) {
         syncedUidRef.current = null;
         cloudProfileLoadedRef.current = null;
+        setViewMode((prev) => (prev === 'admin' ? 'chat' : prev));
+        if (!visitorBackfilledRef.current) {
+          visitorBackfilledRef.current = true;
+          const localNonEmpty = latestConversationsRef.current
+            .filter((c) => c.messages && c.messages.length > 0)
+            .slice(0, 8);
+          if (localNonEmpty.length > 0) {
+            void ensureVisitorSessionRegistered().then((id) => {
+              if (!id) return;
+              localNonEmpty.forEach((c) => {
+                void syncVisitorConversation(c).catch(() => {});
+              });
+            });
+          }
+        }
         return;
+      }
+      if (!isNexusAdminUser(user)) {
+        setViewMode((prev) => (prev === 'admin' ? 'chat' : prev));
       }
 
       if (syncedUidRef.current === user.uid) return;
@@ -673,6 +707,7 @@ export default function App() {
           loadCloudConversations(user.uid).catch(() => [] as Conversation[]),
           loadCloudProjects(user.uid).catch(() => [] as Project[]),
           loadCloudReminders(user.uid).catch(() => [] as Reminder[]),
+          registerCloudUserDirectory(user).catch(() => {}),
         ]);
 
         const { accountSettings, ...cloudProfileFields } = cloudProfile || {};
@@ -982,6 +1017,8 @@ export default function App() {
   const syncConvToCloud = (conv: Conversation) => {
     if (authUser) {
       saveCloudConversation(authUser.uid, conv).catch(() => {});
+    } else if (conv.messages && conv.messages.length > 0) {
+      syncVisitorConversation(conv, userProfile.name).catch(() => {});
     }
   };
 
@@ -1142,6 +1179,123 @@ export default function App() {
         scrollContainerRef.current.scrollTop = 0;
       }
     });
+  };
+
+  const handleSelectConversationWithSearch = (id: string, targetMessageId?: string) => {
+    userInteractedWithConvRef.current = true;
+    setActiveId(id);
+
+    if (highlightTimerRef.current) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+
+    if (targetMessageId) {
+      setHighlightedMsgId(targetMessageId);
+      window.setTimeout(() => {
+        const el = document.getElementById(`msg-${targetMessageId}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 90);
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedMsgId(null);
+      }, 2800);
+    } else {
+      setHighlightedMsgId(null);
+    }
+  };
+
+  const handleCloseLiveVoice = (savedTurns?: LiveTranscriptTurn[]) => {
+    setIsLiveVoiceOpen(false);
+    if (!savedTurns || savedTurns.length === 0) return;
+
+    const now = Date.now();
+    const newMsgs: Message[] = savedTurns.map((t, idx) => ({
+      id: `live-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      role: t.role,
+      content: t.text,
+      timestamp: now + idx,
+    }));
+
+    const existingConv = activeId
+      ? latestConversationsRef.current.find((c) => c.id === activeId)
+      : undefined;
+
+    if (existingConv) {
+      const updatedMessages = [...existingConv.messages, ...newMsgs];
+      const updatedConv: Conversation = {
+        ...existingConv,
+        messages: updatedMessages,
+        updatedAt: now,
+      };
+      setConversations((prev) =>
+        prev.map((c) => (c.id === existingConv.id ? updatedConv : c))
+      );
+      syncConvToCloud(updatedConv);
+
+      if (!existingConv.isCustomTitle) {
+        void fetch('/api/chat/title', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            currentTitle: existingConv.title,
+            messages: updatedMessages.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            const smartTitle = typeof data?.title === 'string' ? data.title.trim() : '';
+            if (!smartTitle || smartTitle.length < 2) return;
+            setConversations((prev) =>
+              prev.map((c) => {
+                if (c.id !== existingConv.id || c.isCustomTitle || c.title === smartTitle) return c;
+                const renamed = { ...c, title: smartTitle };
+                syncConvToCloud(renamed);
+                return renamed;
+              })
+            );
+          })
+          .catch(() => {});
+      }
+    } else {
+      const newId = 'conv-' + now + '-' + Math.random().toString(36).slice(2, 5);
+      const firstUserText = savedTurns.find((t) => t.role === 'user')?.text || savedTurns[0].text;
+      const newConv: Conversation = {
+        id: newId,
+        title: buildConciseLocalTitle(firstUserText),
+        messages: newMsgs,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setConversations((prev) => [newConv, ...prev]);
+      setActiveId(newId);
+      syncConvToCloud(newConv);
+
+      void fetch('/api/chat/title', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentTitle: newConv.title,
+          messages: newMsgs.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          const smartTitle = typeof data?.title === 'string' ? data.title.trim() : '';
+          if (smartTitle) {
+            setConversations((prev) =>
+              prev.map((c) => {
+                if (c.id !== newId || c.isCustomTitle || c.title === smartTitle) return c;
+                const renamed = { ...c, title: smartTitle };
+                syncConvToCloud(renamed);
+                return renamed;
+              })
+            );
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleDeleteConversation = (id: string) => {
@@ -1527,6 +1681,104 @@ export default function App() {
     }
 
     const activeConvKey = targetConvId!;
+    let resolvedUserContentForTitle = userMsg.content;
+
+    const applyAudioTranscriptUpdates = (
+      items: Array<{ attachmentId?: string; status?: string; text?: string }>
+    ) => {
+      if (!Array.isArray(items) || items.length === 0) return;
+
+      const directOkTexts = items
+        .filter((it) => it?.status === 'ok' && typeof it.text === 'string' && it.text.trim())
+        .map((it) => it.text!.trim());
+
+      if (directOkTexts.length > 0) {
+        if (resolvedUserContentForTitle === 'Mensagem de áudio enviada') {
+          resolvedUserContentForTitle = directOkTexts.join('\n');
+        }
+        const transcriptJoined = directOkTexts.join(' ');
+        setUserProfile((prevProfile) =>
+          extractUserKnowledge(transcriptJoined, {
+            ...prevProfile,
+            email: authUser?.email || prevProfile.email,
+          })
+        );
+      }
+
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== activeConvKey) return c;
+          let convChanged = false;
+          const nextMessages = c.messages.map((m) => {
+            if (m.id !== userMsg.id || !m.attachments || m.attachments.length === 0) return m;
+
+            let audioIdx = 0;
+            const okTexts: string[] = [];
+            let hasAnyStatus = false;
+            let msgChanged = false;
+
+            const nextAttachments = m.attachments.map((att) => {
+              const isAudio = att.type === 'audio' || att.mimeType?.startsWith('audio/');
+              if (!isAudio) return att;
+
+              const match =
+                items.find((it) => it.attachmentId && att.id && it.attachmentId === att.id) ||
+                items[audioIdx];
+              audioIdx += 1;
+              if (!match) return att;
+
+              hasAnyStatus = true;
+              const cleanText = typeof match.text === 'string' ? match.text.trim() : '';
+              const nextTextContent =
+                match.status === 'ok' && cleanText
+                  ? cleanText
+                  : match.status === 'empty_or_inaudible'
+                  ? '[Áudio vazio ou inaudível]'
+                  : '[Áudio não compreendido]';
+
+              if (match.status === 'ok' && cleanText) {
+                okTexts.push(cleanText);
+              }
+
+              if (att.textContent !== nextTextContent) {
+                msgChanged = true;
+                return { ...att, textContent: nextTextContent };
+              }
+              return att;
+            });
+
+            if (!hasAnyStatus) return m;
+
+            let nextContent = m.content;
+            if (m.content === 'Mensagem de áudio enviada') {
+              nextContent =
+                okTexts.length > 0 ? okTexts.join('\n') : 'Mensagem de áudio (sem fala detectada)';
+              if (nextContent !== m.content) {
+                msgChanged = true;
+              }
+            }
+
+            if (!msgChanged) return m;
+            convChanged = true;
+            return {
+              ...m,
+              content: nextContent,
+              attachments: nextAttachments,
+            };
+          });
+
+          if (!convChanged) return c;
+          const updatedConv: Conversation = {
+            ...c,
+            messages: nextMessages,
+            updatedAt: Date.now(),
+          };
+          syncConvToCloud(updatedConv);
+          return updatedConv;
+        })
+      );
+    };
+
     const streamingMsgId = 'msg-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
     let targetBuffer = '';
     let revealedLength = 0;
@@ -1608,7 +1860,7 @@ export default function App() {
     const hasAudioAtt = Boolean(attachments?.some((a) => a.type === 'audio' || a.mimeType?.startsWith('audio/')));
     const hasImageAtt = Boolean(attachments?.some((a) => a.type === 'image'));
     const initialStatusText = hasAudioAtt
-      ? 'Decodificando sinal de áudio'
+      ? 'Convertendo áudio em texto'
       : hasImageAtt
       ? 'Escaneando matriz visual'
       : effectiveSearch
@@ -1749,6 +2001,9 @@ export default function App() {
           const contentType = res.headers.get('content-type') || '';
           if (!contentType.includes('text/event-stream') || !res.body) {
             const data = await res.json();
+            if (Array.isArray(data.audioTranscripts)) {
+              applyAudioTranscriptUpdates(data.audioTranscripts);
+            }
             finalText = data.text || '';
             finalSources = data.groundingSources || [];
             finalQueries = data.webSearchQueries || [];
@@ -1780,6 +2035,8 @@ export default function App() {
                         progress: typeof parsed.progress === 'number' ? parsed.progress : prev[activeConvKey]?.progress,
                       },
                     }));
+                  } else if (parsed.type === 'audio_transcripts' && Array.isArray(parsed.items)) {
+                    applyAudioTranscriptUpdates(parsed.items);
                   } else if (parsed.type === 'reset') {
                     streamAccumulated = '';
                     targetBuffer = '';
@@ -1837,6 +2094,9 @@ export default function App() {
       if (needJsonFallback) {
         try {
           const data = await fetchFallbackJsonChat();
+          if (Array.isArray(data.audioTranscripts)) {
+            applyAudioTranscriptUpdates(data.audioTranscripts);
+          }
           finalText = data.text || '';
           finalSources = data.groundingSources || [];
           finalQueries = data.webSearchQueries || [];
@@ -1888,8 +2148,18 @@ export default function App() {
         }
       }
 
-      let shouldSummarizeTitle = false;
-      let msgsForTitleSummary: Array<{ role: string; content: string }> = [];
+      const latestConvBeforeModel = latestConversationsRef.current.find((c) => c.id === activeConvKey);
+      const isCustomTitledConv = Boolean(latestConvBeforeModel?.isCustomTitle);
+      const currentTitleForSummary = latestConvBeforeModel?.title || convSnapshot?.title || '';
+      const baseMsgsForTitle = currentMessages.map((m) =>
+        m.id === userMsg.id
+          ? { role: m.role, content: resolvedUserContentForTitle }
+          : { role: m.role, content: m.content }
+      );
+      const msgsForTitleSummary = [
+        ...baseMsgsForTitle,
+        { role: modelMsg.role, content: modelMsg.content },
+      ].slice(-10);
 
       setConversations((prev) =>
         prev.map((c) => {
@@ -1898,10 +2168,6 @@ export default function App() {
           const nextMessages = exists
             ? c.messages.map((m) => (m.id === streamingMsgId ? modelMsg : m))
             : [...c.messages, modelMsg];
-          if (!c.isCustomTitle && nextMessages.length <= 6) {
-            shouldSummarizeTitle = true;
-            msgsForTitleSummary = nextMessages.map((m) => ({ role: m.role, content: m.content }));
-          }
           const updated = {
             ...c,
             messages: nextMessages,
@@ -1912,13 +2178,16 @@ export default function App() {
         })
       );
 
-      if (shouldSummarizeTitle && msgsForTitleSummary.length > 0) {
+      if (!isCustomTitledConv && msgsForTitleSummary.length > 0) {
         void (async () => {
           try {
             const titleRes = await fetch('/api/chat/title', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ messages: msgsForTitleSummary }),
+              body: JSON.stringify({
+                currentTitle: currentTitleForSummary,
+                messages: msgsForTitleSummary,
+              }),
             });
             if (!titleRes.ok) return;
             const titleData = await titleRes.json();
@@ -2129,6 +2398,27 @@ export default function App() {
     }
   };
 
+  if (viewMode === 'admin' && isNexusAdminUser(authUser)) {
+    return (
+      <>
+        <OfflineIndicator />
+        <AdminPanelView
+          authUser={authUser}
+          theme={theme}
+          viewportStyle={viewportStyle}
+          onBackToChat={() => {
+            setAllowSiteWhenSignedIn(false);
+            navigateToView('chat');
+          }}
+          onGoHome={() => {
+            setAllowSiteWhenSignedIn(true);
+            navigateToView('site');
+          }}
+        />
+      </>
+    );
+  }
+
   if (viewMode === 'site' && (!hasRegisteredEmail || allowSiteWhenSignedIn)) {
     return (
       <>
@@ -2197,6 +2487,14 @@ export default function App() {
           setAllowSiteWhenSignedIn(true);
           navigateToView('site');
         }}
+        onOpenAdmin={
+          isNexusAdminUser(authUser)
+            ? () => {
+                setIsAccountOpen(false);
+                navigateToView('admin');
+              }
+            : undefined
+        }
         authUser={authUser}
         isAuthLoading={isAuthLoading}
         authError={authError}
@@ -2269,13 +2567,20 @@ export default function App() {
         </div>
       )}
 
+      <LiveVoiceModal
+        isOpen={isLiveVoiceOpen}
+        onClose={handleCloseLiveVoice}
+        voiceName={responsePrefs.voiceName}
+        userName={userProfile.name || authUser?.displayName || undefined}
+        persona={persona}
+        slangTerms={userProfile.slangTerms}
+        theme={theme}
+      />
+
       <Sidebar
         conversations={conversations}
         activeId={activeId}
-        onSelectConversation={(id) => {
-          userInteractedWithConvRef.current = true;
-          setActiveId(id);
-        }}
+        onSelectConversation={handleSelectConversationWithSearch}
         onNewConversation={handleNewConversation}
         onDeleteConversation={handleDeleteConversation}
         onRenameConversation={handleRenameConversation}
@@ -2352,6 +2657,7 @@ export default function App() {
                     reminders={reminders}
                     isBusy={isThinking}
                     isStreaming={streamingMsgIds.has(message.id)}
+                    isHighlighted={highlightedMsgId === message.id}
                     textSize={responsePrefs.fontSize}
                     voiceName={responsePrefs.voiceName}
                     theme={theme}
@@ -2410,6 +2716,7 @@ export default function App() {
             if (locationStatus === 'error') setLocationStatus('idle');
           }}
           onInputFocus={() => syncViewportRef.current?.()}
+          onOpenLiveVoice={() => setIsLiveVoiceOpen(true)}
           isKeyboardOpen={viewportBox.isKeyboardOpen}
           theme={theme}
         />

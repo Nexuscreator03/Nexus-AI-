@@ -16,6 +16,8 @@ import {
   Volume2,
   Home,
   Sparkles,
+  Shield,
+  ArrowUpRight,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -25,6 +27,7 @@ import {
   AiVoiceId,
   AI_VOICE_OPTIONS,
 } from '../types/chat';
+import { isNexusAdminUser } from '../firebase';
 import { getThemeColors } from '../utils/themeStyles';
 import { cyberAudio } from '../utils/audio';
 import {
@@ -46,6 +49,7 @@ interface AccountModalProps {
   isOpen: boolean;
   onClose: () => void;
   onGoHome: () => void;
+  onOpenAdmin?: () => void;
   authUser: User | null;
   isAuthLoading: boolean;
   authError: string | null;
@@ -63,6 +67,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   isOpen,
   onClose,
   onGoHome,
+  onOpenAdmin,
   authUser,
   isAuthLoading,
   authError,
@@ -83,6 +88,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const previewBlobUrlRef = React.useRef<string | null>(null);
   const previewAbortRef = React.useRef<AbortController | null>(null);
   const previewRequestIdRef = React.useRef(0);
+
+  // Admin launcher (strictly visible only for verified admin email)
+  const isAdmin = isNexusAdminUser(authUser);
+
   const colors = getThemeColors(theme);
 
   const stopPreviewVoice = () => {
@@ -941,6 +950,39 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             <span>Voltar pra página inicial</span>
           </button>
         </div>
+
+        {/* Painel Admin Global (exclusivo para o e-mail administrador no final de Conta e Memória Pessoal) */}
+        {isAdmin && onOpenAdmin && (
+          <div className="pt-3 border-t border-amber-500/30">
+            <div className="p-3 rounded-xl bg-amber-950/20 border border-amber-500/35 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-300 shrink-0">
+                  <Shield className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-amber-200 truncate">
+                    Painel Admin Global
+                  </h4>
+                  <p className="text-[10px] font-mono text-slate-400 truncate">
+                    Contas logadas, visitantes e histórico completo
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  cyberAudio.playClick();
+                  onOpenAdmin();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-400/50 bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 text-xs font-mono font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                <span>Abrir</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

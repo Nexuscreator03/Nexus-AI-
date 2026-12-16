@@ -35,7 +35,7 @@ import { getThemeColors } from '../utils/themeStyles';
 interface SidebarProps {
   conversations: Conversation[];
   activeId: string | null;
-  onSelectConversation: (id: string) => void;
+  onSelectConversation: (id: string, targetMessageId?: string) => void;
   onNewConversation: () => void;
   onDeleteConversation: (id: string) => void;
   onRenameConversation: (id: string, newTitle: string) => void;
@@ -183,9 +183,63 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setShowNewProjectModal(false);
   };
 
+  const normalizeForSearch = (str: string) =>
+    String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+
+  const trimmedQuery = searchQuery.trim();
+  const normalizedQuery = normalizeForSearch(trimmedQuery);
+
+  const messageMatchesByConvId = new Map<
+    string,
+    { msgId: string; role: 'user' | 'model'; prefix: string; match: string; suffix: string; totalHits: number }
+  >();
+
   const filteredConversations = conversations.filter((c) => {
-    const matchesSearch = c.title.toLowerCase().includes(searchQuery.toLowerCase());
-    if (!matchesSearch) return false;
+    if (normalizedQuery) {
+      const titleMatches = normalizeForSearch(c.title).includes(normalizedQuery);
+      let firstHit:
+        | { msgId: string; role: 'user' | 'model'; prefix: string; match: string; suffix: string }
+        | null = null;
+      let totalHits = 0;
+
+      for (const m of c.messages || []) {
+        const rawText = [
+          m.content || '',
+          ...(m.attachments || []).map((a) => a.name || ''),
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .normalize('NFC');
+
+        if (!rawText) continue;
+        const normText = normalizeForSearch(rawText);
+        const idx = normText.indexOf(normalizedQuery);
+        if (idx !== -1) {
+          totalHits++;
+          if (!firstHit) {
+            const start = Math.max(0, idx - 22);
+            const end = Math.min(rawText.length, idx + trimmedQuery.length + 34);
+            firstHit = {
+              msgId: m.id,
+              role: m.role,
+              prefix: (start > 0 ? '...' : '') + rawText.slice(start, idx),
+              match: rawText.slice(idx, idx + trimmedQuery.length),
+              suffix: rawText.slice(idx + trimmedQuery.length, end) + (end < rawText.length ? '...' : ''),
+            };
+          }
+        }
+      }
+
+      if (firstHit) {
+        messageMatchesByConvId.set(c.id, { ...firstHit, totalHits });
+      }
+      if (!titleMatches && !firstHit) return false;
+    }
 
     if (activeTab === 'favorites') {
       return Boolean(c.isFavorite) && !c.isArchived;
@@ -481,7 +535,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        {/* Search Conversations Input */}
+        {/* Search Conversations & Messages Input */}
         <div className="px-3 py-1 shrink-0">
           <div className="relative">
             <Search className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 ${colors.accentDim}`} />
@@ -489,9 +543,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Pesquisar conversas..."
-              className={`w-full pl-8 pr-3 py-1.5 bg-black/40 rounded-lg text-xs text-slate-200 placeholder:text-slate-500 border focus:outline-none transition-all font-mono ${colors.borderSubtle}`}
+              placeholder="Buscar títulos ou mensagens..."
+              className={`w-full pl-8 ${searchQuery ? 'pr-7' : 'pr-3'} py-1.5 bg-black/40 rounded-lg text-xs text-slate-200 placeholder:text-slate-500 border focus:outline-none transition-all font-mono ${colors.borderSubtle}`}
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-0.5 cursor-pointer"
+                title="Limpar pesquisa"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -543,6 +607,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               const isEditing = editingId === conv.id;
               const isQuickOpen = quickPanelConvId === conv.id;
               const project = projects.find((p) => p.id === conv.projectId);
+              const msgMatch = messageMatchesByConvId.get(conv.id);
 
               return (
                 <div
@@ -550,13 +615,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onClick={() => {
                     cyberAudio.playClick();
                     setAssigningConvId(null);
-                    if (window.innerWidth < 768 && isActive) {
+                    if (window.innerWidth < 768 && isActive && !msgMatch) {
                       dismissQuickPanel();
                       onClose();
                       return;
                     }
-                    onSelectConversation(conv.id);
-                    triggerQuickPanel(conv.id);
+                    onSelectConversation(conv.id, msgMatch?.msgId);
+                    if (window.innerWidth < 768 && msgMatch) {
+                      onClose();
+                    } else {
+                      triggerQuickPanel(conv.id);
+                    }
                   }}
                   className={`group relative flex items-center justify-between gap-1.5 p-2 rounded-xl cursor-pointer transition-all ${
                     isActive
@@ -617,7 +686,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               {project.name}
                             </span>
                           )}
+                          {msgMatch && msgMatch.totalHits > 0 && (
+                            <span className="text-[9px] text-cyan-300/90">
+                              • {msgMatch.totalHits} {msgMatch.totalHits === 1 ? 'trecho' : 'trechos'}
+                            </span>
+                          )}
                         </div>
+                        {msgMatch && (
+                          <div className="mt-1 px-1.5 py-1 rounded-md bg-black/45 border border-cyan-500/20 text-[10px] font-mono text-slate-300 leading-snug break-words">
+                            <span className="text-cyan-400/90 mr-1">
+                              {msgMatch.role === 'user' ? 'Você:' : 'IA:'}
+                            </span>
+                            <span>{msgMatch.prefix}</span>
+                            <span className="bg-cyan-400/25 text-cyan-200 px-0.5 rounded font-semibold">
+                              {msgMatch.match}
+                            </span>
+                            <span>{msgMatch.suffix}</span>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

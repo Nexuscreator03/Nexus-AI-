@@ -237,9 +237,118 @@
         }
       },
       "required": ["id", "ownerUid", "title", "completed", "createdAt", "updatedAt"]
+    },
+    "UserDirectoryEntry": {
+      "title": "UserDirectoryEntry",
+      "description": "Authenticated user summary record used for account registration and admin inspection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "lastLoginAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "lastLoginAt", "updatedAt"]
+    },
+    "VisitorSession": {
+      "title": "VisitorSession",
+      "description": "Anonymous visitor session summary for admin troubleshooting and quality auditing.",
+      "type": "object",
+      "properties": {
+        "visitorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorToken": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "deviceHint": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "lastActiveAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["visitorId", "visitorToken", "label", "createdAt", "lastActiveAt", "updatedAt"]
+    },
+    "VisitorConversation": {
+      "title": "VisitorConversation",
+      "description": "Conversation history created by a non-signed-in visitor, readable only by verified admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorToken": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "messages": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": ["id", "visitorId", "visitorToken", "title", "messages", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserDirectoryEntry" },
+      "description": "Authenticated user directory entry readable by owner or verified admin."
+    },
     "/users/{userId}/private/profile": {
       "schema": { "$ref": "#/entities/UserAccountProfile" },
       "description": "Private memorized user profile, email, likes, dislikes, slang style, synced customization, and notes."
@@ -255,6 +364,14 @@
     "/users/{userId}/reminders/{reminderId}": {
       "schema": { "$ref": "#/entities/UserReminder" },
       "description": "Reminders belonging to the authenticated user."
+    },
+    "/visitors/{visitorId}": {
+      "schema": { "$ref": "#/entities/VisitorSession" },
+      "description": "Non-signed-in visitor session metadata, readable exclusively by verified admin."
+    },
+    "/visitors/{visitorId}/conversations/{convId}": {
+      "schema": { "$ref": "#/entities/VisitorConversation" },
+      "description": "Non-signed-in visitor conversation logs, readable exclusively by verified admin."
     }
   }
 }

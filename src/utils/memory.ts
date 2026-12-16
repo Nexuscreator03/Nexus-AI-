@@ -109,16 +109,8 @@ const SLANG_LEXICON: Record<string, string> = {
   'hitou': 'hitou',
   'brutal': 'brutal',
   'tranquilo': 'tranquilo',
-  'po': 'pô',
-  'nossa': 'nossa',
-  'valeu': 'valeu',
-  'salve': 'salve',
-  'eae': 'eae',
-  'opa': 'opa',
   'pdc': 'pdc',
   'pode cre': 'pode crê',
-  'fala ai': 'fala aí',
-  'beleza': 'beleza',
   'bota fe': 'bota fé',
   'boto fe': 'boto fé',
   'sinistrao': 'sinistrão',
@@ -168,14 +160,6 @@ function learnUserSlang(
     if (canonical) {
       nextCounts[canonical] = (nextCounts[canonical] || 0) + 2;
       matchedExplicit.add(canonical);
-    } else if (
-      w.length >= 3 &&
-      w.length <= 16 &&
-      !/^\d+$/.test(w) &&
-      !/^(como|onde|quando|porque|sobre|qual|quais|quem|nexus|google|brasil|mundo)$/.test(w)
-    ) {
-      // Track casual single-word candidates gently; they only enter slangTerms if used repeatedly (>= 3 times across messages)
-      nextCounts[w] = (nextCounts[w] || 0) + 1;
     }
   }
 
@@ -186,7 +170,7 @@ function learnUserSlang(
   const prunedCounts = Object.fromEntries(sortedEntries);
 
   const promoted = sortedEntries
-    .filter(([term, count]) => Boolean(SLANG_LEXICON[normalizeText(term)]) || count >= 3)
+    .filter(([term]) => Boolean(SLANG_LEXICON[normalizeText(term)]))
     .map(([term]) => term)
     .slice(0, 25);
 
@@ -194,7 +178,7 @@ function learnUserSlang(
   const seenMerged = new Set<string>();
   for (const item of [...promoted, ...prevTerms]) {
     const key = normalizeText(item);
-    if (item && !seenMerged.has(key)) {
+    if (item && SLANG_LEXICON[key] && !seenMerged.has(key)) {
       seenMerged.add(key);
       mergedTerms.push(item);
     }
