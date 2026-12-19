@@ -9,11 +9,14 @@ import { WelcomeHero } from './components/WelcomeHero';
 import { ThinkingIndicator } from './components/ThinkingIndicator';
 import { AccountModal } from './components/AccountModal';
 import { RemindersModal, FocusSessionState } from './components/RemindersModal';
+import { ReminderAlarmOverlay } from './components/ReminderAlarmOverlay';
 import { FlashcardsModal } from './components/FlashcardsModal';
 import { NexusSite } from './components/NexusSite';
 import { AdminPanelView } from './components/AdminPanelView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { LiveVoiceModal, LiveTranscriptTurn } from './components/LiveVoiceModal';
+import { NexusAssistantOverlay } from './components/NexusAssistantOverlay';
+import { useWakeWord, loadWakeWordEnabled, saveWakeWordEnabled } from './hooks/useWakeWord';
 import { exportConversationToPdf } from './utils/pdfExport';
 import {
   Conversation,
@@ -23,12 +26,13 @@ import {
   Attachment,
   Project,
   Reminder,
+  ReminderRepeat,
   UserProfile,
   ClientLocation,
   ResponseCustomization,
 } from './types/chat';
 import { cyberAudio } from './utils/audio';
-import { prefetchVoicePreviews } from './utils/browserTts';
+import { prefetchVoicePreviews, unlockAudioContextSync } from './utils/browserTts';
 import {
   safeSetItem,
   safeGetItem,
@@ -40,12 +44,18 @@ import {
   buildCrossConversationMemory,
   learnFromFeedback,
 } from './utils/memory';
-import { formatReminderDue, parseReminderBlockItems } from './utils/reminders';
 import {
-  playReminderSoundAndVoice,
+  computeNextReminderDue,
+  formatReminderDue,
+  parseReminderBlockItems,
+} from './utils/reminders';
+import {
   showMobileReminderNotification,
   speakReminderAlert,
+  startContinuousReminderAlarm,
+  stopContinuousReminderAlarm,
 } from './utils/reminderAlerts';
+import { syncRemindersWithPushServer } from './utils/webPush';
 import {
   subscribeToAuth,
   signInWithEmailAccount,
@@ -374,6 +384,9 @@ export default function App() {
   const [reminders, setReminders] = useState<Reminder[]>(() => safeParseReminders(safeGetItem(REMINDERS_KEY)));
   const [isRemindersOpen, setIsRemindersOpen] = useState(false);
   const [dueBannerReminders, setDueBannerReminders] = useState<Reminder[]>([]);
+  const [alarmQueue, setAlarmQueue] = useState<Reminder[]>([]);
+  const [alarmSpeaking, setAlarmSpeaking] = useState(false);
+  const [alarmMuted, setAlarmMuted] = useState(false);
   const [studySourceContent, setStudySourceContent] = useState<string>('');
   const [isStudyOpen, setIsStudyOpen] = useState(false);
   const [focusSession, setFocusSession] = useState<FocusSessionState>({
@@ -414,6 +427,9 @@ export default function App() {
   });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isLiveVoiceOpen, setIsLiveVoiceOpen] = useState(false);
+  const [isAssistantOpen, setIsAssistantOpen] = useState(false);
+  const [assistantInitialMode, setAssistantInitialMode] = useState<'voice' | 'text'>('voice');
+  const [wakeWordEnabled, setWakeWordEnabled] = useState<boolean>(() => loadWakeWordEnabled());
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const [locationEnabled, setLocationEnabled] = useState<boolean>(() => {
@@ -855,10 +871,144 @@ export default function App() {
     };
   }, [userProfile, theme, persona, useSearch, responsePrefs, authUser]);
 
-  // Persist reminders locally & check due alerts
+  // Persist reminders locally & sync with server Web Push scheduler
   useEffect(() => {
     safeSetItem(REMINDERS_KEY, JSON.stringify(reminders));
+    const t = window.setTimeout(() => {
+      void syncRemindersWithPushServer(reminders);
+    }, 800);
+    return () => window.clearTimeout(t);
   }, [reminders]);
+
+  // Handle closed-app Web Push notification click opened via query string
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const remId = params.get('reminder');
+    if (!remId) return;
+    const action = params.get('action') || 'open';
+    const titleParam = params.get('title') || '';
+    const notesParam = params.get('notes') || '';
+
+    params.delete('reminder');
+    params.delete('action');
+    params.delete('title');
+    params.delete('notes');
+    const cleanQuery = params.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`);
+
+    if (action === 'done') {
+      handleToggleReminder(remId);
+      return;
+    }
+    if (action === 'snooze') {
+      handleSnoozeReminder(remId, 10);
+      return;
+    }
+    const existing = latestRemindersRef.current.find((r) => r.id === remId);
+    const alarmItem: Reminder = existing || {
+      id: remId,
+      title: titleParam || 'Lembrete Nexus AI',
+      notes: notesParam || undefined,
+      dueAt: Date.now(),
+      completed: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    setAlarmMuted(false);
+    setAlarmQueue((prev) => [alarmItem, ...prev.filter((r) => r.id !== alarmItem.id)]);
+  }, []);
+
+  // Global one-time audio unlock so reminder ringtones & neural voice play immediately when due
+  useEffect(() => {
+    const unlockOnce = () => {
+      cyberAudio.unlock();
+      unlockAudioContextSync();
+    };
+    window.addEventListener('pointerdown', unlockOnce, { once: true, passive: true });
+    window.addEventListener('touchstart', unlockOnce, { once: true, passive: true });
+    window.addEventListener('keydown', unlockOnce, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('touchstart', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+  }, []);
+
+  const activeAlarm = alarmQueue[0] || null;
+  const activeAlarmId = activeAlarm?.id || null;
+
+  // Handle PWA App Shortcut launch (/?assistant=voice or /?assistant=text)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const assistantParam = params.get('assistant');
+    if (assistantParam !== 'voice' && assistantParam !== 'text') return;
+    params.delete('assistant');
+    const cleanQuery = params.toString();
+    window.history.replaceState(
+      {},
+      '',
+      `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`
+    );
+    setAssistantInitialMode(assistantParam);
+    setIsAssistantOpen(true);
+  }, []);
+
+  const handleToggleWakeWord = () => {
+    setWakeWordEnabled((prev) => {
+      const next = !prev;
+      saveWakeWordEnabled(next);
+      return next;
+    });
+  };
+
+  const wakeWord = useWakeWord({
+    enabled: wakeWordEnabled,
+    paused: isAssistantOpen || isLiveVoiceOpen || Boolean(activeAlarm),
+    onWake: () => {
+      cyberAudio.unlock();
+      unlockAudioContextSync();
+      cyberAudio.playVoice();
+      setAssistantInitialMode('voice');
+      setIsAssistantOpen(true);
+    },
+    onBye: () => {
+      if (isAssistantOpen) {
+        cyberAudio.playToggle(false);
+        setIsAssistantOpen(false);
+      }
+    },
+  });
+
+  // Drive continuous looping ringtone + vibration + chosen neural voice while an alarm is on screen
+  useEffect(() => {
+    if (!activeAlarm) {
+      stopContinuousReminderAlarm();
+      setAlarmSpeaking(false);
+      setAlarmMuted(false);
+      return;
+    }
+
+    if (alarmMuted) {
+      stopContinuousReminderAlarm();
+      setAlarmSpeaking(false);
+      return;
+    }
+
+    startContinuousReminderAlarm(activeAlarm, {
+      voiceName: responsePrefs.voiceName || 'Kore',
+      onSpeakingChange: setAlarmSpeaking,
+      onAutoStop: () => {
+        setAlarmMuted(true);
+        setAlarmSpeaking(false);
+      },
+    });
+
+    return () => {
+      stopContinuousReminderAlarm();
+    };
+  }, [activeAlarmId, alarmMuted, responsePrefs.voiceName]);
 
   useEffect(() => {
     const checkDueReminders = () => {
@@ -874,18 +1024,12 @@ export default function App() {
         prev.map((r) => (dueIds.has(r.id) ? { ...r, notifiedAt: now } : r))
       );
 
-      setDueBannerReminders((prev) => {
+      setAlarmMuted(false);
+      setAlarmQueue((prev) => {
         const existingIds = new Set(prev.map((x) => x.id));
         const additions = dueNow.filter((d) => !existingIds.has(d.id));
-        return additions.length > 0 ? [...additions, ...prev].slice(0, 3) : prev;
+        return additions.length > 0 ? [...prev, ...additions] : prev;
       });
-
-      const firstDue = dueNow[0];
-      if (firstDue) {
-        playReminderSoundAndVoice(firstDue, {
-          voiceName: responsePrefs.voiceName || 'Kore',
-        });
-      }
 
       dueNow.slice(0, 3).forEach((r) => {
         void showMobileReminderNotification(r);
@@ -916,7 +1060,7 @@ export default function App() {
       if (!data || data.type !== 'NEXUS_REMINDER_ACTION') return;
       const { action, reminderId, title, notes } = data;
       if (action === 'speak' && title) {
-        speakReminderAlert(title, notes, responsePrefs.voiceName || 'Kore');
+        void speakReminderAlert(title, notes, responsePrefs.voiceName || 'Kore');
       } else if (action === 'done' && reminderId) {
         handleToggleReminder(reminderId);
       } else if (action === 'snooze' && reminderId) {
@@ -944,7 +1088,7 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [focusSession.running]);
 
-  // Fire chime/voice/notification cleanly once when focus timer hits 00:00
+  // Trigger fullscreen Nexus alarm cleanly once when focus timer hits 00:00
   const lastFocusNotifiedRef = useRef<number>(0);
   useEffect(() => {
     if (focusSession.running || focusSession.remainingSec !== 0 || focusSession.totalSec <= 0) return;
@@ -961,19 +1105,29 @@ export default function App() {
         : linkedReminder
         ? `Tempo de foco concluído: ${linkedReminder.title}`
         : 'Tempo de foco concluído!';
-    playReminderSoundAndVoice(
-      { title: doneTitle },
-      { voiceName: responsePrefs.voiceName || 'Kore', forceSound: true }
-    );
-    void showMobileReminderNotification({
+    const doneNotes =
+      focusSession.mode === 'break'
+        ? 'Retome seu lembrete quando estiver pronto.'
+        : 'Que tal uma pausa curta de 5 min?';
+
+    const focusAlarm: Reminder = {
       id: `focus-${now}`,
       title: doneTitle,
-      notes:
-        focusSession.mode === 'break'
-          ? 'Retome seu lembrete quando estiver pronto.'
-          : 'Que tal uma pausa curta de 5 min?',
+      notes: doneNotes,
+      dueAt: now,
+      completed: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    setAlarmMuted(false);
+    setAlarmQueue((prev) => [focusAlarm, ...prev]);
+
+    void showMobileReminderNotification({
+      id: focusAlarm.id,
+      title: doneTitle,
+      notes: doneNotes,
     });
-    setIsRemindersOpen(true);
   }, [focusSession.running, focusSession.remainingSec, focusSession.totalSec, focusSession.mode, focusSession.reminderId, responsePrefs.voiceName]);
 
   // Fluid, instantaneous theme switching via View Transitions API + synchronized CSS crossfade
@@ -1547,6 +1701,7 @@ export default function App() {
     title: string;
     dueAt?: number | null;
     notes?: string;
+    repeat?: ReminderRepeat;
     sourceConvId?: string;
   }) => {
     const cleanTitle = (input.title || '').trim().slice(0, 200);
@@ -1563,6 +1718,7 @@ export default function App() {
       title: cleanTitle,
       notes: input.notes?.trim() ? input.notes.trim().slice(0, 500) : undefined,
       dueAt: typeof input.dueAt === 'number' ? input.dueAt : null,
+      repeat: input.repeat && input.repeat !== 'none' ? input.repeat : undefined,
       completed: false,
       sourceConvId: input.sourceConvId,
       createdAt: now,
@@ -1575,15 +1731,30 @@ export default function App() {
     }
   };
 
+  const advanceRecurringReminder = (r: Reminder): Reminder | null => {
+    if (!r.repeat || r.repeat === 'none') return null;
+    const nextDue = computeNextReminderDue(r.dueAt, r.repeat, Date.now());
+    if (!nextDue) return null;
+    return {
+      ...r,
+      dueAt: nextDue,
+      notifiedAt: undefined,
+      completed: false,
+      updatedAt: Date.now(),
+    };
+  };
+
   const handleToggleReminder = (id: string) => {
     setReminders((prev) =>
       prev.map((r) => {
         if (r.id !== id) return r;
-        const updated: Reminder = {
-          ...r,
-          completed: !r.completed,
-          updatedAt: Date.now(),
-        };
+        const nextRecurring = !r.completed ? advanceRecurringReminder(r) : null;
+        const updated: Reminder =
+          nextRecurring || {
+            ...r,
+            completed: !r.completed,
+            updatedAt: Date.now(),
+          };
         if (authUser) {
           saveCloudReminder(authUser.uid, updated).catch(() => {});
         }
@@ -1591,6 +1762,7 @@ export default function App() {
       })
     );
     setDueBannerReminders((prev) => prev.filter((r) => r.id !== id));
+    setAlarmQueue((prev) => prev.filter((r) => r.id !== id));
   };
 
   const handleSnoozeReminder = (id: string, minutes = 10) => {
@@ -1612,11 +1784,13 @@ export default function App() {
       })
     );
     setDueBannerReminders((prev) => prev.filter((r) => r.id !== id));
+    setAlarmQueue((prev) => prev.filter((r) => r.id !== id));
   };
 
   const handleDeleteReminder = (id: string) => {
     setReminders((prev) => prev.filter((r) => r.id !== id));
     setDueBannerReminders((prev) => prev.filter((r) => r.id !== id));
+    setAlarmQueue((prev) => prev.filter((r) => r.id !== id));
     if (authUser) {
       deleteCloudReminder(authUser.uid, id).catch(() => {});
     }
@@ -2744,6 +2918,9 @@ export default function App() {
         onResetResponsePrefs={() => setResponsePrefs(DEFAULT_RESPONSE_PREFS)}
         theme={theme}
         onThemeChange={handleThemeChange}
+        wakeWordEnabled={wakeWordEnabled}
+        wakeWordSupported={wakeWord.supported}
+        onToggleWakeWord={handleToggleWakeWord}
       />
 
       <RemindersModal
@@ -2760,6 +2937,91 @@ export default function App() {
         voiceName={responsePrefs.voiceName}
         focusSession={focusSession}
         onFocusAction={(patch) => setFocusSession((prev) => ({ ...prev, ...patch }))}
+        onTestAlarm={() => {
+          const now = Date.now();
+          const demo: Reminder = {
+            id: 'test-preview',
+            title: 'Teste de alarme do Nexus AI',
+            notes: 'Toque corrente e voz personalizada funcionando!',
+            dueAt: now,
+            completed: false,
+            createdAt: now,
+            updatedAt: now,
+          };
+          setAlarmMuted(false);
+          setAlarmQueue((prev) => [demo, ...prev.filter((r) => r.id !== 'test-preview')]);
+        }}
+      />
+
+      <ReminderAlarmOverlay
+        reminder={activeAlarm}
+        queueCount={alarmQueue.length}
+        theme={theme}
+        voiceName={responsePrefs.voiceName || 'Kore'}
+        isSpeaking={alarmSpeaking}
+        isMuted={alarmMuted}
+        onDismiss={() => {
+          if (!activeAlarm) return;
+          cyberAudio.playClick();
+          stopContinuousReminderAlarm();
+          if (activeAlarm.repeat && activeAlarm.repeat !== 'none') {
+            setReminders((prev) =>
+              prev.map((r) => {
+                if (r.id !== activeAlarm.id) return r;
+                const next = advanceRecurringReminder(r);
+                if (!next) return r;
+                if (authUser) {
+                  saveCloudReminder(authUser.uid, next).catch(() => {});
+                }
+                return next;
+              })
+            );
+          }
+          setAlarmQueue((prev) => prev.filter((r) => r.id !== activeAlarm.id));
+        }}
+        onComplete={() => {
+          if (!activeAlarm) return;
+          cyberAudio.playLike();
+          stopContinuousReminderAlarm();
+          if (activeAlarm.id.startsWith('focus-') || activeAlarm.id === 'test-preview') {
+            setAlarmQueue((prev) => prev.filter((r) => r.id !== activeAlarm.id));
+          } else {
+            handleToggleReminder(activeAlarm.id);
+          }
+        }}
+        onSnooze={(minutes) => {
+          if (!activeAlarm) return;
+          cyberAudio.playClick();
+          stopContinuousReminderAlarm();
+          if (activeAlarm.id.startsWith('focus-') || activeAlarm.id === 'test-preview') {
+            handleAddReminder({
+              title: activeAlarm.title,
+              notes: activeAlarm.notes,
+              dueAt: Date.now() + minutes * 60_000,
+            });
+            setAlarmQueue((prev) => prev.filter((r) => r.id !== activeAlarm.id));
+          } else {
+            handleSnoozeReminder(activeAlarm.id, minutes);
+          }
+        }}
+        onReplayVoice={() => {
+          if (!activeAlarm) return;
+          cyberAudio.unlock();
+          unlockAudioContextSync();
+          void speakReminderAlert(
+            activeAlarm.title,
+            activeAlarm.notes,
+            responsePrefs.voiceName || 'Kore',
+            {
+              onStart: () => setAlarmSpeaking(true),
+              onEnd: () => setAlarmSpeaking(false),
+            }
+          );
+        }}
+        onToggleMute={() => {
+          cyberAudio.playClick();
+          setAlarmMuted((prev) => !prev);
+        }}
       />
 
       <FlashcardsModal
@@ -2874,6 +3136,38 @@ export default function App() {
         persona={persona}
         slangTerms={userProfile.slangTerms}
         theme={theme}
+      />
+
+      <NexusAssistantOverlay
+        isOpen={isAssistantOpen}
+        initialMode={assistantInitialMode}
+        theme={theme}
+        voiceName={responsePrefs.voiceName}
+        userName={userProfile.name || authUser?.displayName || undefined}
+        persona={persona}
+        slangTerms={userProfile.slangTerms}
+        wakeWordEnabled={wakeWordEnabled}
+        wakeWordSupported={wakeWord.supported}
+        wakeWordError={wakeWord.error}
+        onToggleWakeWord={handleToggleWakeWord}
+        onClose={(savedTurns) => {
+          setIsAssistantOpen(false);
+          if (savedTurns && savedTurns.length > 0) {
+            handleCloseLiveVoice(savedTurns);
+          }
+        }}
+        onOpenFullApp={(savedTurns) => {
+          setIsAssistantOpen(false);
+          if (savedTurns && savedTurns.length > 0) {
+            handleCloseLiveVoice(savedTurns);
+          }
+          navigateToView('chat');
+        }}
+        onSendText={(text) => {
+          setIsAssistantOpen(false);
+          navigateToView('chat');
+          void handleSendMessage(text);
+        }}
       />
 
       <Sidebar

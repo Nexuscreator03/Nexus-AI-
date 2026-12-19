@@ -67,11 +67,14 @@ export interface UserProfile {
   slangCounts?: Record<string, number>;
 }
 
+export type ReminderRepeat = 'none' | 'daily' | 'weekdays' | 'weekly';
+
 export interface Reminder {
   id: string;
   title: string;
   notes?: string;
   dueAt?: number | null;
+  repeat?: ReminderRepeat;
   completed: boolean;
   notifiedAt?: number;
   sourceConvId?: string;

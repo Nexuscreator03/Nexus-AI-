@@ -1,5 +1,20 @@
 // Futuristic Cyber Audio Synthesizer via Web Audio API (zero external assets needed)
 
+export type AlarmToneId = 'crystal' | 'classic' | 'nexus' | 'ultron';
+
+export interface AlarmToneOption {
+  id: AlarmToneId;
+  label: string;
+  desc: string;
+}
+
+export const ALARM_TONE_OPTIONS: AlarmToneOption[] = [
+  { id: 'crystal', label: 'Cristal', desc: 'Suave & luminoso' },
+  { id: 'classic', label: 'Clássico', desc: 'Bipe de despertador' },
+  { id: 'nexus', label: 'Nexus', desc: 'Pulso futurista' },
+  { id: 'ultron', label: 'Ultron', desc: 'Alerta intenso' },
+];
+
 class CyberAudio {
   private ctx: AudioContext | null = null;
   private soundEnabled: boolean = true;
@@ -149,6 +164,235 @@ class CyberAudio {
   // Subtle neural pulse while AI begins thinking
   public playNeuralPulse() {
     this.playTone(170, 320, 0.12, 'sawtooth', 0.018, 0);
+  }
+
+  private alarmTimer: number | null = null;
+  private alarmActive: boolean = false;
+  private alarmDucked: boolean = false;
+  private alarmTone: AlarmToneId = 'crystal';
+  private alarmVolume: number = 0.85;
+  private alarmGain: GainNode | null = null;
+  private alarmNodes: OscillatorNode[] = [];
+
+  public unlock(): void {
+    try {
+      const ctx = this.initCtx();
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      const silent = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = silent;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {}
+  }
+
+  public isAlarmLooping(): boolean {
+    return this.alarmActive;
+  }
+
+  public setAlarmVolume(volumePercent: number): void {
+    const clamped = Math.max(0, Math.min(100, Number(volumePercent) || 0));
+    this.alarmVolume = clamped / 100;
+    this.applyAlarmMasterGain();
+  }
+
+  public setAlarmTone(tone: AlarmToneId): void {
+    this.alarmTone = ALARM_TONE_OPTIONS.some((t) => t.id === tone) ? tone : 'crystal';
+  }
+
+  private applyAlarmMasterGain(): void {
+    try {
+      if (this.alarmGain && this.ctx) {
+        const target = this.alarmVolume * (this.alarmDucked ? 0.14 : 1);
+        const now = this.ctx.currentTime;
+        this.alarmGain.gain.cancelScheduledValues(now);
+        this.alarmGain.gain.setTargetAtTime(target, now, 0.05);
+      }
+    } catch {}
+  }
+
+  public setAlarmDucked(ducked: boolean): void {
+    this.alarmDucked = ducked;
+    this.applyAlarmMasterGain();
+  }
+
+  private scheduleAlarmNote(
+    ctx: AudioContext,
+    master: GainNode,
+    freq: number,
+    delay: number,
+    duration: number,
+    type: OscillatorType,
+    peakGain: number,
+    freqEnd?: number
+  ) {
+    try {
+      const start = ctx.currentTime + delay;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, start);
+      if (typeof freqEnd === 'number' && freqEnd !== freq) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), start + duration);
+      }
+
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(peakGain, start + 0.014);
+      gain.gain.exponentialRampToValueAtTime(Math.max(0.001, peakGain * 0.62), start + duration * 0.45);
+      gain.gain.exponentialRampToValueAtTime(0.0008, start + duration);
+
+      osc.connect(gain);
+      gain.connect(master);
+
+      this.alarmNodes.push(osc);
+      osc.onended = () => {
+        const idx = this.alarmNodes.indexOf(osc);
+        if (idx !== -1) this.alarmNodes.splice(idx, 1);
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {}
+      };
+
+      osc.start(start);
+      osc.stop(start + duration + 0.02);
+    } catch {}
+  }
+
+  // Distinct alarm motifs (independent volume from UI sound effects)
+  public playAlarmBurst(overrideTone?: AlarmToneId, overrideVolumePercent?: number): void {
+    try {
+      const ctx = this.initCtx();
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+
+      const activeVol =
+        typeof overrideVolumePercent === 'number'
+          ? Math.max(0, Math.min(100, overrideVolumePercent)) / 100
+          : this.alarmVolume;
+      if (activeVol <= 0.005) return;
+
+      if (!this.alarmGain) {
+        this.alarmGain = ctx.createGain();
+        this.alarmGain.gain.value = activeVol * (this.alarmDucked ? 0.14 : 1);
+        this.alarmGain.connect(ctx.destination);
+      } else {
+        this.alarmGain.gain.setTargetAtTime(
+          activeVol * (this.alarmDucked ? 0.14 : 1),
+          ctx.currentTime,
+          0.03
+        );
+      }
+
+      const master = this.alarmGain;
+      const tone = overrideTone || this.alarmTone;
+
+      let motif: Array<[number, number, number, OscillatorType, number, number?]> = [];
+      if (tone === 'classic') {
+        motif = [
+          [1046.5, 0.0, 0.11, 'square', 0.14],
+          [1046.5, 0.16, 0.11, 'square', 0.14],
+          [1046.5, 0.32, 0.11, 'square', 0.14],
+          [1046.5, 0.48, 0.11, 'square', 0.14],
+          [1046.5, 1.0, 0.11, 'square', 0.14],
+          [1046.5, 1.16, 0.11, 'square', 0.14],
+          [1046.5, 1.32, 0.11, 'square', 0.14],
+          [1046.5, 1.48, 0.11, 'square', 0.14],
+        ];
+      } else if (tone === 'nexus') {
+        motif = [
+          [440.0, 0.0, 0.24, 'sine', 0.18, 880.0],
+          [1318.51, 0.12, 0.34, 'triangle', 0.16],
+          [1760.0, 0.26, 0.42, 'sine', 0.13],
+          [587.33, 0.92, 0.24, 'sine', 0.17, 1174.66],
+          [1567.98, 1.04, 0.34, 'triangle', 0.16],
+          [2093.0, 1.18, 0.45, 'sine', 0.11],
+        ];
+      } else if (tone === 'ultron') {
+        motif = [
+          [146.83, 0.0, 0.42, 'sawtooth', 0.15, 110.0],
+          [880.0, 0.04, 0.16, 'sawtooth', 0.14, 622.25],
+          [1174.66, 0.24, 0.2, 'triangle', 0.15],
+          [146.83, 0.72, 0.42, 'sawtooth', 0.15, 110.0],
+          [880.0, 0.76, 0.16, 'sawtooth', 0.14, 622.25],
+          [1396.91, 0.96, 0.26, 'triangle', 0.16],
+          [1760.0, 1.18, 0.38, 'sawtooth', 0.09],
+        ];
+      } else {
+        // Default 'crystal': ascending luminous chord pulse
+        motif = [
+          [659.25, 0.0, 0.22, 'triangle', 0.18],
+          [880.0, 0.14, 0.24, 'sine', 0.19],
+          [1046.5, 0.28, 0.30, 'triangle', 0.16],
+          [1318.51, 0.42, 0.48, 'sine', 0.15],
+          [523.25, 0.0, 0.55, 'sine', 0.09],
+          [880.0, 0.98, 0.20, 'triangle', 0.17],
+          [1174.66, 1.12, 0.22, 'sine', 0.18],
+          [1318.51, 1.26, 0.28, 'triangle', 0.15],
+          [1567.98, 1.40, 0.52, 'sine', 0.14],
+        ];
+      }
+
+      for (const [freq, delay, dur, type, vol, freqEnd] of motif) {
+        this.scheduleAlarmNote(ctx, master, freq, delay, dur, type, vol, freqEnd);
+      }
+    } catch {}
+  }
+
+  public previewAlarmTone(tone: AlarmToneId, volumePercent: number): void {
+    this.unlock();
+    this.setAlarmTone(tone);
+    this.setAlarmVolume(volumePercent);
+    this.stopAlarmLoop();
+    this.playAlarmBurst(tone, volumePercent);
+  }
+
+  public startAlarmLoop(
+    intervalMs = 2450,
+    opts?: { tone?: AlarmToneId; volumePercent?: number }
+  ): void {
+    this.stopAlarmLoop();
+    if (opts?.tone) this.setAlarmTone(opts.tone);
+    if (typeof opts?.volumePercent === 'number') this.setAlarmVolume(opts.volumePercent);
+    this.alarmActive = true;
+    this.alarmDucked = false;
+    this.playAlarmBurst();
+    this.alarmTimer = window.setInterval(() => {
+      if (!this.alarmActive) {
+        this.stopAlarmLoop();
+        return;
+      }
+      this.playAlarmBurst();
+    }, intervalMs);
+  }
+
+  public stopAlarmLoop(): void {
+    this.alarmActive = false;
+    this.alarmDucked = false;
+    if (this.alarmTimer !== null) {
+      window.clearInterval(this.alarmTimer);
+      this.alarmTimer = null;
+    }
+    const nodes = this.alarmNodes.slice();
+    this.alarmNodes = [];
+    for (const osc of nodes) {
+      try {
+        osc.onended = null;
+        osc.stop(0);
+        osc.disconnect();
+      } catch {}
+    }
+    if (this.alarmGain && this.ctx) {
+      try {
+        this.alarmGain.gain.cancelScheduledValues(this.ctx.currentTime);
+        this.alarmGain.gain.setValueAtTime(1, this.ctx.currentTime);
+      } catch {}
+    }
   }
 
   // Distinct warm crystal-bell chime for due reminders (always crisp and audible)

@@ -126,7 +126,7 @@ service cloud.firestore {
     function isValidReminder(data, userId, reminderId) {
       return data.keys().hasAll(['id', 'ownerUid', 'title', 'completed', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'id', 'ownerUid', 'title', 'notes', 'dueAt', 'completed', 'sourceConvId', 'createdAt', 'updatedAt'
+          'id', 'ownerUid', 'title', 'notes', 'dueAt', 'repeat', 'completed', 'sourceConvId', 'createdAt', 'updatedAt'
         ])
         && data.id == reminderId
         && isValidId(data.id)
@@ -135,6 +135,7 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
         && (!('dueAt' in data) || data.dueAt == null || (data.dueAt is number && data.dueAt >= 0))
+        && (!('repeat' in data) || data.repeat in ['none', 'daily', 'weekdays', 'weekly'])
         && data.completed is bool
         && (!('sourceConvId' in data) || (data.sourceConvId is string && data.sourceConvId.size() <= 128))
         && data.createdAt is number && data.createdAt >= 0
@@ -320,7 +321,7 @@ service cloud.firestore {
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'notes', 'dueAt', 'completed', 'sourceConvId', 'updatedAt'
+          'title', 'notes', 'dueAt', 'repeat', 'completed', 'sourceConvId', 'updatedAt'
         ]);
       allow delete: if isValidId(userId) && isValidId(reminderId) && isOwner(userId);
     }

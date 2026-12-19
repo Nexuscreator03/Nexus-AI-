@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Modality, LiveServerMessage } from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
+import * as webpush from 'web-push';
 import {
   classifyIntelligenceLevel,
   evaluateMathTool,
@@ -3584,6 +3585,387 @@ ${clipped}`;
   }
 
   return res.status(500).json({ error: formatFriendlyGeminiError(lastErr) });
+});
+
+// ============================================================
+// Web Push (Closed-App Reminder Alarm Scheduler)
+// ============================================================
+type ServerReminderRepeat = 'none' | 'daily' | 'weekdays' | 'weekly';
+
+interface ServerPushReminder {
+  id: string;
+  title: string;
+  notes?: string;
+  dueAt: number;
+  repeat?: ServerReminderRepeat;
+  sentForDueAt?: number;
+}
+
+interface ServerPushSubscriptionRecord {
+  endpoint: string;
+  expirationTime?: number | null;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+}
+
+interface ServerPushClientBucket {
+  subscriptions: ServerPushSubscriptionRecord[];
+  reminders: ServerPushReminder[];
+  updatedAt: number;
+}
+
+const VAPID_KEYS_PATH = path.resolve(__dirname, '.nexus-vapid-keys.json');
+const PUSH_STORE_PATH = path.resolve(__dirname, '.nexus-push-store.json');
+const ALLOWED_REPEAT_VALUES = new Set<ServerReminderRepeat>(['none', 'daily', 'weekdays', 'weekly']);
+
+function loadOrCreateVapidKeys(): { publicKey: string; privateKey: string; subject: string } {
+  const envPub = process.env.VAPID_PUBLIC_KEY?.trim();
+  const envPriv = process.env.VAPID_PRIVATE_KEY?.trim();
+  const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:nexus-alerts@example.com';
+
+  if (envPub && envPriv) {
+    return { publicKey: envPub, privateKey: envPriv, subject };
+  }
+
+  try {
+    if (fs.existsSync(VAPID_KEYS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(VAPID_KEYS_PATH, 'utf8'));
+      if (parsed?.publicKey && parsed?.privateKey) {
+        return {
+          publicKey: String(parsed.publicKey),
+          privateKey: String(parsed.privateKey),
+          subject: parsed.subject ? String(parsed.subject) : subject,
+        };
+      }
+    }
+  } catch {}
+
+  const generated = webpush.generateVAPIDKeys();
+  const data = {
+    publicKey: generated.publicKey,
+    privateKey: generated.privateKey,
+    subject,
+  };
+  try {
+    fs.writeFileSync(VAPID_KEYS_PATH, JSON.stringify(data, null, 2), { mode: 0o600 });
+  } catch {}
+  return data;
+}
+
+const vapidConfig = loadOrCreateVapidKeys();
+let webPushReady = false;
+try {
+  webpush.setVapidDetails(vapidConfig.subject, vapidConfig.publicKey, vapidConfig.privateKey);
+  webPushReady = true;
+} catch (err) {
+  console.warn('[NEXUS AI] Web Push indisponível:', (err as any)?.message || err);
+}
+
+const pushClients = new Map<string, ServerPushClientBucket>();
+
+function loadPushStore() {
+  try {
+    if (!fs.existsSync(PUSH_STORE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(PUSH_STORE_PATH, 'utf8'));
+    if (!raw || typeof raw !== 'object') return;
+    for (const [clientId, bucket] of Object.entries<any>(raw)) {
+      if (!isValidPushClientId(clientId) || !bucket || typeof bucket !== 'object') continue;
+      const subscriptions = Array.isArray(bucket.subscriptions)
+        ? bucket.subscriptions.filter(isValidPushSubscription).slice(0, 6)
+        : [];
+      const reminders = Array.isArray(bucket.reminders)
+        ? sanitizePushReminders(bucket.reminders)
+        : [];
+      pushClients.set(clientId, {
+        subscriptions,
+        reminders,
+        updatedAt: Number(bucket.updatedAt) || Date.now(),
+      });
+    }
+  } catch {}
+}
+
+let pushStoreSaveTimer: NodeJS.Timeout | null = null;
+function schedulePushStoreSave() {
+  if (pushStoreSaveTimer) return;
+  pushStoreSaveTimer = setTimeout(() => {
+    pushStoreSaveTimer = null;
+    try {
+      const obj: Record<string, ServerPushClientBucket> = {};
+      for (const [k, v] of pushClients.entries()) {
+        if (v.subscriptions.length === 0 && v.reminders.length === 0) continue;
+        obj[k] = v;
+      }
+      fs.writeFileSync(PUSH_STORE_PATH, JSON.stringify(obj, null, 2), { mode: 0o600 });
+    } catch {}
+  }, 500);
+}
+
+function isValidPushClientId(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id);
+}
+
+function isValidPushSubscription(sub: any): sub is ServerPushSubscriptionRecord {
+  return Boolean(
+    sub &&
+      typeof sub === 'object' &&
+      typeof sub.endpoint === 'string' &&
+      sub.endpoint.startsWith('https://') &&
+      sub.endpoint.length <= 1024 &&
+      sub.keys &&
+      typeof sub.keys.p256dh === 'string' &&
+      sub.keys.p256dh.length > 10 &&
+      sub.keys.p256dh.length <= 512 &&
+      typeof sub.keys.auth === 'string' &&
+      sub.keys.auth.length > 5 &&
+      sub.keys.auth.length <= 256
+  );
+}
+
+function sanitizePushReminders(input: unknown): ServerPushReminder[] {
+  if (!Array.isArray(input)) return [];
+  const out: ServerPushReminder[] = [];
+  for (const item of input.slice(0, 80)) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as any;
+    const id = typeof raw.id === 'string' ? raw.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128) : '';
+    const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 200) : '';
+    const dueAt = Number(raw.dueAt);
+    if (!id || !title || !Number.isFinite(dueAt) || dueAt <= 0 || raw.completed === true) continue;
+    const repeat: ServerReminderRepeat = ALLOWED_REPEAT_VALUES.has(raw.repeat) ? raw.repeat : 'none';
+    const notes = typeof raw.notes === 'string' && raw.notes.trim() ? raw.notes.trim().slice(0, 400) : undefined;
+    const sentForDueAt =
+      typeof raw.sentForDueAt === 'number' && Number.isFinite(raw.sentForDueAt)
+        ? raw.sentForDueAt
+        : typeof raw.notifiedAt === 'number' && Number.isFinite(raw.notifiedAt)
+        ? dueAt
+        : undefined;
+    out.push({ id, title, notes, dueAt, repeat, sentForDueAt });
+  }
+  return out;
+}
+
+function computeServerNextDue(dueAt: number, repeat: ServerReminderRepeat, fromMs: number): number | null {
+  if (repeat === 'none') return null;
+  const next = new Date(dueAt);
+  if (Number.isNaN(next.getTime())) return null;
+  let guard = 0;
+  do {
+    if (repeat === 'daily') {
+      next.setDate(next.getDate() + 1);
+    } else if (repeat === 'weekly') {
+      next.setDate(next.getDate() + 7);
+    } else if (repeat === 'weekdays') {
+      do {
+        next.setDate(next.getDate() + 1);
+      } while (next.getDay() === 0 || next.getDay() === 6);
+    }
+    guard++;
+  } while (next.getTime() <= fromMs && guard < 400);
+  return next.getTime();
+}
+
+async function dispatchWebPushToBucket(
+  clientId: string,
+  bucket: ServerPushClientBucket,
+  payload: Record<string, unknown>
+): Promise<number> {
+  if (!webPushReady || bucket.subscriptions.length === 0) return 0;
+  const body = JSON.stringify(payload);
+  const deadEndpoints = new Set<string>();
+  let sentCount = 0;
+
+  await Promise.all(
+    bucket.subscriptions.map(async (sub) => {
+      try {
+        await webpush.sendNotification(sub as webpush.PushSubscription, body, {
+          TTL: 300,
+          urgency: 'high',
+        });
+        sentCount++;
+      } catch (err: any) {
+        const status = err?.statusCode;
+        if (status === 404 || status === 410) {
+          deadEndpoints.add(sub.endpoint);
+        }
+      }
+    })
+  );
+
+  if (deadEndpoints.size > 0) {
+    bucket.subscriptions = bucket.subscriptions.filter((s) => !deadEndpoints.has(s.endpoint));
+    bucket.updatedAt = Date.now();
+    pushClients.set(clientId, bucket);
+    schedulePushStoreSave();
+  }
+  return sentCount;
+}
+
+loadPushStore();
+
+let pushDispatchRunning = false;
+setInterval(() => {
+  if (!webPushReady || pushDispatchRunning) return;
+  pushDispatchRunning = true;
+  const now = Date.now();
+  const tasks: Promise<void>[] = [];
+
+  for (const [clientId, bucket] of pushClients.entries()) {
+    if (bucket.subscriptions.length === 0 || bucket.reminders.length === 0) continue;
+    let mutated = false;
+    for (const rem of bucket.reminders) {
+      if (rem.dueAt > now) continue;
+      if (rem.sentForDueAt === rem.dueAt) continue;
+
+      const originalDue = rem.dueAt;
+      const isStale = now - originalDue > 24 * 60 * 60 * 1000;
+      if (rem.repeat && rem.repeat !== 'none') {
+        const nextDue = computeServerNextDue(originalDue, rem.repeat, now);
+        if (nextDue) {
+          rem.dueAt = nextDue;
+          rem.sentForDueAt = undefined;
+        } else {
+          rem.sentForDueAt = originalDue;
+        }
+      } else {
+        rem.sentForDueAt = originalDue;
+      }
+      mutated = true;
+
+      if (!isStale) {
+        tasks.push(
+          dispatchWebPushToBucket(clientId, bucket, {
+            reminderId: rem.id,
+            title: rem.title,
+            notes: rem.notes || '',
+            repeat: rem.repeat || 'none',
+            dueAt: originalDue,
+          }).then(() => {})
+        );
+      }
+    }
+    if (mutated) {
+      bucket.updatedAt = now;
+      schedulePushStoreSave();
+    }
+  }
+
+  Promise.allSettled(tasks).finally(() => {
+    pushDispatchRunning = false;
+  });
+}, 10_000);
+
+app.get('/api/push/public-key', (_req, res) => {
+  if (!webPushReady) {
+    return res.status(503).json({ error: 'Web Push indisponível neste servidor.' });
+  }
+  return res.json({ publicKey: vapidConfig.publicKey });
+});
+
+app.post('/api/push/subscribe', (req, res) => {
+  if (!webPushReady) {
+    return res.status(503).json({ error: 'Web Push indisponível neste servidor.' });
+  }
+  const { clientId, subscription, reminders } = req.body || {};
+  if (!isValidPushClientId(clientId)) {
+    return res.status(400).json({ error: 'Identificador de dispositivo inválido.' });
+  }
+  if (!isValidPushSubscription(subscription)) {
+    return res.status(400).json({ error: 'Assinatura de notificação inválida.' });
+  }
+
+  const prev = pushClients.get(clientId) || {
+    subscriptions: [],
+    reminders: [],
+    updatedAt: Date.now(),
+  };
+
+  const filteredSubs = prev.subscriptions.filter((s) => s.endpoint !== subscription.endpoint);
+  filteredSubs.push({
+    endpoint: subscription.endpoint,
+    expirationTime: subscription.expirationTime ?? null,
+    keys: {
+      p256dh: subscription.keys.p256dh,
+      auth: subscription.keys.auth,
+    },
+  });
+
+  const nextBucket: ServerPushClientBucket = {
+    subscriptions: filteredSubs.slice(-6),
+    reminders: Array.isArray(reminders) ? sanitizePushReminders(reminders) : prev.reminders,
+    updatedAt: Date.now(),
+  };
+  pushClients.set(clientId, nextBucket);
+  schedulePushStoreSave();
+  return res.json({ ok: true, subscriptions: nextBucket.subscriptions.length });
+});
+
+app.post('/api/push/unsubscribe', (req, res) => {
+  const { clientId, endpoint } = req.body || {};
+  if (!isValidPushClientId(clientId)) {
+    return res.status(400).json({ error: 'Identificador de dispositivo inválido.' });
+  }
+  const bucket = pushClients.get(clientId);
+  if (bucket) {
+    if (typeof endpoint === 'string' && endpoint) {
+      bucket.subscriptions = bucket.subscriptions.filter((s) => s.endpoint !== endpoint);
+    } else {
+      bucket.subscriptions = [];
+    }
+    bucket.updatedAt = Date.now();
+    schedulePushStoreSave();
+  }
+  return res.json({ ok: true });
+});
+
+app.post('/api/push/sync', (req, res) => {
+  const { clientId, reminders } = req.body || {};
+  if (!isValidPushClientId(clientId)) {
+    return res.status(400).json({ error: 'Identificador de dispositivo inválido.' });
+  }
+  const bucket = pushClients.get(clientId);
+  if (!bucket || bucket.subscriptions.length === 0) {
+    return res.json({ ok: true, synced: 0, subscribed: false });
+  }
+
+  // Preserve sentForDueAt if same reminder id and same dueAt hasn't changed
+  const prevById = new Map(bucket.reminders.map((r) => [r.id, r]));
+  const nextReminders = sanitizePushReminders(reminders).map((r) => {
+    const old = prevById.get(r.id);
+    if (old && old.dueAt === r.dueAt && old.sentForDueAt === r.dueAt) {
+      return { ...r, sentForDueAt: old.sentForDueAt };
+    }
+    return r;
+  });
+
+  bucket.reminders = nextReminders;
+  bucket.updatedAt = Date.now();
+  schedulePushStoreSave();
+  return res.json({ ok: true, synced: nextReminders.length, subscribed: true });
+});
+
+app.post('/api/push/test', async (req, res) => {
+  if (!webPushReady) {
+    return res.status(503).json({ error: 'Web Push indisponível neste servidor.' });
+  }
+  const { clientId, title, notes } = req.body || {};
+  if (!isValidPushClientId(clientId)) {
+    return res.status(400).json({ error: 'Identificador de dispositivo inválido.' });
+  }
+  const bucket = pushClients.get(clientId);
+  if (!bucket || bucket.subscriptions.length === 0) {
+    return res.status(404).json({ error: 'Ative primeiro as notificações com app fechado.' });
+  }
+
+  const sent = await dispatchWebPushToBucket(clientId, bucket, {
+    reminderId: 'test-push',
+    title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 200) : 'Teste de alarme do Nexus AI',
+    notes: typeof notes === 'string' && notes.trim() ? notes.trim().slice(0, 300) : 'Push ativo mesmo com o app fechado!',
+    dueAt: Date.now(),
+  });
+  return res.json({ ok: sent > 0, sent });
 });
 
 // Setup Vite middleware in dev or serve dist in prod

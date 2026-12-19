@@ -222,6 +222,11 @@
         "dueAt": {
           "type": "number"
         },
+        "repeat": {
+          "type": "string",
+          "enum": ["none", "daily", "weekdays", "weekly"],
+          "maxLength": 20
+        },
         "completed": {
           "type": "boolean"
         },

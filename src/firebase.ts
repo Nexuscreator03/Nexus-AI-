@@ -475,6 +475,9 @@ export async function saveCloudReminder(uid: string, reminder: Reminder): Promis
   } else if (reminder.dueAt === null) {
     payload.dueAt = null;
   }
+  if (reminder.repeat && ['none', 'daily', 'weekdays', 'weekly'].includes(reminder.repeat)) {
+    payload.repeat = reminder.repeat;
+  }
   if (typeof reminder.sourceConvId === 'string' && reminder.sourceConvId.trim()) {
     payload.sourceConvId = reminder.sourceConvId.slice(0, 128);
   }
@@ -503,11 +506,15 @@ export async function loadCloudReminders(uid: string): Promise<Reminder[]> {
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();
+      const validRepeat = ['none', 'daily', 'weekdays', 'weekly'].includes(data.repeat)
+        ? data.repeat
+        : undefined;
       return {
         id: data.id || d.id,
         title: data.title || 'Lembrete',
         notes: typeof data.notes === 'string' ? data.notes : undefined,
         dueAt: typeof data.dueAt === 'number' ? data.dueAt : null,
+        repeat: validRepeat,
         completed: Boolean(data.completed),
         sourceConvId: typeof data.sourceConvId === 'string' ? data.sourceConvId : undefined,
         createdAt: Number(data.createdAt) || Date.now(),

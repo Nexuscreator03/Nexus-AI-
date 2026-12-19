@@ -33,6 +33,22 @@ export default defineConfig(() => {
           scope: '/',
           start_url: '/',
           lang: 'pt-BR',
+          shortcuts: [
+            {
+              name: 'Hi Nexus · Voz',
+              short_name: 'Hi Nexus',
+              description: 'Abrir conversa rápida por voz com o Nexus',
+              url: '/?assistant=voice',
+              icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Nexus · Escrever',
+              short_name: 'Escrever',
+              description: 'Abrir aba rápida de texto do Nexus',
+              url: '/?assistant=text',
+              icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
           icons: [
             {
               src: 'pwa-192x192.png',

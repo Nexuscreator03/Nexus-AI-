@@ -21,12 +21,21 @@ import {
   Pause,
   RotateCcw,
   Timer,
+  Repeat,
+  Music2,
+  Cloud,
 } from 'lucide-react';
-import { AiVoiceId, Reminder, ThemeMode } from '../types/chat';
+import { AiVoiceId, Reminder, ReminderRepeat, ThemeMode } from '../types/chat';
 import { getThemeColors } from '../utils/themeStyles';
 import { cyberAudio } from '../utils/audio';
-import { formatReminderDue } from '../utils/reminders';
 import {
+  REMINDER_REPEAT_OPTIONS,
+  formatReminderDue,
+  formatReminderRepeat,
+} from '../utils/reminders';
+import {
+  ALARM_TONE_OPTIONS,
+  AlarmToneId,
   ReminderAlertPrefs,
   getNotificationPermissionState,
   isEmbeddedPreview,
@@ -37,6 +46,14 @@ import {
   showMobileReminderNotification,
   speakReminderAlert,
 } from '../utils/reminderAlerts';
+import { unlockAudioContextSync } from '../utils/browserTts';
+import {
+  getCurrentPushSubscription,
+  isWebPushSupported,
+  sendServerTestPush,
+  subscribeToWebPush,
+  unsubscribeFromWebPush,
+} from '../utils/webPush';
 
 export interface FocusSessionState {
   running: boolean;
@@ -50,7 +67,7 @@ interface RemindersModalProps {
   isOpen: boolean;
   onClose: () => void;
   reminders: Reminder[];
-  onAddReminder: (input: { title: string; dueAt?: number | null; notes?: string }) => void;
+  onAddReminder: (input: { title: string; dueAt?: number | null; notes?: string; repeat?: ReminderRepeat }) => void;
   onToggleReminder: (id: string) => void;
   onSnoozeReminder?: (id: string, minutes?: number) => void;
   onDeleteReminder: (id: string) => void;
@@ -60,6 +77,7 @@ interface RemindersModalProps {
   voiceName?: AiVoiceId;
   focusSession?: FocusSessionState;
   onFocusAction?: (patch: Partial<FocusSessionState>) => void;
+  onTestAlarm?: () => void;
 }
 
 function toDatetimeLocalValue(ms: number): string {
@@ -82,10 +100,12 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
   voiceName = 'Kore',
   focusSession,
   onFocusAction,
+  onTestAlarm,
 }) => {
   const [title, setTitle] = useState('');
   const [dueLocal, setDueLocal] = useState('');
   const [notes, setNotes] = useState('');
+  const [repeat, setRepeat] = useState<ReminderRepeat>('none');
   const [filter, setFilter] = useState<'pending' | 'completed' | 'all'>('pending');
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermissionState()
@@ -94,6 +114,9 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
   const [linkCopied, setLinkCopied] = useState(false);
   const [alertPrefs, setAlertPrefs] = useState<ReminderAlertPrefs>(() => loadReminderAlertPrefs());
   const [testSentMsg, setTestSentMsg] = useState<string | null>(null);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushSupported] = useState<boolean>(() => isWebPushSupported());
 
   useEffect(() => {
     if (!isOpen) return;
@@ -101,6 +124,9 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
       setNotifPerm(getNotificationPermissionState());
     };
     syncPerm();
+    if (pushSupported) {
+      void getCurrentPushSubscription().then((sub) => setPushSubscribed(Boolean(sub)));
+    }
 
     window.addEventListener('focus', syncPerm);
     document.addEventListener('visibilitychange', syncPerm);
@@ -165,10 +191,12 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
       title: cleanTitle.slice(0, 200),
       dueAt,
       notes: notes.trim() ? notes.trim().slice(0, 500) : undefined,
+      repeat,
     });
     setTitle('');
     setDueLocal('');
     setNotes('');
+    setRepeat('none');
     setFilter('pending');
   };
 
@@ -225,6 +253,27 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
   };
 
   const handleTestAlert = async () => {
+    // Unlock both audio engines synchronously inside the tap gesture
+    cyberAudio.unlock();
+    unlockAudioContextSync();
+
+    const demoReminder = {
+      id: 'test-preview',
+      title: 'Teste de alarme do Nexus AI',
+      notes: 'Toque corrente e voz personalizada funcionando!',
+    };
+
+    if (onTestAlarm) {
+      onTestAlarm();
+    } else {
+      playReminderSoundAndVoice(demoReminder, {
+        sound: alertPrefs.soundEnabled,
+        voice: alertPrefs.voiceEnabled,
+        voiceName,
+        forceSound: true,
+      });
+    }
+
     let perm = getNotificationPermissionState();
     setNotifPerm(perm);
     if (perm === 'default') {
@@ -232,30 +281,17 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
       setNotifPerm(perm);
     }
 
-    const demoReminder = {
-      id: 'test-preview',
-      title: 'Teste de alerta sonoro do Nexus AI',
-      notes: 'Suas notificações de lembrete com som e voz estão funcionando!',
-    };
-
-    playReminderSoundAndVoice(demoReminder, {
-      sound: alertPrefs.soundEnabled,
-      voice: alertPrefs.voiceEnabled,
-      voiceName,
-      forceSound: true,
-    });
-
     if (perm === 'granted') {
       const shown = await showMobileReminderNotification(demoReminder);
       setTestSentMsg(
         shown
-          ? 'Notificação enviada com som e voz!'
-          : 'Alerta sonoro tocado. Permita notificações do app no celular.'
+          ? 'Alarme iniciado e notificação enviada!'
+          : 'Alarme iniciado! Permita notificações do app no celular.'
       );
     } else if (perm === 'denied') {
-      setTestSentMsg('Som e voz funcionam no app! Para notificação fora do app, libere no navegador.');
+      setTestSentMsg('Alarme iniciado no app! Para notificação fora do app, libere no navegador.');
     } else {
-      setTestSentMsg('Som e voz testados! Ative as notificações para receber na tela do celular.');
+      setTestSentMsg('Alarme iniciado! Ative notificações para receber fora do app.');
     }
     window.setTimeout(() => setTestSentMsg(null), 4000);
   };
@@ -319,6 +355,108 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Quick Add Form (top position for fast creation) */}
+        <form onSubmit={handleSubmit} className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-2.5">
+          <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 uppercase tracking-wider">
+            <span className="flex items-center gap-1.5">
+              <Sparkles className={`w-3 h-3 ${colors.accent}`} />
+              <span>Novo lembrete</span>
+            </span>
+            <span className="normal-case text-slate-500">Você também pode pedir no chat!</span>
+          </div>
+
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={200}
+            placeholder="Ex: Estudar TypeScript, Pagar conta, Reunião..."
+            className="w-full px-3 py-2 rounded-lg bg-black/50 border border-white/15 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-white/40"
+          />
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+            <span className="text-slate-500 mr-0.5">Atalhos:</span>
+            <button
+              type="button"
+              onClick={() => setQuickTime(15)}
+              className="px-2 py-0.5 rounded-md border border-white/10 bg-black/40 hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
+            >
+              +15 min
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuickTime(60)}
+              className="px-2 py-0.5 rounded-md border border-white/10 bg-black/40 hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
+            >
+              +1 hora
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuickTime(undefined, true)}
+              className="px-2 py-0.5 rounded-md border border-white/10 bg-black/40 hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
+            >
+              Amanhã 9h
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="relative">
+              <CalendarClock className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="datetime-local"
+                value={dueLocal}
+                onChange={(e) => setDueLocal(e.target.value)}
+                className="w-full pl-8 pr-2 py-1.5 rounded-lg bg-black/50 border border-white/15 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-white/40"
+                title="Data e hora opcional"
+              />
+            </div>
+
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              maxLength={200}
+              placeholder="Nota curta (opcional)..."
+              className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-[11px] font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-white/40"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono">
+              <span className="inline-flex items-center gap-1 text-slate-400 mr-0.5">
+                <Repeat className="w-3 h-3" />
+                <span>Repetir:</span>
+              </span>
+              {REMINDER_REPEAT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    cyberAudio.playClick();
+                    setRepeat(opt.id);
+                  }}
+                  className={`px-2 py-0.5 rounded-md border transition-colors cursor-pointer ${
+                    repeat === opt.id
+                      ? colors.badgeBg
+                      : 'bg-black/40 border-white/10 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {opt.short}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="submit"
+              disabled={!title.trim()}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border text-xs font-mono font-semibold transition-all disabled:opacity-40 cursor-pointer ${colors.badgeBg}`}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Adicionar</span>
+            </button>
+          </div>
+        </form>
 
         {/* Mobile Notification & Audible Alert Settings */}
         <div className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-2.5">
@@ -398,12 +536,144 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
               type="button"
               onClick={handleTestAlert}
               className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 transition-colors cursor-pointer"
-              title="Enviar notificação de teste com som e voz"
+              title="Abrir tela de alarme com toque e voz"
             >
               <Volume2 className="w-3 h-3" />
               <span>Testar alerta</span>
             </button>
           </div>
+
+          {/* Ringtone picker & independent alarm volume */}
+          <div className="pt-2 border-t border-white/10 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
+              <span className="inline-flex items-center gap-1.5 uppercase tracking-wider">
+                <Music2 className={`w-3 h-3 ${colors.accent}`} />
+                <span>Toque do alarme</span>
+              </span>
+              <span className="tabular-nums text-slate-200">
+                Volume: {alertPrefs.alarmVolume}%
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] font-mono">
+              {ALARM_TONE_OPTIONS.map((opt) => {
+                const selected = alertPrefs.alarmTone === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      handleUpdateAlertPrefs({ alarmTone: opt.id as AlarmToneId });
+                      cyberAudio.previewAlarmTone(opt.id, alertPrefs.alarmVolume);
+                    }}
+                    className={`px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                      selected
+                        ? colors.badgeBg
+                        : 'bg-black/30 border-white/10 text-slate-300 hover:bg-white/[0.08] hover:text-white'
+                    }`}
+                    title={`Ouvir toque ${opt.label}`}
+                  >
+                    <p className="font-semibold leading-tight">{opt.label}</p>
+                    <p className="text-[9px] opacity-75 truncate">{opt.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <VolumeX className="w-3 h-3 text-slate-500 shrink-0" />
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={alertPrefs.alarmVolume}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  handleUpdateAlertPrefs({ alarmVolume: val });
+                  cyberAudio.setAlarmVolume(val);
+                }}
+                onMouseUp={() => cyberAudio.previewAlarmTone(alertPrefs.alarmTone, alertPrefs.alarmVolume)}
+                onTouchEnd={() => cyberAudio.previewAlarmTone(alertPrefs.alarmTone, alertPrefs.alarmVolume)}
+                className="flex-1 h-1.5 accent-cyan-400 cursor-pointer"
+                aria-label="Volume do alarme"
+              />
+              <Volume2 className="w-3 h-3 text-slate-300 shrink-0" />
+            </div>
+          </div>
+
+          {/* Closed-app Web Push toggle */}
+          {pushSupported && (
+            <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+              <span className="inline-flex items-center gap-1.5 text-slate-300">
+                <Cloud className={`w-3.5 h-3.5 ${pushSubscribed ? 'text-emerald-400' : 'text-slate-500'}`} />
+                <span>
+                  App fechado (Push):{' '}
+                  <strong className={pushSubscribed ? 'text-emerald-300' : 'text-slate-400'}>
+                    {pushSubscribed ? 'Ativo' : 'Desativado'}
+                  </strong>
+                </span>
+              </span>
+
+              <div className="flex items-center gap-1.5">
+                {pushSubscribed ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={async () => {
+                        setPushBusy(true);
+                        const res = await sendServerTestPush();
+                        setPushBusy(false);
+                        setTestSentMsg(res.ok ? 'Push real enviado pelo servidor!' : res.error || 'Erro ao enviar push.');
+                        window.setTimeout(() => setTestSentMsg(null), 4000);
+                      }}
+                      className="px-2 py-1 rounded-md border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 cursor-pointer disabled:opacity-50"
+                    >
+                      Testar push
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={async () => {
+                        setPushBusy(true);
+                        await unsubscribeFromWebPush();
+                        setPushSubscribed(false);
+                        setPushBusy(false);
+                        setTestSentMsg('Push em segundo plano desativado.');
+                        window.setTimeout(() => setTestSentMsg(null), 3500);
+                      }}
+                      className="px-2 py-1 rounded-md border border-rose-500/30 bg-rose-950/30 hover:bg-rose-900/40 text-rose-200 cursor-pointer disabled:opacity-50"
+                    >
+                      Desativar
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={pushBusy || isEmbedded}
+                    onClick={async () => {
+                      setPushBusy(true);
+                      const res = await subscribeToWebPush(reminders);
+                      setPushBusy(false);
+                      if (res.ok) {
+                        setPushSubscribed(true);
+                        setNotifPerm(getNotificationPermissionState());
+                        setTestSentMsg('Push ativado! Avisos chegam mesmo com o app fechado.');
+                      } else {
+                        setTestSentMsg(res.error || 'Não foi possível ativar Push.');
+                      }
+                      window.setTimeout(() => setTestSentMsg(null), 4500);
+                    }}
+                    className={`px-2.5 py-1 rounded-md border font-semibold cursor-pointer disabled:opacity-45 ${colors.badgeBg}`}
+                    title={isEmbedded ? 'Abra o app em aba própria para ativar Push' : 'Receber lembretes mesmo com o navegador fechado'}
+                  >
+                    {pushBusy ? 'Ativando...' : 'Ativar push'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {testSentMsg && (
             <p className="text-[10px] font-mono text-emerald-300 animate-fadeIn">{testSentMsg}</p>
@@ -572,84 +842,6 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
           );
         })()}
 
-        {/* Quick Add Form */}
-        <form onSubmit={handleSubmit} className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-2.5">
-          <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 uppercase tracking-wider">
-            <span className="flex items-center gap-1.5">
-              <Sparkles className={`w-3 h-3 ${colors.accent}`} />
-              <span>Novo lembrete</span>
-            </span>
-            <span className="normal-case text-slate-500">Você também pode pedir no chat!</span>
-          </div>
-
-          <input
-            type="text"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            maxLength={200}
-            placeholder="Ex: Estudar TypeScript, Pagar conta, Reunião..."
-            className="w-full px-3 py-2 rounded-lg bg-black/50 border border-white/15 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-white/40"
-          />
-
-          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
-            <span className="text-slate-500 mr-0.5">Atalhos:</span>
-            <button
-              type="button"
-              onClick={() => setQuickTime(15)}
-              className="px-2 py-0.5 rounded-md border border-white/10 bg-black/40 hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
-            >
-              +15 min
-            </button>
-            <button
-              type="button"
-              onClick={() => setQuickTime(60)}
-              className="px-2 py-0.5 rounded-md border border-white/10 bg-black/40 hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
-            >
-              +1 hora
-            </button>
-            <button
-              type="button"
-              onClick={() => setQuickTime(undefined, true)}
-              className="px-2 py-0.5 rounded-md border border-white/10 bg-black/40 hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
-            >
-              Amanhã 9h
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <div className="relative">
-              <CalendarClock className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="datetime-local"
-                value={dueLocal}
-                onChange={(e) => setDueLocal(e.target.value)}
-                className="w-full pl-8 pr-2 py-1.5 rounded-lg bg-black/50 border border-white/15 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-white/40"
-                title="Data e hora opcional"
-              />
-            </div>
-
-            <input
-              type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              maxLength={200}
-              placeholder="Nota curta (opcional)..."
-              className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-[11px] font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-white/40"
-            />
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={!title.trim()}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border text-xs font-mono font-semibold transition-all disabled:opacity-40 cursor-pointer ${colors.badgeBg}`}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Adicionar</span>
-            </button>
-          </div>
-        </form>
-
         {/* Filter Tabs */}
         <div className="flex items-center justify-between gap-2">
           <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/40 border border-white/10 text-[11px] font-mono flex-1">
@@ -760,6 +952,13 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
                           <span>
                             {isOverdue ? `No horário · ${formatReminderDue(item.dueAt)}` : formatReminderDue(item.dueAt)}
                           </span>
+                        </span>
+                      )}
+
+                      {formatReminderRepeat(item.repeat) && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border border-white/15 bg-white/[0.06] text-slate-200">
+                          <Repeat className="w-2.5 h-2.5" />
+                          <span>{formatReminderRepeat(item.repeat)}</span>
                         </span>
                       )}
 

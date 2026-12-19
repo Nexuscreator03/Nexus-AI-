@@ -1,3 +1,5 @@
+import { ReminderRepeat } from '../types/chat';
+
 export interface ParsedReminderItem {
   title: string;
   dueAt: number | null;
@@ -111,6 +113,49 @@ export function parseReminderBlockItems(blockContent: string): ParsedReminderIte
   }
 
   return items;
+}
+
+export const REMINDER_REPEAT_OPTIONS: Array<{ id: ReminderRepeat; label: string; short: string }> = [
+  { id: 'none', label: 'Não repetir', short: 'Único' },
+  { id: 'daily', label: 'Todos os dias', short: 'Diário' },
+  { id: 'weekdays', label: 'Dias úteis (seg–sex)', short: 'Seg–Sex' },
+  { id: 'weekly', label: 'Toda semana', short: 'Semanal' },
+];
+
+export function formatReminderRepeat(repeat?: ReminderRepeat | null): string | null {
+  if (!repeat || repeat === 'none') return null;
+  return REMINDER_REPEAT_OPTIONS.find((o) => o.id === repeat)?.short || null;
+}
+
+export function computeNextReminderDue(
+  dueAt: number | null | undefined,
+  repeat?: ReminderRepeat | null,
+  fromMs = Date.now()
+): number | null {
+  if (!repeat || repeat === 'none') return null;
+  const base = dueAt ? new Date(dueAt) : new Date(fromMs);
+  if (Number.isNaN(base.getTime())) return null;
+
+  const next = new Date(base.getTime());
+  const advanceOnce = () => {
+    if (repeat === 'daily') {
+      next.setDate(next.getDate() + 1);
+    } else if (repeat === 'weekly') {
+      next.setDate(next.getDate() + 7);
+    } else if (repeat === 'weekdays') {
+      do {
+        next.setDate(next.getDate() + 1);
+      } while (next.getDay() === 0 || next.getDay() === 6);
+    }
+  };
+
+  let guard = 0;
+  do {
+    advanceOnce();
+    guard++;
+  } while (next.getTime() <= fromMs && guard < 400);
+
+  return next.getTime();
 }
 
 export function formatReminderDue(dueAt?: number | null): string {

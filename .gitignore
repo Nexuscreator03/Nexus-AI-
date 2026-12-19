@@ -6,3 +6,5 @@ coverage/
 *.log
 .env*
 !.env.example
+.nexus-vapid-keys.json
+.nexus-push-store.json
