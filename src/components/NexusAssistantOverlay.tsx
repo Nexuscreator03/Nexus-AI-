@@ -8,13 +8,11 @@ import {
   Send,
   X,
   Loader2,
-  Radio,
 } from 'lucide-react';
 import { AiVoiceId, PersonaMode, ThemeMode } from '../types/chat';
 import { CyberGearLogo } from './CyberGearLogo';
 import { cyberAudio } from '../utils/audio';
 import { stopGlobalTts } from '../utils/browserTts';
-import { matchesByeNexus } from '../hooks/useWakeWord';
 import { LiveTranscriptTurn } from './LiveVoiceModal';
 
 interface NexusAssistantOverlayProps {
@@ -25,10 +23,6 @@ interface NexusAssistantOverlayProps {
   userName?: string;
   persona: PersonaMode;
   slangTerms?: string[];
-  wakeWordEnabled: boolean;
-  wakeWordSupported: boolean;
-  wakeWordError?: string | null;
-  onToggleWakeWord: () => void;
   onClose: (savedTurns?: LiveTranscriptTurn[]) => void;
   onOpenFullApp: (savedTurns?: LiveTranscriptTurn[]) => void;
   onSendText: (text: string) => void;
@@ -148,10 +142,6 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
   userName,
   persona,
   slangTerms = [],
-  wakeWordEnabled,
-  wakeWordSupported,
-  wakeWordError,
-  onToggleWakeWord,
   onClose,
   onOpenFullApp,
   onSendText,
@@ -183,7 +173,6 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
   const turnsRef = useRef<LiveTranscriptTurn[]>([]);
   const userDraftRef = useRef('');
   const aiDraftRef = useRef('');
-  const closingByVoiceRef = useRef(false);
 
   isMutedRef.current = isMuted;
 
@@ -194,7 +183,6 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
       setMode(initialMode);
       setTextDraft('');
       setErrorMsg(null);
-      closingByVoiceRef.current = false;
       if (initialMode === 'text') {
         window.setTimeout(() => textInputRef.current?.focus(), 120);
       }
@@ -383,12 +371,6 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
               if (aiDraftRef.current.trim()) commitDrafts();
               userDraftRef.current = `${userDraftRef.current} ${msg.text}`.replace(/\s+/g, ' ').trim();
               setLiveUserDraft(userDraftRef.current);
-              if (!closingByVoiceRef.current && matchesByeNexus(userDraftRef.current)) {
-                closingByVoiceRef.current = true;
-                window.setTimeout(() => {
-                  handleCloseClean(false);
-                }, 180);
-              }
             } else if (msg.type === 'outputTranscript' && typeof msg.text === 'string') {
               if (userDraftRef.current.trim()) {
                 const u = userDraftRef.current.trim();
@@ -591,7 +573,7 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
       ? 'Microfone pausado'
       : status === 'error'
       ? 'Sem acesso ao microfone'
-      : 'Ouvindo · diga "Bye Nexus" para sair';
+      : 'Ouvindo você...';
 
   return (
     <div
@@ -623,28 +605,11 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
             <span>Abrir Nexus</span>
           </button>
 
-          {wakeWordSupported && (
-            <button
-              type="button"
-              onClick={() => {
-                cyberAudio.playToggle(!wakeWordEnabled);
-                onToggleWakeWord();
-              }}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10px] font-mono transition-colors cursor-pointer ${
-                wakeWordEnabled ? p.chipActive : p.chip
-              }`}
-              title='Ativar comando de voz "Hi Nexus" / "Bye Nexus" com o app aberto'
-            >
-              <Radio className={`w-3 h-3 ${wakeWordEnabled ? 'animate-pulse' : ''}`} />
-              <span>&ldquo;Hi Nexus&rdquo;: {wakeWordEnabled ? 'ON' : 'OFF'}</span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => handleCloseClean(false)}
             className={`p-2 rounded-full border transition-all active:scale-95 cursor-pointer ${p.chip}`}
-            title='Fechar (ou diga "Bye Nexus")'
+            title="Fechar assistente"
             aria-label="Fechar assistente"
           >
             <X className="w-4 h-4" />
@@ -679,8 +644,6 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
               <p className="text-sm text-white/95 line-clamp-2 leading-snug">{liveAiDraft}</p>
             ) : liveUserDraft ? (
               <p className="text-xs font-mono text-slate-300 line-clamp-2">&ldquo;{liveUserDraft}&rdquo;</p>
-            ) : wakeWordError ? (
-              <p className="text-[11px] font-mono text-amber-300">{wakeWordError}</p>
             ) : null}
           </div>
         </div>

@@ -185,3 +185,25 @@ export async function sendServerTestPush(): Promise<{ ok: boolean; error?: strin
     return { ok: false, error: 'Sem conexão com o servidor.' };
   }
 }
+
+export async function ackReminderOnPushServer(
+  reminderId: string,
+  action: 'dismiss' | 'done' | 'snooze',
+  snoozeMinutes?: number
+): Promise<void> {
+  if (!reminderId || reminderId === 'test-preview' || reminderId.startsWith('focus-')) return;
+  try {
+    const clientId = getPushClientId();
+    await fetch('/api/push/ack', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId,
+        reminderId,
+        action,
+        snoozeMinutes,
+      }),
+    });
+  } catch {}
+}
+

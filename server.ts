@@ -3837,6 +3837,7 @@ setInterval(() => {
       if (!isStale) {
         tasks.push(
           dispatchWebPushToBucket(clientId, bucket, {
+            clientId,
             reminderId: rem.id,
             title: rem.title,
             notes: rem.notes || '',
@@ -3960,12 +3961,71 @@ app.post('/api/push/test', async (req, res) => {
   }
 
   const sent = await dispatchWebPushToBucket(clientId, bucket, {
+    clientId,
     reminderId: 'test-push',
     title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 200) : 'Teste de alarme do Nexus AI',
     notes: typeof notes === 'string' && notes.trim() ? notes.trim().slice(0, 300) : 'Push ativo mesmo com o app fechado!',
     dueAt: Date.now(),
   });
   return res.json({ ok: sent > 0, sent });
+});
+
+app.post('/api/push/ack', (req, res) => {
+  const { clientId, reminderId, action, snoozeMinutes } = req.body || {};
+  if (!isValidPushClientId(clientId) || typeof reminderId !== 'string' || !reminderId.trim()) {
+    return res.status(400).json({ error: 'Dados inválidos.' });
+  }
+  const bucket = pushClients.get(clientId);
+  if (!bucket) {
+    return res.json({ ok: true, updated: false });
+  }
+
+  const now = Date.now();
+  const cleanId = reminderId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  let updated = false;
+
+  if (action === 'done') {
+    bucket.reminders = bucket.reminders
+      .map((r) => {
+        if (r.id !== cleanId) return r;
+        updated = true;
+        if (r.repeat && r.repeat !== 'none') {
+          const nextDue = computeServerNextDue(r.dueAt, r.repeat, now);
+          if (nextDue) {
+            return { ...r, dueAt: nextDue, sentForDueAt: undefined };
+          }
+        }
+        return null;
+      })
+      .filter((r): r is ServerPushReminder => r !== null);
+  } else if (action === 'snooze') {
+    const mins = Math.max(1, Math.min(240, Number(snoozeMinutes) || 10));
+    const newDueAt = now + mins * 60_000;
+    bucket.reminders = bucket.reminders.map((r) => {
+      if (r.id !== cleanId) return r;
+      updated = true;
+      return { ...r, dueAt: newDueAt, sentForDueAt: undefined };
+    });
+  } else {
+    // 'dismiss'
+    bucket.reminders = bucket.reminders.map((r) => {
+      if (r.id !== cleanId) return r;
+      updated = true;
+      if (r.repeat && r.repeat !== 'none' && r.dueAt <= now) {
+        const nextDue = computeServerNextDue(r.dueAt, r.repeat, now);
+        if (nextDue) {
+          return { ...r, dueAt: nextDue, sentForDueAt: undefined };
+        }
+      }
+      return { ...r, sentForDueAt: r.dueAt };
+    });
+  }
+
+  if (updated) {
+    bucket.updatedAt = now;
+    schedulePushStoreSave();
+  }
+  return res.json({ ok: true, updated });
 });
 
 // Setup Vite middleware in dev or serve dist in prod

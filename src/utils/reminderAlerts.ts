@@ -11,6 +11,8 @@ import {
   unlockAudioContextSync,
 } from './browserTts';
 
+import { getPushClientId } from './webPush';
+
 export type { AlarmToneId };
 export { ALARM_TONE_OPTIONS };
 
@@ -55,6 +57,7 @@ export function saveReminderAlertPrefs(prefs: ReminderAlertPrefs): void {
 
 let activeReminderSpeechToken = 0;
 let activeReminderAbort: AbortController | null = null;
+let pendingReminderVoiceTimer: number | null = null;
 
 function buildReminderSpokenText(title: string, notes?: string): string {
   const cleanTitle = (title || '').trim();
@@ -67,6 +70,10 @@ function buildReminderSpokenText(title: string, notes?: string): string {
 
 export function stopReminderSpeech(): void {
   activeReminderSpeechToken++;
+  if (pendingReminderVoiceTimer !== null) {
+    window.clearTimeout(pendingReminderVoiceTimer);
+    pendingReminderVoiceTimer = null;
+  }
   if (activeReminderAbort) {
     try {
       activeReminderAbort.abort();
@@ -215,8 +222,11 @@ export function playReminderSoundAndVoice(
     voice?: boolean;
     voiceName?: AiVoiceId;
     forceSound?: boolean;
+    useAlarmToneBurst?: boolean;
+    onSpeakingChange?: (speaking: boolean) => void;
   }
 ): void {
+  stopReminderSpeech();
   const prefs = loadReminderAlertPrefs();
   const shouldPlaySound = opts?.sound ?? prefs.soundEnabled;
   const shouldSpeak = opts?.voice ?? prefs.voiceEnabled;
@@ -224,16 +234,46 @@ export function playReminderSoundAndVoice(
   if (shouldPlaySound) {
     try {
       cyberAudio.unlock();
-      cyberAudio.playReminderChime(Boolean(opts?.forceSound));
+      if (opts?.useAlarmToneBurst) {
+        cyberAudio.setAlarmTone(prefs.alarmTone);
+        cyberAudio.setAlarmVolume(prefs.alarmVolume);
+        cyberAudio.playAlarmBurst(prefs.alarmTone, prefs.alarmVolume);
+      } else {
+        cyberAudio.playReminderChime(Boolean(opts?.forceSound), prefs.alarmVolume);
+      }
     } catch {}
   }
 
   if (shouldSpeak) {
-    const delayMs = shouldPlaySound ? 520 : 0;
-    window.setTimeout(() => {
-      void speakReminderAlert(reminder.title, reminder.notes, opts?.voiceName || 'Kore');
+    const delayMs = shouldPlaySound ? (opts?.useAlarmToneBurst ? 750 : 520) : 0;
+    pendingReminderVoiceTimer = window.setTimeout(() => {
+      pendingReminderVoiceTimer = null;
+      void speakReminderAlert(reminder.title, reminder.notes, opts?.voiceName || 'Kore', {
+        onStart: () => opts?.onSpeakingChange?.(true),
+        onEnd: () => opts?.onSpeakingChange?.(false),
+      });
     }, delayMs);
   }
+}
+
+export async function closeReminderNotifications(reminderId?: string): Promise<void> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const registration = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 900)),
+    ]);
+    if (!registration || typeof registration.getNotifications !== 'function') return;
+    const tag = reminderId ? `nexus-reminder-${reminderId}` : undefined;
+    const list = await registration.getNotifications(tag ? { tag } : undefined);
+    list.forEach((n) => {
+      try {
+        if (!reminderId || n.tag === tag || n.data?.reminderId === reminderId) {
+          n.close();
+        }
+      } catch {}
+    });
+  } catch {}
 }
 
 // Continuous phone-alarm coordinator (ringtone loop + vibration + repeating neural voice)
@@ -367,7 +407,7 @@ export async function requestReminderNotificationPermission(): Promise<Notificat
 }
 
 export async function showMobileReminderNotification(
-  reminder: Pick<Reminder, 'id' | 'title' | 'notes'>
+  reminder: Pick<Reminder, 'id' | 'title' | 'notes'> & { repeat?: Reminder['repeat']; dueAt?: number | null }
 ): Promise<boolean> {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
     return false;
@@ -377,6 +417,7 @@ export async function showMobileReminderNotification(
     ? `${reminder.title}\n${reminder.notes.trim()}`
     : reminder.title;
 
+  const clientId = getPushClientId();
   const baseOptions: NotificationOptions & Record<string, unknown> = {
     body,
     icon: '/pwa-192x192.png',
@@ -385,11 +426,14 @@ export async function showMobileReminderNotification(
     renotify: true,
     requireInteraction: true,
     silent: false,
-    vibrate: [240, 100, 240, 100, 320],
+    vibrate: [400, 160, 400, 160, 620],
     data: {
       reminderId: reminder.id,
       title: reminder.title,
       notes: reminder.notes || '',
+      repeat: reminder.repeat || 'none',
+      dueAt: reminder.dueAt || Date.now(),
+      clientId,
     },
   };
 
@@ -402,18 +446,18 @@ export async function showMobileReminderNotification(
       ]);
       if (registration && 'showNotification' in registration) {
         try {
-          await registration.showNotification('NEXUS AI · Lembrete', {
+          await registration.showNotification('NEXUS AI · Alarme', {
             ...baseOptions,
             actions: [
-              { action: 'speak', title: 'Ouvir' },
-              { action: 'done', title: 'Concluir' },
+              { action: 'dismiss', title: 'Desligar' },
               { action: 'snooze', title: '+10 min' },
+              { action: 'done', title: 'Concluir' },
             ],
           } as NotificationOptions);
           return true;
         } catch {
           // Fallback without action buttons on browsers that disallow them
-          await registration.showNotification('NEXUS AI · Lembrete', baseOptions as NotificationOptions);
+          await registration.showNotification('NEXUS AI · Alarme', baseOptions as NotificationOptions);
           return true;
         }
       }
@@ -422,7 +466,7 @@ export async function showMobileReminderNotification(
 
   // Fallback for environments without an active SW registration
   try {
-    const n = new Notification('NEXUS AI · Lembrete', {
+    const n = new Notification('NEXUS AI · Alarme', {
       body,
       icon: '/pwa-192x192.png',
       tag: `nexus-reminder-${reminder.id}`,

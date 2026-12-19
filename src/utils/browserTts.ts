@@ -84,7 +84,9 @@ export function stopActiveWebAudio() {
       sharedAudioEl.onended = null;
       sharedAudioEl.onerror = null;
       sharedAudioEl.pause();
+      sharedAudioEl.currentTime = 0;
       sharedAudioEl.removeAttribute('src');
+      sharedAudioEl.load();
     } catch {}
   }
   if (sharedAudioBlobUrl) {

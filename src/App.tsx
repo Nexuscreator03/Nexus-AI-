@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { User } from 'firebase/auth';
-import { ArrowDown, BellRing, Check, X, Volume2, TimerReset, Timer } from 'lucide-react';
+import { ArrowDown, BellOff, BellRing, Check, Maximize2, Volume2, TimerReset, Timer } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { Navbar } from './components/Navbar';
 import { ChatMessage } from './components/ChatMessage';
@@ -16,7 +16,6 @@ import { AdminPanelView } from './components/AdminPanelView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { LiveVoiceModal, LiveTranscriptTurn } from './components/LiveVoiceModal';
 import { NexusAssistantOverlay } from './components/NexusAssistantOverlay';
-import { useWakeWord, loadWakeWordEnabled, saveWakeWordEnabled } from './hooks/useWakeWord';
 import { exportConversationToPdf } from './utils/pdfExport';
 import {
   Conversation,
@@ -50,12 +49,14 @@ import {
   parseReminderBlockItems,
 } from './utils/reminders';
 import {
+  closeReminderNotifications,
+  playReminderSoundAndVoice,
   showMobileReminderNotification,
   speakReminderAlert,
   startContinuousReminderAlarm,
   stopContinuousReminderAlarm,
 } from './utils/reminderAlerts';
-import { syncRemindersWithPushServer } from './utils/webPush';
+import { ackReminderOnPushServer, syncRemindersWithPushServer } from './utils/webPush';
 import {
   subscribeToAuth,
   signInWithEmailAccount,
@@ -88,6 +89,26 @@ const LOCATION_CACHE_KEY = 'nexus_location_cache_v1';
 const PERSONA_KEY = 'nexus_persona_v1';
 const RESPONSE_PREFS_KEY = 'nexus_response_prefs_v1';
 const REMINDERS_KEY = 'nexus_reminders_v1';
+const DISMISSED_ALARMS_KEY = 'nexus_dismissed_alarms_v1';
+
+function loadDismissedAlarmKeys(): Set<string> {
+  try {
+    const raw = safeGetItem(DISMISSED_ALARMS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((x): x is string => typeof x === 'string').slice(-160));
+  } catch {
+    return new Set();
+  }
+}
+
+function persistDismissedAlarmKeys(keys: Set<string>): void {
+  try {
+    const arr = Array.from(keys).slice(-160);
+    safeSetItem(DISMISSED_ALARMS_KEY, JSON.stringify(arr));
+  } catch {}
+}
 
 const DEFAULT_RESPONSE_PREFS: ResponseCustomization = {
   tone: 'friendly',
@@ -429,7 +450,6 @@ export default function App() {
   const [isLiveVoiceOpen, setIsLiveVoiceOpen] = useState(false);
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
   const [assistantInitialMode, setAssistantInitialMode] = useState<'voice' | 'text'>('voice');
-  const [wakeWordEnabled, setWakeWordEnabled] = useState<boolean>(() => loadWakeWordEnabled());
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const [locationEnabled, setLocationEnabled] = useState<boolean>(() => {
@@ -707,6 +727,8 @@ export default function App() {
   const cloudProfileLoadedRef = useRef<string | null>(null);
   const profileSyncTimerRef = useRef<number | null>(null);
   const visitorBackfilledRef = useRef(false);
+  const dismissedAlarmKeysRef = useRef<Set<string>>(loadDismissedAlarmKeys());
+  const bannerAudioReminderIdRef = useRef<string | null>(null);
 
   // Subscribe to Firebase Auth state & sync cloud memory, settings & reminders for logged-in email
   useEffect(() => {
@@ -886,17 +908,25 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const remId = params.get('reminder');
     if (!remId) return;
-    const action = params.get('action') || 'open';
+    const action = params.get('action') || 'alarm';
     const titleParam = params.get('title') || '';
     const notesParam = params.get('notes') || '';
+    const repeatParam = params.get('repeat') as ReminderRepeat | null;
+    const dueAtParam = Number(params.get('dueAt')) || Date.now();
 
     params.delete('reminder');
     params.delete('action');
     params.delete('title');
     params.delete('notes');
+    params.delete('repeat');
+    params.delete('dueAt');
     const cleanQuery = params.toString();
     window.history.replaceState({}, '', `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`);
 
+    if (action === 'dismiss') {
+      handleDismissReminder(remId, dueAtParam);
+      return;
+    }
     if (action === 'done') {
       handleToggleReminder(remId);
       return;
@@ -906,15 +936,21 @@ export default function App() {
       return;
     }
     const existing = latestRemindersRef.current.find((r) => r.id === remId);
+    const validRepeat: ReminderRepeat =
+      repeatParam === 'daily' || repeatParam === 'weekdays' || repeatParam === 'weekly'
+        ? repeatParam
+        : existing?.repeat || 'none';
     const alarmItem: Reminder = existing || {
       id: remId,
       title: titleParam || 'Lembrete Nexus AI',
       notes: notesParam || undefined,
-      dueAt: Date.now(),
+      dueAt: dueAtParam,
+      repeat: validRepeat,
       completed: false,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
+    setDueBannerReminders((prev) => prev.filter((r) => r.id !== alarmItem.id));
     setAlarmMuted(false);
     setAlarmQueue((prev) => [alarmItem, ...prev.filter((r) => r.id !== alarmItem.id)]);
   }, []);
@@ -955,31 +991,6 @@ export default function App() {
     setIsAssistantOpen(true);
   }, []);
 
-  const handleToggleWakeWord = () => {
-    setWakeWordEnabled((prev) => {
-      const next = !prev;
-      saveWakeWordEnabled(next);
-      return next;
-    });
-  };
-
-  const wakeWord = useWakeWord({
-    enabled: wakeWordEnabled,
-    paused: isAssistantOpen || isLiveVoiceOpen || Boolean(activeAlarm),
-    onWake: () => {
-      cyberAudio.unlock();
-      unlockAudioContextSync();
-      cyberAudio.playVoice();
-      setAssistantInitialMode('voice');
-      setIsAssistantOpen(true);
-    },
-    onBye: () => {
-      if (isAssistantOpen) {
-        cyberAudio.playToggle(false);
-        setIsAssistantOpen(false);
-      }
-    },
-  });
 
   // Drive continuous looping ringtone + vibration + chosen neural voice while an alarm is on screen
   useEffect(() => {
@@ -1010,11 +1021,41 @@ export default function App() {
     };
   }, [activeAlarmId, alarmMuted, responsePrefs.voiceName]);
 
+  const markAlarmOccurrenceDismissed = (id: string, dueAt?: number | null) => {
+    const key = dueAt ? `${id}:${dueAt}` : '';
+    if (key) {
+      dismissedAlarmKeysRef.current.add(key);
+      persistDismissedAlarmKeys(dismissedAlarmKeysRef.current);
+    }
+  };
+
+  const isAlarmOccurrenceDismissed = (id: string, dueAt?: number | null): boolean => {
+    if (!dueAt) return false;
+    return dismissedAlarmKeysRef.current.has(`${id}:${dueAt}`);
+  };
+
+  const triggerSubtleTopReminder = (item: Reminder) => {
+    setDueBannerReminders((prev) => [item, ...prev.filter((r) => r.id !== item.id)].slice(0, 3));
+    bannerAudioReminderIdRef.current = item.id;
+    cyberAudio.unlock();
+    unlockAudioContextSync();
+    playReminderSoundAndVoice(item, {
+      voiceName: responsePrefs.voiceName || 'Kore',
+      forceSound: true,
+      useAlarmToneBurst: false,
+    });
+  };
+
   useEffect(() => {
     const checkDueReminders = () => {
       const now = Date.now();
       const dueNow = latestRemindersRef.current.filter(
-        (r) => !r.completed && typeof r.dueAt === 'number' && r.dueAt <= now && !r.notifiedAt
+        (r) =>
+          !r.completed &&
+          typeof r.dueAt === 'number' &&
+          r.dueAt <= now &&
+          !r.notifiedAt &&
+          !isAlarmOccurrenceDismissed(r.id, r.dueAt)
       );
       if (dueNow.length === 0) return;
 
@@ -1024,16 +1065,40 @@ export default function App() {
         prev.map((r) => (dueIds.has(r.id) ? { ...r, notifiedAt: now } : r))
       );
 
-      setAlarmMuted(false);
-      setAlarmQueue((prev) => {
-        const existingIds = new Set(prev.map((x) => x.id));
-        const additions = dueNow.filter((d) => !existingIds.has(d.id));
-        return additions.length > 0 ? [...prev, ...additions] : prev;
-      });
+      const isAppOpenVisible =
+        typeof document !== 'undefined' && document.visibilityState === 'visible';
 
-      dueNow.slice(0, 3).forEach((r) => {
-        void showMobileReminderNotification(r);
-      });
+      if (isAppOpenVisible) {
+        // App is OPEN: show only a subtle reminder banner at the top with sound + chosen voice
+        setDueBannerReminders((prev) => {
+          const existingIds = new Set(prev.map((x) => x.id));
+          const additions = dueNow.filter((d) => !existingIds.has(d.id));
+          return additions.length > 0 ? [...additions, ...prev].slice(0, 3) : prev;
+        });
+        const first = dueNow[0];
+        if (first) {
+          bannerAudioReminderIdRef.current = first.id;
+          cyberAudio.unlock();
+          unlockAudioContextSync();
+          playReminderSoundAndVoice(first, {
+            voiceName: responsePrefs.voiceName || 'Kore',
+            forceSound: true,
+            useAlarmToneBurst: false,
+          });
+        }
+      } else {
+        // App is in background/minimized: fire high-priority alarm notification & queue fullscreen alarm
+        setAlarmMuted(false);
+        setAlarmQueue((prev) => {
+          const existingIds = new Set(prev.map((x) => x.id));
+          const additions = dueNow.filter((d) => !existingIds.has(d.id));
+          return additions.length > 0 ? [...prev, ...additions] : prev;
+        });
+
+        dueNow.slice(0, 3).forEach((r) => {
+          void showMobileReminderNotification(r);
+        });
+      }
     };
 
     checkDueReminders();
@@ -1052,19 +1117,74 @@ export default function App() {
     };
   }, [responsePrefs.voiceName]);
 
-  // Listen to Service Worker notification actions (mobile & desktop)
+  // Listen to Service Worker push delivery & notification actions (mobile & desktop)
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
     const onSwMessage = (event: MessageEvent) => {
       const data = event.data;
-      if (!data || data.type !== 'NEXUS_REMINDER_ACTION') return;
-      const { action, reminderId, title, notes } = data;
-      if (action === 'speak' && title) {
-        void speakReminderAlert(title, notes, responsePrefs.voiceName || 'Kore');
+      if (!data) return;
+
+      if (data.type === 'NEXUS_PUSH_DELIVERED') {
+        const remId = data.reminderId;
+        if (!remId) return;
+        const dueAt = Number(data.dueAt) || Date.now();
+        if (isAlarmOccurrenceDismissed(remId, dueAt)) return;
+
+        const existing = latestRemindersRef.current.find((r) => r.id === remId);
+        if (existing?.completed) return;
+
+        const item: Reminder = existing || {
+          id: remId,
+          title: data.title || 'Lembrete Nexus AI',
+          notes: data.notes || undefined,
+          dueAt,
+          repeat: data.repeat || 'none',
+          completed: false,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+
+        const alreadyHandledInUi =
+          dueBannerReminders.some((b) => b.id === remId) ||
+          alarmQueue.some((a) => a.id === remId);
+        if (alreadyHandledInUi) return;
+
+        setReminders((prev) =>
+          prev.map((r) => (r.id === remId ? { ...r, notifiedAt: Date.now() } : r))
+        );
+
+        if (document.visibilityState === 'visible') {
+          triggerSubtleTopReminder(item);
+        } else {
+          setAlarmMuted(false);
+          setAlarmQueue((prev) => [item, ...prev.filter((r) => r.id !== item.id)]);
+        }
+        return;
+      }
+
+      if (data.type !== 'NEXUS_REMINDER_ACTION') return;
+      const { action, reminderId, title, notes, repeat, dueAt } = data;
+      if (action === 'dismiss' && reminderId) {
+        handleDismissReminder(reminderId, dueAt);
       } else if (action === 'done' && reminderId) {
         handleToggleReminder(reminderId);
       } else if (action === 'snooze' && reminderId) {
         handleSnoozeReminder(reminderId, 10);
+      } else if (reminderId) {
+        const existing = latestRemindersRef.current.find((r) => r.id === reminderId);
+        const alarmItem: Reminder = existing || {
+          id: reminderId,
+          title: title || 'Lembrete Nexus AI',
+          notes: notes || undefined,
+          dueAt: Number(dueAt) || Date.now(),
+          repeat: repeat || 'none',
+          completed: false,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        setDueBannerReminders((prev) => prev.filter((r) => r.id !== reminderId));
+        setAlarmMuted(false);
+        setAlarmQueue((prev) => [alarmItem, ...prev.filter((r) => r.id !== alarmItem.id)]);
       } else {
         setIsRemindersOpen(true);
       }
@@ -1088,7 +1208,7 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [focusSession.running]);
 
-  // Trigger fullscreen Nexus alarm cleanly once when focus timer hits 00:00
+  // Trigger subtle top reminder when open, or fullscreen alarm + push notification when hidden
   const lastFocusNotifiedRef = useRef<number>(0);
   useEffect(() => {
     if (focusSession.running || focusSession.remainingSec !== 0 || focusSession.totalSec <= 0) return;
@@ -1120,14 +1240,18 @@ export default function App() {
       updatedAt: now,
     };
 
-    setAlarmMuted(false);
-    setAlarmQueue((prev) => [focusAlarm, ...prev]);
-
-    void showMobileReminderNotification({
-      id: focusAlarm.id,
-      title: doneTitle,
-      notes: doneNotes,
-    });
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      triggerSubtleTopReminder(focusAlarm);
+    } else {
+      setAlarmMuted(false);
+      setAlarmQueue((prev) => [focusAlarm, ...prev]);
+      void showMobileReminderNotification({
+        id: focusAlarm.id,
+        title: doneTitle,
+        notes: doneNotes,
+        dueAt: now,
+      });
+    }
   }, [focusSession.running, focusSession.remainingSec, focusSession.totalSec, focusSession.mode, focusSession.reminderId, responsePrefs.voiceName]);
 
   // Fluid, instantaneous theme switching via View Transitions API + synchronized CSS crossfade
@@ -1744,7 +1868,56 @@ export default function App() {
     };
   };
 
+  const stopAllAudioForReminder = (id: string) => {
+    stopContinuousReminderAlarm();
+    if (bannerAudioReminderIdRef.current === id) {
+      bannerAudioReminderIdRef.current = null;
+    }
+    setAlarmSpeaking(false);
+    setAlarmMuted(false);
+    void closeReminderNotifications(id);
+  };
+
+  const handleDismissReminder = (id: string, fallbackDueAt?: number | null) => {
+    stopAllAudioForReminder(id);
+    const target = latestRemindersRef.current.find((r) => r.id === id);
+    const dueAtToDismiss = target?.dueAt ?? fallbackDueAt ?? null;
+    markAlarmOccurrenceDismissed(id, dueAtToDismiss);
+
+    const now = Date.now();
+    if (target) {
+      setReminders((prev) =>
+        prev.map((r) => {
+          if (r.id !== id) return r;
+          if (r.repeat && r.repeat !== 'none') {
+            const next = advanceRecurringReminder(r);
+            if (next) {
+              if (authUser) {
+                saveCloudReminder(authUser.uid, next).catch(() => {});
+              }
+              return next;
+            }
+          }
+          const updated: Reminder = { ...r, notifiedAt: now };
+          if (authUser) {
+            saveCloudReminder(authUser.uid, updated).catch(() => {});
+          }
+          return updated;
+        })
+      );
+    }
+
+    setDueBannerReminders((prev) => prev.filter((r) => r.id !== id));
+    setAlarmQueue((prev) => prev.filter((r) => r.id !== id));
+    void ackReminderOnPushServer(id, 'dismiss');
+  };
+
   const handleToggleReminder = (id: string) => {
+    stopAllAudioForReminder(id);
+    const target = latestRemindersRef.current.find((r) => r.id === id);
+    if (target?.dueAt) {
+      markAlarmOccurrenceDismissed(id, target.dueAt);
+    }
     setReminders((prev) =>
       prev.map((r) => {
         if (r.id !== id) return r;
@@ -1753,6 +1926,7 @@ export default function App() {
           nextRecurring || {
             ...r,
             completed: !r.completed,
+            notifiedAt: !r.completed ? Date.now() : undefined,
             updatedAt: Date.now(),
           };
         if (authUser) {
@@ -1763,9 +1937,15 @@ export default function App() {
     );
     setDueBannerReminders((prev) => prev.filter((r) => r.id !== id));
     setAlarmQueue((prev) => prev.filter((r) => r.id !== id));
+    void ackReminderOnPushServer(id, 'done');
   };
 
   const handleSnoozeReminder = (id: string, minutes = 10) => {
+    stopAllAudioForReminder(id);
+    const target = latestRemindersRef.current.find((r) => r.id === id);
+    if (target?.dueAt) {
+      markAlarmOccurrenceDismissed(id, target.dueAt);
+    }
     const newDueAt = Date.now() + minutes * 60_000;
     setReminders((prev) =>
       prev.map((r) => {
@@ -1785,15 +1965,18 @@ export default function App() {
     );
     setDueBannerReminders((prev) => prev.filter((r) => r.id !== id));
     setAlarmQueue((prev) => prev.filter((r) => r.id !== id));
+    void ackReminderOnPushServer(id, 'snooze', minutes);
   };
 
   const handleDeleteReminder = (id: string) => {
+    stopAllAudioForReminder(id);
     setReminders((prev) => prev.filter((r) => r.id !== id));
     setDueBannerReminders((prev) => prev.filter((r) => r.id !== id));
     setAlarmQueue((prev) => prev.filter((r) => r.id !== id));
     if (authUser) {
       deleteCloudReminder(authUser.uid, id).catch(() => {});
     }
+    void ackReminderOnPushServer(id, 'done');
   };
 
   const handleClearCompletedReminders = () => {
@@ -2918,9 +3101,6 @@ export default function App() {
         onResetResponsePrefs={() => setResponsePrefs(DEFAULT_RESPONSE_PREFS)}
         theme={theme}
         onThemeChange={handleThemeChange}
-        wakeWordEnabled={wakeWordEnabled}
-        wakeWordSupported={wakeWord.supported}
-        onToggleWakeWord={handleToggleWakeWord}
       />
 
       <RemindersModal
@@ -2963,27 +3143,13 @@ export default function App() {
         onDismiss={() => {
           if (!activeAlarm) return;
           cyberAudio.playClick();
-          stopContinuousReminderAlarm();
-          if (activeAlarm.repeat && activeAlarm.repeat !== 'none') {
-            setReminders((prev) =>
-              prev.map((r) => {
-                if (r.id !== activeAlarm.id) return r;
-                const next = advanceRecurringReminder(r);
-                if (!next) return r;
-                if (authUser) {
-                  saveCloudReminder(authUser.uid, next).catch(() => {});
-                }
-                return next;
-              })
-            );
-          }
-          setAlarmQueue((prev) => prev.filter((r) => r.id !== activeAlarm.id));
+          handleDismissReminder(activeAlarm.id, activeAlarm.dueAt);
         }}
         onComplete={() => {
           if (!activeAlarm) return;
           cyberAudio.playLike();
-          stopContinuousReminderAlarm();
           if (activeAlarm.id.startsWith('focus-') || activeAlarm.id === 'test-preview') {
+            stopAllAudioForReminder(activeAlarm.id);
             setAlarmQueue((prev) => prev.filter((r) => r.id !== activeAlarm.id));
           } else {
             handleToggleReminder(activeAlarm.id);
@@ -2992,7 +3158,7 @@ export default function App() {
         onSnooze={(minutes) => {
           if (!activeAlarm) return;
           cyberAudio.playClick();
-          stopContinuousReminderAlarm();
+          stopAllAudioForReminder(activeAlarm.id);
           if (activeAlarm.id.startsWith('focus-') || activeAlarm.id === 'test-preview') {
             handleAddReminder({
               title: activeAlarm.title,
@@ -3060,71 +3226,125 @@ export default function App() {
         </button>
       )}
 
-      {dueBannerReminders.length > 0 && (
-        <div className="fixed top-16 right-3 sm:right-5 z-50 w-72 sm:w-80 space-y-2 animate-fadeIn">
-          {dueBannerReminders.map((rem) => (
-            <div
-              key={rem.id}
-              className="rounded-xl border border-amber-400/70 bg-[#0b1326]/95 backdrop-blur-md p-3 shadow-[0_0_24px_rgba(245,158,11,0.3)] flex items-start gap-2.5"
-            >
-              <BellRing className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 animate-pulse" />
-              <div className="flex-1 min-w-0">
-                <p className="text-[10px] font-mono uppercase tracking-wider text-amber-300 font-semibold">
-                  Lembrete no horário
-                </p>
-                <p className="text-xs font-medium text-white break-words mt-0.5">{rem.title}</p>
-                <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10px] font-mono">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      cyberAudio.playVoice();
-                      speakReminderAlert(rem.title, rem.notes, responsePrefs.voiceName || 'Kore');
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/45 text-cyan-100 hover:bg-cyan-500/35 cursor-pointer"
-                    title="Ouvir lembrete"
-                  >
-                    <Volume2 className="w-3 h-3" />
-                    <span>Ouvir</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSnoozeReminder(rem.id, 10)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 cursor-pointer"
-                    title="Adiar 10 minutos"
-                  >
-                    <TimerReset className="w-3 h-3" />
-                    <span>+10 min</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleReminder(rem.id)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/40 cursor-pointer"
-                  >
-                    <Check className="w-3 h-3" />
-                    <span>Concluir</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsRemindersOpen(true);
-                      setDueBannerReminders((prev) => prev.filter((x) => x.id !== rem.id));
-                    }}
-                    className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-slate-200 cursor-pointer"
-                  >
-                    Abrir
-                  </button>
+      {dueBannerReminders.length > 0 && !activeAlarm && (
+        <div className="fixed top-14 sm:top-[62px] left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] max-w-md space-y-2 animate-fadeIn pointer-events-none">
+          {dueBannerReminders.map((rem) => {
+            const subtleCard =
+              theme === 'ultron'
+                ? 'border-red-500/45 bg-[#120406]/92 shadow-[0_10px_32px_rgba(220,38,38,0.22)]'
+                : theme === 'nebula'
+                ? 'border-fuchsia-400/45 bg-[#120624]/92 shadow-[0_10px_32px_rgba(192,132,252,0.22)]'
+                : theme === 'simple'
+                ? 'border-white/20 bg-[#111318]/92 shadow-[0_10px_30px_rgba(0,0,0,0.4)]'
+                : 'border-cyan-400/45 bg-[#041022]/92 shadow-[0_10px_32px_rgba(6,182,212,0.22)]';
+            const bellColor =
+              theme === 'ultron'
+                ? 'text-red-400'
+                : theme === 'nebula'
+                ? 'text-fuchsia-300'
+                : theme === 'simple'
+                ? 'text-slate-100'
+                : 'text-cyan-300';
+            const dismissStyle =
+              theme === 'ultron'
+                ? 'bg-red-600/85 hover:bg-red-500 text-white border-red-400/40'
+                : theme === 'nebula'
+                ? 'bg-rose-600/85 hover:bg-rose-500 text-white border-pink-400/40'
+                : 'bg-rose-600/85 hover:bg-rose-500 text-white border-rose-400/40';
+            return (
+              <div
+                key={rem.id}
+                role="status"
+                aria-live="polite"
+                className={`pointer-events-auto rounded-2xl border backdrop-blur-xl px-3.5 py-2.5 transition-all ${subtleCard}`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <BellRing className={`w-4 h-4 shrink-0 mt-0.5 animate-pulse ${bellColor}`} />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-white truncate">
+                        {rem.title}
+                      </p>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            bannerAudioReminderIdRef.current = rem.id;
+                            cyberAudio.unlock();
+                            unlockAudioContextSync();
+                            void speakReminderAlert(rem.title, rem.notes, responsePrefs.voiceName || 'Kore');
+                          }}
+                          className="p-1 rounded-lg hover:bg-white/10 text-slate-300 hover:text-white transition-colors cursor-pointer"
+                          title="Ouvir lembrete"
+                          aria-label="Ouvir lembrete"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            stopAllAudioForReminder(rem.id);
+                            setDueBannerReminders((prev) => prev.filter((x) => x.id !== rem.id));
+                            setAlarmMuted(false);
+                            setAlarmQueue((prev) => [rem, ...prev.filter((r) => r.id !== rem.id)]);
+                          }}
+                          className="p-1 rounded-lg hover:bg-white/10 text-slate-300 hover:text-white transition-colors cursor-pointer"
+                          title="Abrir tela de alarme"
+                          aria-label="Abrir tela de alarme"
+                        >
+                          <Maximize2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                    {rem.notes && (
+                      <p className="text-[11px] font-mono text-slate-300/85 truncate mt-0.5">
+                        {rem.notes}
+                      </p>
+                    )}
+                    <div className="flex items-center gap-1.5 mt-2 text-[10px] font-mono">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          cyberAudio.playClick();
+                          handleDismissReminder(rem.id, rem.dueAt);
+                        }}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold transition-colors cursor-pointer ${dismissStyle}`}
+                        title="Desligar som e fechar lembrete"
+                      >
+                        <BellOff className="w-3 h-3" />
+                        <span>Desligar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          cyberAudio.playClick();
+                          handleSnoozeReminder(rem.id, 10);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 transition-colors cursor-pointer"
+                        title="Adiar 10 minutos"
+                      >
+                        <TimerReset className="w-3 h-3" />
+                        <span>+10 min</span>
+                      </button>
+                      {!rem.id.startsWith('focus-') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            cyberAudio.playLike();
+                            handleToggleReminder(rem.id);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 hover:bg-emerald-500/35 transition-colors cursor-pointer"
+                        >
+                          <Check className="w-3 h-3" />
+                          <span>Concluir</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setDueBannerReminders((prev) => prev.filter((x) => x.id !== rem.id))}
-                className="text-slate-400 hover:text-white shrink-0"
-                title="Dispensar alerta"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -3146,10 +3366,6 @@ export default function App() {
         userName={userProfile.name || authUser?.displayName || undefined}
         persona={persona}
         slangTerms={userProfile.slangTerms}
-        wakeWordEnabled={wakeWordEnabled}
-        wakeWordSupported={wakeWord.supported}
-        wakeWordError={wakeWord.error}
-        onToggleWakeWord={handleToggleWakeWord}
         onClose={(savedTurns) => {
           setIsAssistantOpen(false);
           if (savedTurns && savedTurns.length > 0) {

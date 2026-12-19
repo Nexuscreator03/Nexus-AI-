@@ -173,6 +173,7 @@ class CyberAudio {
   private alarmVolume: number = 0.85;
   private alarmGain: GainNode | null = null;
   private alarmNodes: OscillatorNode[] = [];
+  private reminderChimeNodes: OscillatorNode[] = [];
 
   public unlock(): void {
     try {
@@ -371,6 +372,18 @@ class CyberAudio {
     }, intervalMs);
   }
 
+  public stopReminderChime(): void {
+    const nodes = this.reminderChimeNodes.slice();
+    this.reminderChimeNodes = [];
+    for (const osc of nodes) {
+      try {
+        osc.onended = null;
+        osc.stop(0);
+        osc.disconnect();
+      } catch {}
+    }
+  }
+
   public stopAlarmLoop(): void {
     this.alarmActive = false;
     this.alarmDucked = false;
@@ -387,26 +400,65 @@ class CyberAudio {
         osc.disconnect();
       } catch {}
     }
-    if (this.alarmGain && this.ctx) {
+    this.stopReminderChime();
+    if (this.alarmGain) {
+      const g = this.alarmGain;
+      this.alarmGain = null;
       try {
-        this.alarmGain.gain.cancelScheduledValues(this.ctx.currentTime);
-        this.alarmGain.gain.setValueAtTime(1, this.ctx.currentTime);
+        if (this.ctx) {
+          g.gain.cancelScheduledValues(this.ctx.currentTime);
+          g.gain.setValueAtTime(0, this.ctx.currentTime);
+        }
+        g.disconnect();
       } catch {}
     }
   }
 
-  // Distinct warm crystal-bell chime for due reminders (always crisp and audible)
-  public playReminderChime(force = false) {
-    const prev = this.soundEnabled;
-    if (force) this.soundEnabled = true;
+  // Distinct warm crystal-bell chime for due reminders (stoppable & respects volume/tone)
+  public playReminderChime(force = false, overrideVolumePercent?: number) {
+    if (!force && !this.soundEnabled) return;
     try {
-      this.playTone(783.99, 783.99, 0.24, 'sine', 0.085, 0);
-      this.playTone(1046.5, 1046.5, 0.28, 'sine', 0.08, 0.14);
-      this.playTone(1318.51, 1318.51, 0.36, 'triangle', 0.065, 0.28);
-      this.playTone(1567.98, 1567.98, 0.42, 'sine', 0.06, 0.42);
-    } finally {
-      if (force) this.soundEnabled = prev;
-    }
+      const ctx = this.initCtx();
+      if (!ctx) return;
+      const volScale =
+        typeof overrideVolumePercent === 'number'
+          ? Math.max(0, Math.min(100, overrideVolumePercent)) / 100
+          : this.alarmVolume;
+      if (volScale <= 0.005) return;
+
+      this.stopReminderChime();
+
+      const notes: Array<[number, number, number, OscillatorType, number]> = [
+        [783.99, 0.0, 0.24, 'sine', 0.11 * volScale],
+        [1046.5, 0.14, 0.28, 'sine', 0.105 * volScale],
+        [1318.51, 0.28, 0.36, 'triangle', 0.085 * volScale],
+        [1567.98, 0.42, 0.42, 'sine', 0.08 * volScale],
+      ];
+
+      for (const [freq, delay, duration, type, peak] of notes) {
+        const start = ctx.currentTime + delay;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(peak, start + Math.min(0.012, duration * 0.2));
+        gain.gain.exponentialRampToValueAtTime(0.0008, start + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        this.reminderChimeNodes.push(osc);
+        osc.onended = () => {
+          const idx = this.reminderChimeNodes.indexOf(osc);
+          if (idx !== -1) this.reminderChimeNodes.splice(idx, 1);
+          try {
+            osc.disconnect();
+            gain.disconnect();
+          } catch {}
+        };
+        osc.start(start);
+        osc.stop(start + duration + 0.02);
+      }
+    } catch {}
   }
 }
 

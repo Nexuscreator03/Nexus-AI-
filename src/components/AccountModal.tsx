@@ -18,7 +18,6 @@ import {
   Sparkles,
   Shield,
   ArrowUpRight,
-  Radio,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -64,9 +63,6 @@ interface AccountModalProps {
   onResetResponsePrefs: () => void;
   theme: ThemeMode;
   onThemeChange: (theme: ThemeMode) => void;
-  wakeWordEnabled?: boolean;
-  wakeWordSupported?: boolean;
-  onToggleWakeWord?: () => void;
 }
 
 export const AccountModal: React.FC<AccountModalProps> = ({
@@ -86,9 +82,6 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onResetResponsePrefs,
   theme,
   onThemeChange,
-  wakeWordEnabled = false,
-  wakeWordSupported = false,
-  onToggleWakeWord,
 }) => {
   const [newLike, setNewLike] = useState('');
   const [newDislike, setNewDislike] = useState('');
@@ -1025,33 +1018,6 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             </div>
           </div>
 
-          {wakeWordSupported && onToggleWakeWord && (
-            <div className="p-2.5 rounded-xl bg-black/30 border border-white/10 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[11px] font-mono text-white font-semibold flex items-center gap-1.5">
-                  <Radio className={`w-3.5 h-3.5 ${wakeWordEnabled ? 'text-emerald-400 animate-pulse' : 'text-slate-400'}`} />
-                  <span>Comando &ldquo;Hi Nexus&rdquo;</span>
-                </p>
-                <p className="text-[10px] font-mono text-slate-400">
-                  Diga &ldquo;Hi Nexus&rdquo; para abrir por voz e &ldquo;Bye Nexus&rdquo; para fechar
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  cyberAudio.playToggle(!wakeWordEnabled);
-                  onToggleWakeWord();
-                }}
-                className={`px-2.5 py-1 rounded-lg border text-[10px] font-mono font-semibold shrink-0 transition-colors cursor-pointer ${
-                  wakeWordEnabled
-                    ? 'bg-emerald-950/60 border-emerald-500/45 text-emerald-300'
-                    : 'bg-black/40 border-white/15 text-slate-400 hover:text-white'
-                }`}
-              >
-                {wakeWordEnabled ? 'ON' : 'OFF'}
-              </button>
-            </div>
-          )}
 
           <div className="space-y-1">
             <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
