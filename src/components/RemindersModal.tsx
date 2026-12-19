@@ -49,9 +49,11 @@ import {
 import { unlockAudioContextSync } from '../utils/browserTts';
 import {
   getCurrentPushSubscription,
+  getServerPushStatus,
   isWebPushSupported,
   sendServerTestPush,
   subscribeToWebPush,
+  syncRemindersWithPushServer,
   unsubscribeFromWebPush,
 } from '../utils/webPush';
 
@@ -115,18 +117,34 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
   const [alertPrefs, setAlertPrefs] = useState<ReminderAlertPrefs>(() => loadReminderAlertPrefs());
   const [testSentMsg, setTestSentMsg] = useState<string | null>(null);
   const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushScheduledCount, setPushScheduledCount] = useState<number>(0);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushSupported] = useState<boolean>(() => isWebPushSupported());
+
+  const refreshPushState = async () => {
+    if (!pushSupported) return;
+    const browserSub = await getCurrentPushSubscription();
+    if (!browserSub) {
+      setPushSubscribed(false);
+      setPushScheduledCount(0);
+      return;
+    }
+    let server = await getServerPushStatus();
+    if (server && !server.subscribed) {
+      await syncRemindersWithPushServer(reminders);
+      server = await getServerPushStatus();
+    }
+    setPushSubscribed(Boolean(server?.subscribed ?? browserSub));
+    setPushScheduledCount(server?.scheduledReminders || 0);
+  };
 
   useEffect(() => {
     if (!isOpen) return;
     const syncPerm = () => {
       setNotifPerm(getNotificationPermissionState());
+      void refreshPushState();
     };
     syncPerm();
-    if (pushSupported) {
-      void getCurrentPushSubscription().then((sub) => setPushSubscribed(Boolean(sub)));
-    }
 
     window.addEventListener('focus', syncPerm);
     document.addEventListener('visibilitychange', syncPerm);
@@ -609,8 +627,10 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
                 <Cloud className={`w-3.5 h-3.5 ${pushSubscribed ? 'text-emerald-400' : 'text-slate-500'}`} />
                 <span>
                   App fechado (Push):{' '}
-                  <strong className={pushSubscribed ? 'text-emerald-300' : 'text-slate-400'}>
-                    {pushSubscribed ? 'Ativo' : 'Desativado'}
+                  <strong className={pushSubscribed ? 'text-emerald-300' : 'text-amber-300'}>
+                    {pushSubscribed
+                      ? `Ativo${pushScheduledCount > 0 ? ` (${pushScheduledCount} agendado${pushScheduledCount > 1 ? 's' : ''})` : ''}`
+                      : 'Desativado'}
                   </strong>
                 </span>
               </span>
@@ -639,6 +659,7 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
                         setPushBusy(true);
                         await unsubscribeFromWebPush();
                         setPushSubscribed(false);
+                        setPushScheduledCount(0);
                         setPushBusy(false);
                         setTestSentMsg('Push em segundo plano desativado.');
                         window.setTimeout(() => setTestSentMsg(null), 3500);
@@ -658,6 +679,7 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
                       setPushBusy(false);
                       if (res.ok) {
                         setPushSubscribed(true);
+                        setPushScheduledCount(res.scheduledReminders || 0);
                         setNotifPerm(getNotificationPermissionState());
                         setTestSentMsg('Push ativado! Avisos chegam mesmo com o app fechado.');
                       } else {

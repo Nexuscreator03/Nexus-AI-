@@ -69,6 +69,7 @@ if (!self.define) {
 }
 define(['./workbox-fdf26176'], (function (workbox) { 'use strict';
 
+  importScripts("sw-reminders.js");
   self.skipWaiting();
   workbox.clientsClaim();
   /**
@@ -78,7 +79,7 @@ define(['./workbox-fdf26176'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "index.html",
-    "revision": "0.6idpjhrvds8"
+    "revision": "0.rg4599fnj1"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {

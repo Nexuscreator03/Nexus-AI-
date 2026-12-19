@@ -893,14 +893,28 @@ export default function App() {
     };
   }, [userProfile, theme, persona, useSearch, responsePrefs, authUser]);
 
-  // Persist reminders locally & sync with server Web Push scheduler
+  // Persist reminders locally & sync with server Web Push scheduler (fast keepalive + self-heal)
   useEffect(() => {
     safeSetItem(REMINDERS_KEY, JSON.stringify(reminders));
     const t = window.setTimeout(() => {
       void syncRemindersWithPushServer(reminders);
-    }, 800);
+    }, 150);
     return () => window.clearTimeout(t);
   }, [reminders]);
+
+  useEffect(() => {
+    const syncNow = () => {
+      if (document.visibilityState === 'visible') {
+        void syncRemindersWithPushServer(latestRemindersRef.current);
+      }
+    };
+    window.addEventListener('focus', syncNow);
+    document.addEventListener('visibilitychange', syncNow);
+    return () => {
+      window.removeEventListener('focus', syncNow);
+      document.removeEventListener('visibilitychange', syncNow);
+    };
+  }, []);
 
   // Handle closed-app Web Push notification click opened via query string
   useEffect(() => {

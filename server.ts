@@ -3781,13 +3781,18 @@ async function dispatchWebPushToBucket(
     bucket.subscriptions.map(async (sub) => {
       try {
         await webpush.sendNotification(sub as webpush.PushSubscription, body, {
-          TTL: 300,
+          TTL: 86400,
           urgency: 'high',
         });
         sentCount++;
       } catch (err: any) {
         const status = err?.statusCode;
-        if (status === 404 || status === 410) {
+        console.warn(
+          '[NEXUS PUSH] Falha no envio:',
+          status || 'unknown',
+          typeof err?.body === 'string' ? err.body.slice(0, 180) : err?.message || ''
+        );
+        if (status === 404 || status === 410 || status === 403 || status === 401) {
           deadEndpoints.add(sub.endpoint);
         }
       }
@@ -3947,6 +3952,21 @@ app.post('/api/push/sync', (req, res) => {
   return res.json({ ok: true, synced: nextReminders.length, subscribed: true });
 });
 
+app.get('/api/push/status', (req, res) => {
+  const clientId = String(req.query.clientId || '');
+  if (!isValidPushClientId(clientId)) {
+    return res.status(400).json({ error: 'Identificador inválido.' });
+  }
+  const bucket = pushClients.get(clientId);
+  return res.json({
+    ready: webPushReady,
+    subscribed: Boolean(bucket && bucket.subscriptions.length > 0),
+    subscriptions: bucket?.subscriptions.length || 0,
+    scheduledReminders: bucket?.reminders.length || 0,
+    publicKey: webPushReady ? vapidConfig.publicKey : null,
+  });
+});
+
 app.post('/api/push/test', async (req, res) => {
   if (!webPushReady) {
     return res.status(503).json({ error: 'Web Push indisponível neste servidor.' });
@@ -3967,7 +3987,14 @@ app.post('/api/push/test', async (req, res) => {
     notes: typeof notes === 'string' && notes.trim() ? notes.trim().slice(0, 300) : 'Push ativo mesmo com o app fechado!',
     dueAt: Date.now(),
   });
-  return res.json({ ok: sent > 0, sent });
+  if (sent === 0) {
+    return res.status(502).json({
+      ok: false,
+      sent: 0,
+      error: 'O serviço de Push recusou a assinatura antiga. Desative e ative o Push novamente.',
+    });
+  }
+  return res.json({ ok: true, sent });
 });
 
 app.post('/api/push/ack', (req, res) => {
@@ -4042,6 +4069,7 @@ async function startServer() {
           if (
             base === 'index.html' ||
             base === 'sw.js' ||
+            base === 'sw-reminders.js' ||
             base === 'registerSW.js' ||
             base === 'manifest.webmanifest' ||
             base.startsWith('workbox-')
