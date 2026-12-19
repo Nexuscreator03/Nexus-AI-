@@ -99,7 +99,7 @@ export interface ClientLocation {
 
 export type PersonaMode = 'standard' | 'cyber' | 'code' | 'concise';
 
-export type ThemeMode = 'simple' | 'cyber' | 'nebula';
+export type ThemeMode = 'simple' | 'cyber' | 'nebula' | 'ultron';
 
 export type AiVoiceId = 'Kore' | 'Zephyr' | 'Charon' | 'Fenrir';
 
@@ -158,6 +158,9 @@ export interface ResponseCustomization {
   format: 'rich' | 'bullets' | 'steps' | 'plain';
   useEmojis: boolean;
   fontSize: 'small' | 'medium' | 'large';
+  fontFamily?: 'sans' | 'serif' | 'mono';
+  lineSpacing?: 'compact' | 'comfortable';
+  showReadingMeta?: boolean;
   voiceName?: AiVoiceId;
   customInstructions: string;
 }

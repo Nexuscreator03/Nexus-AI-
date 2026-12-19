@@ -17,12 +17,13 @@ import {
   Bell,
   Clock,
   Plus,
+  FileText,
 } from 'lucide-react';
 
 import { copyTextToClipboard } from '../utils/clipboard';
 import { cyberAudio } from '../utils/audio';
 import { formatReminderDue, parseReminderBlockItems } from '../utils/reminders';
-import { Reminder } from '../types/chat';
+import { Reminder, ThemeMode } from '../types/chat';
 
 interface MarkdownRendererProps {
   content: string;
@@ -32,12 +33,44 @@ interface MarkdownRendererProps {
   isBusy?: boolean;
   isStreaming?: boolean;
   textSize?: 'small' | 'medium' | 'large';
+  fontFamily?: 'sans' | 'serif' | 'mono';
+  lineSpacing?: 'compact' | 'comfortable';
+  theme?: ThemeMode;
 }
 
 const TEXT_SIZE_CLASSES: Record<'small' | 'medium' | 'large', string> = {
-  small: 'text-[12.5px] sm:text-[13.5px] leading-normal',
-  medium: 'text-[13.5px] sm:text-[14.5px] leading-relaxed',
-  large: 'text-[15px] sm:text-[16.5px] leading-[1.75]',
+  small: 'text-[12.5px] sm:text-[13.5px]',
+  medium: 'text-[13.5px] sm:text-[14.5px]',
+  large: 'text-[15px] sm:text-[16.5px]',
+};
+
+const FONT_FAMILY_CLASSES: Record<'sans' | 'serif' | 'mono', string> = {
+  sans: "font-['Plus_Jakarta_Sans',sans-serif]",
+  serif: "font-['Lora',Georgia,serif] tracking-[0.005em]",
+  mono: "font-['JetBrains_Mono',monospace] text-[0.94em]",
+};
+
+const LINE_SPACING_CLASSES: Record<'compact' | 'comfortable', string> = {
+  compact: 'leading-relaxed',
+  comfortable: 'leading-[1.85]',
+};
+
+const COPYABLE_BLOCK_LABELS: Record<string, string> = {
+  copiar: 'Bloco para copiar',
+  copy: 'Bloco para copiar',
+  bloco: 'Bloco para copiar',
+  texto: 'Texto',
+  text: 'Texto',
+  txt: 'Texto',
+  plain: 'Texto',
+  resposta: 'Resposta',
+  mensagem: 'Mensagem',
+  email: 'E-mail',
+  prompt: 'Prompt',
+  resumo: 'Resumo',
+  legenda: 'Legenda',
+  bio: 'Bio',
+  formula: 'Fórmula',
 };
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
@@ -48,15 +81,20 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   isBusy = false,
   isStreaming = false,
   textSize = 'medium',
+  fontFamily = 'sans',
+  lineSpacing = 'compact',
+  theme = 'cyber',
 }) => {
   if (!content) return null;
 
   const parts = parseMarkdown(content, isStreaming);
   const sizeClass = TEXT_SIZE_CLASSES[textSize] || TEXT_SIZE_CLASSES.medium;
+  const familyClass = FONT_FAMILY_CLASSES[fontFamily] || FONT_FAMILY_CLASSES.sans;
+  const spacingClass = LINE_SPACING_CLASSES[lineSpacing] || LINE_SPACING_CLASSES.compact;
 
   return (
     <div
-      className={`space-y-2.5 text-slate-200 ${sizeClass} font-normal break-words [overflow-wrap:anywhere] min-w-0 w-full`}
+      className={`${lineSpacing === 'comfortable' ? 'space-y-3.5' : 'space-y-2.5'} text-slate-100 ${sizeClass} ${familyClass} ${spacingClass} font-normal break-words [overflow-wrap:anywhere] min-w-0 w-full`}
     >
       {parts.map((part, index) => {
         if (part.type === 'code') {
@@ -104,14 +142,41 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
               />
             );
           }
-          return <CodeBlock key={index} code={part.content} language={part.language || 'code'} />;
+          if (COPYABLE_BLOCK_LABELS[lang]) {
+            return (
+              <CopyableAnswerBlock
+                key={index}
+                content={part.content}
+                label={COPYABLE_BLOCK_LABELS[lang]}
+                theme={theme}
+                textSize={textSize}
+                isIncomplete={part.isIncomplete}
+              />
+            );
+          }
+          return (
+            <CodeBlock
+              key={index}
+              code={part.content}
+              language={part.language || 'code'}
+              theme={theme}
+            />
+          );
         }
         return <FormattedText key={index} text={part.content} />;
       })}
       {isStreaming && (
         <span
           aria-hidden="true"
-          className="inline-block w-2 h-4 ml-1 align-middle rounded-[2px] bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.8)] animate-pulse"
+          className={`inline-block w-2 h-4 ml-1 align-middle rounded-[2px] animate-pulse ${
+            theme === 'ultron'
+              ? 'bg-red-500 shadow-[0_0_8px_rgba(255,30,56,0.9)]'
+              : theme === 'nebula'
+              ? 'bg-purple-400 shadow-[0_0_8px_rgba(192,132,252,0.85)]'
+              : theme === 'simple'
+              ? 'bg-slate-200 shadow-[0_0_6px_rgba(255,255,255,0.6)]'
+              : 'bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.8)]'
+          }`}
         />
       )}
     </div>
@@ -429,17 +494,125 @@ const ReminderChecklistBlock: React.FC<ReminderChecklistBlockProps> = ({
   );
 };
 
+interface CopyableAnswerBlockProps {
+  content: string;
+  label: string;
+  theme?: ThemeMode;
+  textSize?: 'small' | 'medium' | 'large';
+  isIncomplete?: boolean;
+}
+
+const CopyableAnswerBlock: React.FC<CopyableAnswerBlockProps> = ({
+  content,
+  label,
+  theme = 'cyber',
+  textSize = 'medium',
+  isIncomplete = false,
+}) => {
+  const [copied, setCopied] = useState(false);
+
+  const cleanContent = content.replace(/^\r?\n/, '').trimEnd();
+
+  const handleCopy = async () => {
+    if (!cleanContent) return;
+    cyberAudio.playCopy();
+    const ok = await copyTextToClipboard(cleanContent);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
+  const isUltron = theme === 'ultron';
+  const isNebula = theme === 'nebula';
+  const isSimple = theme === 'simple';
+
+  const wrapperClass = isUltron
+    ? 'ultron-chamfer-sm border-red-500/45 bg-[#120306]/95 shadow-[0_0_22px_rgba(220,38,38,0.16)]'
+    : isNebula
+    ? 'rounded-2xl border-fuchsia-400/35 bg-gradient-to-br from-[#140530]/92 to-[#0b102d]/92 shadow-[0_10px_28px_rgba(139,92,246,0.22),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl'
+    : isSimple
+    ? 'rounded-2xl border-white/[0.12] bg-[#171b24]/92 shadow-[0_8px_24px_rgba(0,0,0,0.28),inset_0_1px_0_rgba(255,255,255,0.06)]'
+    : 'rounded-xl border-cyan-500/35 bg-[#071224]/95 shadow-[0_0_20px_rgba(6,182,212,0.12)]';
+
+  const headerClass = isUltron
+    ? 'bg-[#21050a] border-red-500/25 text-rose-200'
+    : isNebula
+    ? 'bg-gradient-to-r from-[#220846]/90 to-[#11153a]/85 border-fuchsia-400/22 text-fuchsia-100'
+    : isSimple
+    ? 'bg-white/[0.03] border-white/[0.08] text-slate-300'
+    : 'bg-[#0b1930] border-cyan-500/20 text-cyan-200';
+
+  const copyBtnClass = copied
+    ? 'bg-emerald-950/70 border-emerald-400/60 text-emerald-300'
+    : isUltron
+    ? 'bg-red-950/70 hover:bg-red-900/80 border-red-500/35 text-rose-100 hover:border-red-400/70'
+    : isNebula
+    ? 'bg-violet-950/75 hover:bg-fuchsia-900/75 border-fuchsia-300/35 hover:border-sky-300/60 text-fuchsia-100'
+    : isSimple
+    ? 'bg-white/[0.08] hover:bg-white/[0.15] border-white/[0.16] text-white'
+    : 'bg-cyan-950/70 hover:bg-cyan-900/80 border-cyan-500/30 text-cyan-200 hover:text-cyan-50';
+
+  const bodySize = TEXT_SIZE_CLASSES[textSize] || TEXT_SIZE_CLASSES.medium;
+
+  return (
+    <div className={`relative my-3 overflow-hidden border w-full max-w-full ${wrapperClass}`}>
+      {isUltron && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-red-500 to-transparent opacity-80"
+        />
+      )}
+      <div className={`flex items-center justify-between gap-2 px-3.5 py-2 border-b text-[11px] font-mono ${headerClass}`}>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <FileText className="w-3.5 h-3.5 shrink-0 opacity-85" />
+          <span className="font-semibold tracking-wide truncate">{label}</span>
+        </div>
+        {!isIncomplete && (
+          <button
+            type="button"
+            onClick={handleCopy}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-mono font-medium transition-colors cursor-pointer shrink-0 ${copyBtnClass}`}
+            title="Copiar somente este bloco"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3 h-3 text-emerald-300" />
+                <span>Copiado</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3 h-3" />
+                <span>Copiar</span>
+              </>
+            )}
+          </button>
+        )}
+      </div>
+      <div
+        className={`px-4 py-3.5 text-slate-100 whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text font-sans ${bodySize}`}
+      >
+        {cleanContent}
+      </div>
+    </div>
+  );
+};
+
 interface CodeBlockProps {
   code: string;
   language: string;
+  theme?: ThemeMode;
 }
 
-const CodeBlock: React.FC<CodeBlockProps> = ({ code, language }) => {
+const CodeBlock: React.FC<CodeBlockProps> = ({ code, language, theme = 'cyber' }) => {
   const [copied, setCopied] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
 
   const normalizedLang = language.trim().toLowerCase();
   const isHtml = normalizedLang === 'html' || normalizedLang === 'htm';
+  const isUltron = theme === 'ultron';
+  const isNebula = theme === 'nebula';
+  const isSimple = theme === 'simple';
 
   const handleCopy = async () => {
     cyberAudio.playCopy();
@@ -451,10 +624,30 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ code, language }) => {
   };
 
   return (
-    <div className="my-3 rounded-xl overflow-hidden border border-cyan-500/30 bg-[#060d1a] shadow-lg shadow-cyan-950/20 w-full max-w-full">
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2 bg-[#0a1628] border-b border-cyan-500/20 text-xs text-cyan-400 font-mono">
+    <div
+      className={`my-3 overflow-hidden border shadow-lg w-full max-w-full ${
+        isUltron
+          ? 'ultron-chamfer-sm border-red-500/40 bg-[#0d0204] shadow-red-950/30'
+          : isNebula
+          ? 'rounded-2xl border-fuchsia-400/30 bg-[#0c031e] shadow-[0_8px_28px_rgba(88,28,135,0.28)]'
+          : isSimple
+          ? 'rounded-2xl border-white/[0.11] bg-[#10131b] shadow-[0_8px_24px_rgba(0,0,0,0.34)]'
+          : 'rounded-xl border-cyan-500/30 bg-[#060d1a] shadow-cyan-950/20'
+      }`}
+    >
+      <div
+        className={`flex items-center justify-between gap-2 px-3.5 py-2 border-b text-xs font-mono ${
+          isUltron
+            ? 'bg-[#1c0409] border-red-500/25 text-rose-300'
+            : isNebula
+            ? 'bg-gradient-to-r from-[#1a0638] to-[#0f1133] border-fuchsia-400/20 text-fuchsia-200'
+            : isSimple
+            ? 'bg-white/[0.03] border-white/[0.08] text-slate-300'
+            : 'bg-[#0a1628] border-cyan-500/20 text-cyan-400'
+        }`}
+      >
         <div className="flex items-center gap-2 min-w-0">
-          <Terminal className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          <Terminal className="w-3.5 h-3.5 shrink-0 opacity-90" />
           <span className="uppercase tracking-wider font-semibold truncate">{language}</span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -465,6 +658,8 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ code, language }) => {
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded transition-colors border text-xs shrink-0 ${
                 showPreview
                   ? 'bg-sky-500/25 border-sky-400 text-sky-200'
+                  : isUltron
+                  ? 'bg-red-950/60 hover:bg-red-900/60 text-rose-200 hover:text-white border-red-500/25'
                   : 'bg-cyan-950/60 hover:bg-cyan-900/60 text-cyan-300 hover:text-cyan-100 border-cyan-500/20'
               }`}
               title={showPreview ? 'Voltar para o código HTML' : 'Visualizar HTML em tempo real'}
@@ -485,7 +680,15 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ code, language }) => {
           <button
             type="button"
             onClick={handleCopy}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-cyan-950/60 hover:bg-cyan-900/60 text-cyan-300 hover:text-cyan-100 transition-colors border border-cyan-500/20 text-xs shrink-0"
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded transition-colors border text-xs shrink-0 cursor-pointer ${
+              isUltron
+                ? 'bg-red-950/65 hover:bg-red-900/70 text-rose-200 hover:text-white border-red-500/30'
+                : isNebula
+                ? 'bg-violet-950/70 hover:bg-fuchsia-900/75 text-fuchsia-100 hover:text-white border-fuchsia-300/30 hover:border-sky-300/55'
+                : isSimple
+                ? 'bg-white/10 hover:bg-white/15 text-slate-200 hover:text-white border-white/15'
+                : 'bg-cyan-950/60 hover:bg-cyan-900/60 text-cyan-300 hover:text-cyan-100 border-cyan-500/20'
+            }`}
             title="Copiar código"
           >
             {copied ? (

@@ -527,11 +527,11 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-4 border-t border-slate-800/80">
                   <div>
                     <h3 className="text-sm font-semibold text-white">
-                      Três visuais para o seu estilo
+                      Quatro visuais para o seu estilo
                     </h3>
                     <p className="mt-1.5 text-sm text-slate-400 leading-relaxed">
-                      Alterne entre os temas Cyber, Nebulosa e Simples direto na barra superior —
-                      mudando inclusive as cores da engrenagem.
+                      Alterne entre os temas Cyber, Nebulosa, Ultron e Simples em Personalização
+                      &amp; E-mail ou na barra superior — mudando inclusive as cores da engrenagem.
                     </p>
                   </div>
                   <div>

@@ -427,7 +427,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setShowAttachMenu(false);
   };
 
-  const handleCameraCapture = (dataUrl: string, base64: string) => {
+  const handleCameraCapture = (dataUrl: string, base64: string, presetPrompt?: string) => {
     const newAttachment: Attachment = {
       id: 'att-cam-' + Date.now(),
       name: `Foto_Camera_${new Date().toLocaleTimeString().replace(/:/g, '-')}.jpg`,
@@ -438,6 +438,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       source: 'local',
     };
     setAttachments((prev) => [...prev, newAttachment]);
+    if (presetPrompt && !input.trim()) {
+      setInput(presetPrompt);
+    }
     cyberAudio.playClick();
   };
 
@@ -466,16 +469,20 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   const containerThemeClass =
     theme === 'simple'
-      ? 'bg-[#141824]/95 border-white/20 shadow-md focus-within:border-white/50 focus-within:shadow-[0_0_20px_rgba(255,255,255,0.12)]'
+      ? 'bg-gradient-to-b from-[#1a1f29]/90 to-[#12161e]/94 border-white/[0.12] shadow-[0_14px_38px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.1)] focus-within:border-white/[0.28] focus-within:shadow-[0_16px_42px_rgba(0,0,0,0.5),0_0_0_1px_rgba(255,255,255,0.14)] backdrop-blur-2xl'
       : theme === 'nebula'
-      ? 'bg-gradient-to-b from-[#13052c]/95 to-[#0a0217]/95 border-purple-500/40 shadow-[0_0_25px_rgba(168,85,247,0.22)] focus-within:border-purple-400 focus-within:shadow-[0_0_30px_rgba(168,85,247,0.45)]'
+      ? 'bg-gradient-to-br from-[#150632]/90 via-[#100426]/92 to-[#0b102d]/90 border-fuchsia-400/35 shadow-[0_12px_34px_rgba(88,28,135,0.3),inset_0_1px_0_rgba(255,255,255,0.1)] focus-within:border-sky-300/70 focus-within:shadow-[0_14px_40px_rgba(217,70,239,0.38),0_0_20px_rgba(56,189,248,0.22)] backdrop-blur-2xl'
+      : theme === 'ultron'
+      ? 'bg-gradient-to-b from-[#1a0307]/96 to-[#090103]/96 border-red-500/50 shadow-[0_0_28px_rgba(255,30,56,0.2)] focus-within:border-red-400 focus-within:shadow-[0_0_36px_rgba(255,30,56,0.42)] backdrop-blur-xl'
       : 'bg-gradient-to-b from-[#04142b]/95 to-[#020917]/95 border-cyan-400/45 shadow-[0_0_28px_rgba(34,211,238,0.2)] focus-within:border-cyan-300 focus-within:shadow-[0_0_32px_rgba(34,211,238,0.38)] backdrop-blur-xl';
 
   const searchToggleClass = useSearch
     ? theme === 'simple'
-      ? 'bg-white/15 text-white border-white/40 shadow-sm'
+      ? 'bg-white/[0.12] text-white border-white/[0.24] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
       : theme === 'nebula'
-      ? 'bg-purple-500/25 text-purple-200 border-purple-400 shadow-[0_0_12px_rgba(168,85,247,0.35)]'
+      ? 'bg-gradient-to-r from-violet-500/25 to-fuchsia-500/25 text-fuchsia-100 border-fuchsia-300/70 shadow-[0_0_14px_rgba(217,70,239,0.32)]'
+      : theme === 'ultron'
+      ? 'bg-red-500/25 text-rose-100 border-red-400 shadow-[0_0_14px_rgba(255,30,56,0.38)]'
       : 'bg-cyan-500/25 text-cyan-100 border-cyan-300/80 shadow-[0_0_12px_rgba(34,211,238,0.35)]'
     : 'bg-black/30 text-slate-400 border-white/10 hover:text-slate-200';
 
@@ -488,9 +495,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   const attachBtnClass =
     theme === 'simple'
-      ? 'bg-[#181d28] border-white/15 text-slate-300 hover:text-white hover:border-white/30'
+      ? 'bg-white/[0.05] border-white/[0.12] text-slate-300 hover:text-white hover:bg-white/[0.1] hover:border-white/[0.24]'
       : theme === 'nebula'
-      ? 'bg-[#160633] border-purple-500/30 text-purple-300 hover:text-purple-100 hover:border-purple-400/60'
+      ? 'bg-[#1a073c]/80 border-fuchsia-400/25 text-fuchsia-200 hover:text-white hover:border-sky-300/60 hover:bg-violet-900/50'
+      : theme === 'ultron'
+      ? 'bg-[#1a0307] border-red-500/35 text-rose-300 hover:text-rose-100 hover:border-red-400/75'
       : 'bg-[#041226] border-cyan-400/30 text-cyan-300/80 hover:text-cyan-200 hover:border-cyan-300/60';
 
   const micBtnClass = isRecording
@@ -849,10 +858,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       setIsCameraOpen(true);
                       setShowAttachMenu(false);
                     }}
-                    className="flex items-center gap-2.5 w-full p-2 rounded-xl text-xs font-mono text-slate-200 hover:text-white hover:bg-white/10 transition-colors"
+                    className="flex items-center gap-2.5 w-full p-2 rounded-xl text-xs font-mono text-slate-200 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                   >
-                    <Camera className={`w-4 h-4 ${colors.accent}`} />
-                    <span>Abrir Câmera</span>
+                    <Camera className={`w-4 h-4 ${colors.accent} shrink-0`} />
+                    <span className="flex flex-col items-start leading-tight">
+                      <span>Modo Câmera</span>
+                      <span className="text-[10px] text-slate-400">Ler caderno ou foto</span>
+                    </span>
                   </button>
                 </div>
               )}

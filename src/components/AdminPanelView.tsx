@@ -180,6 +180,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           ? 'theme-simple'
           : theme === 'nebula'
           ? 'theme-nebula'
+          : theme === 'ultron'
+          ? 'theme-ultron'
           : 'theme-cyber'
       }`}
     >
@@ -192,7 +194,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         </>
       )}
       {theme === 'nebula' && (
-        <div className="nebula-grid absolute inset-0 pointer-events-none opacity-45" />
+        <>
+          <div className="nebula-grid absolute inset-0 pointer-events-none opacity-80" />
+          <div className="nebula-stars-soft absolute inset-0 pointer-events-none animate-nebula-twinkle" />
+          <div className="nebula-dust absolute -inset-12 pointer-events-none opacity-80" />
+        </>
+      )}
+      {theme === 'ultron' && (
+        <>
+          <div className="ultron-grid absolute inset-0 pointer-events-none opacity-55" />
+          <div className="ultron-armor-lines absolute inset-0 pointer-events-none opacity-80" />
+        </>
       )}
 
       {/* Top Navigation Header */}

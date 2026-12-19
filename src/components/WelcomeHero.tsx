@@ -53,53 +53,70 @@ export const WelcomeHero: React.FC<WelcomeHeroProps> = ({ onSelectPrompt, theme 
   const ideasSectionRef = useRef<HTMLElement>(null);
   const isSimple = theme === 'simple';
   const isNebula = theme === 'nebula';
+  const isUltron = theme === 'ultron';
 
   const ringClass = isSimple
-    ? 'border-white/25 bg-[#161a26]/90 shadow-md'
+    ? 'rounded-full border-white/[0.16] bg-gradient-to-b from-[#1e2431]/90 to-[#11151e]/95 shadow-[0_14px_40px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.18)]'
     : isNebula
-    ? 'border-purple-400/50 bg-gradient-to-b from-[#22074d]/80 to-[#0c021c]/95 shadow-[0_0_40px_rgba(168,85,247,0.45)]'
-    : 'border-cyan-300/60 bg-gradient-to-b from-[#062246]/80 to-[#020a18]/95 shadow-[0_0_45px_rgba(34,211,238,0.45)]';
+    ? 'rounded-full border-fuchsia-300/60 bg-gradient-to-br from-[#2d0c5c]/85 via-[#160535]/90 to-[#091536]/92 shadow-[0_0_52px_rgba(217,70,239,0.42),0_0_24px_rgba(56,189,248,0.22),inset_0_1px_0_rgba(255,255,255,0.2)]'
+    : isUltron
+    ? 'ultron-chamfer border-red-500/80 bg-gradient-to-b from-[#2b050b]/95 via-[#120205]/95 to-[#060102] shadow-[0_0_48px_rgba(255,30,56,0.48)]'
+    : 'rounded-full border-cyan-300/60 bg-gradient-to-b from-[#062246]/80 to-[#020a18]/95 shadow-[0_0_45px_rgba(34,211,238,0.45)]';
 
   const innerRingClass = isSimple
-    ? 'border-white/30 text-white'
+    ? 'rounded-full border-white/[0.2] bg-white/[0.03] text-slate-100 shadow-[inset_0_1px_10px_rgba(255,255,255,0.08)]'
     : isNebula
-    ? 'border-purple-300/70 text-purple-300 shadow-[inset_0_0_24px_rgba(168,85,247,0.45)]'
-    : 'border-cyan-300/80 text-cyan-200 shadow-[inset_0_0_26px_rgba(34,211,238,0.45)]';
+    ? 'rounded-full border-sky-300/65 bg-gradient-to-b from-fuchsia-500/15 to-violet-950/75 text-fuchsia-200 shadow-[inset_0_0_26px_rgba(217,70,239,0.4),0_0_18px_rgba(56,189,248,0.2)]'
+    : isUltron
+    ? 'ultron-chamfer-sm border-red-400/80 bg-[#1a0307]/80 text-rose-100 shadow-[inset_0_0_28px_rgba(255,30,56,0.52)]'
+    : 'rounded-full border-cyan-300/80 text-cyan-200 shadow-[inset_0_0_26px_rgba(34,211,238,0.45)]';
 
   const titleGradient = isSimple
-    ? 'bg-gradient-to-r from-white via-slate-100 to-slate-300'
+    ? 'bg-gradient-to-b from-white via-slate-100 to-slate-400'
     : isNebula
-    ? 'bg-gradient-to-r from-purple-100 via-purple-300 to-fuchsia-400 drop-shadow-[0_0_25px_rgba(168,85,247,0.45)]'
+    ? 'bg-gradient-to-r from-white via-fuchsia-200 to-sky-300 drop-shadow-[0_0_28px_rgba(217,70,239,0.48)]'
+    : isUltron
+    ? 'bg-gradient-to-r from-slate-100 via-rose-200 to-red-500 drop-shadow-[0_0_30px_rgba(255,30,56,0.55)]'
     : 'bg-gradient-to-r from-cyan-50 via-cyan-300 to-blue-400 drop-shadow-[0_0_28px_rgba(34,211,238,0.5)]';
 
   const badgeClass = isSimple
-    ? 'bg-[#181d28] border-white/25 text-white'
+    ? 'bg-white/[0.05] border-white/[0.12] text-slate-200 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
     : isNebula
-    ? 'bg-purple-950/70 border-purple-400/40 text-purple-200 shadow-[0_0_12px_rgba(168,85,247,0.25)]'
+    ? 'bg-gradient-to-r from-violet-950/80 to-fuchsia-950/70 border-fuchsia-300/35 text-fuchsia-100 backdrop-blur-md shadow-[0_0_14px_rgba(217,70,239,0.22),inset_0_1px_0_rgba(255,255,255,0.1)]'
+    : isUltron
+    ? 'bg-red-950/80 border-red-500/55 text-rose-100 shadow-[0_0_16px_rgba(255,30,56,0.24)]'
     : 'bg-cyan-950/75 border-cyan-400/45 text-cyan-200 shadow-[0_0_16px_rgba(34,211,238,0.25)]';
 
   const creatorHighlight = isSimple
-    ? 'text-white font-bold'
+    ? 'text-white font-semibold'
     : isNebula
-    ? 'text-purple-300 font-bold'
+    ? 'text-fuchsia-200 font-bold'
+    : isUltron
+    ? 'text-red-400 font-bold'
     : 'text-cyan-300 font-bold';
 
   const cardClass = isSimple
-    ? 'bg-[#151924] hover:bg-[#1a2030] border-white/15 hover:border-white/35 text-slate-200 shadow-sm'
+    ? 'rounded-2xl bg-gradient-to-b from-[#1a1f2b]/88 to-[#121620]/90 hover:from-[#202634] hover:to-[#161b26] border-white/[0.1] hover:border-white/[0.24] text-slate-100 shadow-[0_8px_24px_rgba(0,0,0,0.28),inset_0_1px_0_rgba(255,255,255,0.08)]'
     : isNebula
-    ? 'bg-gradient-to-br from-[#160633]/90 to-[#0c021c]/90 hover:from-[#22094d] hover:to-[#13042b] border-purple-500/25 hover:border-purple-400/60 text-purple-100 shadow-[0_0_15px_rgba(168,85,247,0.15)] hover:shadow-[0_0_25px_rgba(168,85,247,0.3)]'
-    : 'bg-gradient-to-br from-[#051833]/90 to-[#020a19]/95 hover:from-[#08244a] hover:to-[#04122b] border-cyan-400/30 hover:border-cyan-300/75 text-slate-100 shadow-[0_0_20px_rgba(6,182,212,0.12)] hover:shadow-[0_0_28px_rgba(34,211,238,0.3)]';
+    ? 'rounded-2xl bg-gradient-to-br from-[#19073a]/86 via-[#12042b]/88 to-[#0b102c]/86 hover:from-[#260b52]/92 hover:to-[#121a42]/92 border-fuchsia-400/25 hover:border-sky-300/55 text-violet-50 backdrop-blur-xl shadow-[0_10px_28px_rgba(88,28,135,0.24),inset_0_1px_0_rgba(255,255,255,0.08)] hover:shadow-[0_12px_34px_rgba(217,70,239,0.32)]'
+    : isUltron
+    ? 'ultron-chamfer-sm bg-gradient-to-br from-[#1d0408]/95 via-[#100205]/95 to-[#080102] hover:from-[#2b060d] hover:to-[#130205] border-red-500/35 hover:border-red-400/85 text-rose-50 shadow-[0_0_20px_rgba(220,38,38,0.16)] hover:shadow-[0_0_30px_rgba(255,30,56,0.35)]'
+    : 'rounded-xl bg-gradient-to-br from-[#051833]/90 to-[#020a19]/95 hover:from-[#08244a] hover:to-[#04122b] border-cyan-400/30 hover:border-cyan-300/75 text-slate-100 shadow-[0_0_20px_rgba(6,182,212,0.12)] hover:shadow-[0_0_28px_rgba(34,211,238,0.3)]';
 
   const dotClass = isSimple
-    ? 'bg-white shadow-[0_0_8px_#ffffff]'
+    ? 'bg-slate-100 shadow-[0_0_10px_rgba(248,250,252,0.55)]'
     : isNebula
-    ? 'bg-purple-400 shadow-[0_0_10px_#c084fc]'
+    ? 'bg-gradient-to-tr from-fuchsia-300 to-sky-300 shadow-[0_0_12px_#e879f9]'
+    : isUltron
+    ? 'bg-red-500 shadow-[0_0_12px_#ff2a4a]'
     : 'bg-cyan-300 shadow-[0_0_12px_#22d3ee]';
 
   const hintColor = isSimple
-    ? 'text-slate-400 hover:text-slate-200'
+    ? 'text-slate-400 hover:text-white'
     : isNebula
-    ? 'text-purple-300/75 hover:text-purple-200'
+    ? 'text-fuchsia-200/80 hover:text-sky-200'
+    : isUltron
+    ? 'text-rose-300/80 hover:text-rose-100'
     : 'text-cyan-300/75 hover:text-cyan-200';
 
   const scrollToIdeas = () => {
@@ -114,10 +131,10 @@ export const WelcomeHero: React.FC<WelcomeHeroProps> = ({ onSelectPrompt, theme 
         {/* Holographic Cyber Gear Core Emblem */}
         <div className="relative mb-5">
           <div
-            className={`w-24 h-24 md:w-28 md:h-28 rounded-full border flex items-center justify-center transition-all duration-300 ${ringClass}`}
+            className={`w-24 h-24 md:w-28 md:h-28 border flex items-center justify-center transition-all duration-300 ${ringClass}`}
           >
             <div
-              className={`w-16 h-16 md:w-20 md:h-20 rounded-full border flex items-center justify-center transition-all duration-300 ${innerRingClass}`}
+              className={`w-16 h-16 md:w-20 md:h-20 border flex items-center justify-center transition-all duration-300 ${innerRingClass}`}
             >
               <CyberGearLogo size={54} spinning glow theme={theme} />
             </div>
@@ -194,8 +211,14 @@ export const WelcomeHero: React.FC<WelcomeHeroProps> = ({ onSelectPrompt, theme 
                   cyberAudio.playTab();
                   onSelectPrompt(item.prompt, item.enableSearch);
                 }}
-                className={`group relative p-4 rounded-xl border transition-all duration-200 text-left flex flex-col justify-between overflow-hidden ${cardClass}`}
+                className={`group relative p-4 border transition-all duration-200 text-left flex flex-col justify-between overflow-hidden ${cardClass}`}
               >
+                {isUltron && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-red-500 to-transparent opacity-70 group-hover:opacity-100 transition-opacity"
+                  />
+                )}
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <div className="flex items-center gap-2">

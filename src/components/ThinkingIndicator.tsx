@@ -87,44 +87,56 @@ export const ThinkingIndicator: React.FC<ThinkingIndicatorProps> = ({
 
   const avatarClass =
     theme === 'simple'
-      ? 'bg-[#181d28] border-white/40 text-white shadow-[0_0_15px_rgba(255,255,255,0.2)]'
+      ? 'bg-gradient-to-b from-[#232936] to-[#131720] border-white/[0.22] text-slate-100 shadow-[0_6px_18px_rgba(0,0,0,0.4)]'
       : theme === 'nebula'
-      ? 'bg-[#1f093d] border-purple-400 text-purple-300 shadow-[0_0_20px_rgba(168,85,247,0.5)]'
+      ? 'bg-gradient-to-br from-[#2a0a56] to-[#0e1538] border-fuchsia-300/80 text-fuchsia-200 shadow-[0_0_24px_rgba(217,70,239,0.48),0_0_12px_rgba(56,189,248,0.22)]'
+      : theme === 'ultron'
+      ? 'ultron-chamfer-sm bg-[#220409] border-red-500 text-rose-200 shadow-[0_0_24px_rgba(255,30,56,0.55)]'
       : 'bg-[#04152b] border-cyan-300 text-cyan-200 shadow-[0_0_22px_rgba(34,211,238,0.55)]';
 
   const containerClass =
     theme === 'simple'
-      ? 'bg-[#141824] border-white/20 shadow-md'
+      ? 'bg-gradient-to-r from-[#171b24]/92 via-[#1c212c]/92 to-[#171b24]/92 border-white/[0.11] shadow-[0_10px_28px_rgba(0,0,0,0.34),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl'
       : theme === 'nebula'
-      ? 'bg-gradient-to-r from-[#14052c] via-[#1d083d] to-[#14052c] border-purple-500/40 shadow-[0_0_25px_rgba(168,85,247,0.25)]'
+      ? 'bg-gradient-to-r from-[#160533]/92 via-[#1f0842]/92 to-[#0b1332]/92 border-fuchsia-400/35 shadow-[0_10px_30px_rgba(139,92,246,0.28),inset_0_1px_0_rgba(255,255,255,0.09)] backdrop-blur-xl'
+      : theme === 'ultron'
+      ? 'ultron-chamfer-sm bg-gradient-to-r from-[#1a0307]/96 via-[#2b060d]/96 to-[#140205]/96 border-red-500/55 shadow-[0_0_28px_rgba(255,30,56,0.28)]'
       : 'bg-gradient-to-r from-[#041226]/95 via-[#071f3f]/95 to-[#041226]/95 border-cyan-400/50 shadow-[0_0_28px_rgba(6,182,212,0.24)]';
 
   const badgeClass =
     theme === 'simple'
-      ? 'bg-white/10 text-white border-white/25'
+      ? 'bg-white/[0.07] text-slate-100 border-white/[0.16]'
       : theme === 'nebula'
-      ? 'bg-purple-950/80 text-purple-200 border-purple-500/40'
+      ? 'bg-gradient-to-r from-violet-950/85 to-fuchsia-950/80 text-fuchsia-100 border-fuchsia-300/40'
+      : theme === 'ultron'
+      ? 'bg-red-950/85 text-rose-100 border-red-500/50'
       : 'bg-cyan-950/80 text-cyan-200 border-cyan-400/40';
 
   const progressClass =
     theme === 'simple'
-      ? 'bg-gradient-to-r from-slate-400 to-white shadow-[0_0_8px_#ffffff]'
+      ? 'bg-gradient-to-r from-slate-400 via-slate-200 to-white'
       : theme === 'nebula'
-      ? 'bg-gradient-to-r from-purple-600 via-fuchsia-500 to-purple-300 shadow-[0_0_10px_#a855f7]'
+      ? 'bg-gradient-to-r from-violet-500 via-fuchsia-400 to-sky-300 shadow-[0_0_12px_#e879f9]'
+      : theme === 'ultron'
+      ? 'bg-gradient-to-r from-red-800 via-[#ff1e38] to-rose-300 shadow-[0_0_12px_#ff2a4a]'
       : 'bg-gradient-to-r from-blue-500 via-cyan-400 to-teal-300 shadow-[0_0_12px_#22d3ee]';
 
   const waveClass =
     theme === 'simple'
-      ? 'bg-gradient-to-t from-slate-400 to-white'
+      ? 'bg-gradient-to-t from-slate-500 to-slate-100'
       : theme === 'nebula'
-      ? 'bg-gradient-to-t from-purple-600 to-purple-300 shadow-[0_0_8px_#a855f7]'
+      ? 'bg-gradient-to-t from-violet-600 via-fuchsia-400 to-sky-300 shadow-[0_0_10px_#e879f9]'
+      : theme === 'ultron'
+      ? 'bg-gradient-to-t from-red-700 via-[#ff2a4a] to-rose-300 shadow-[0_0_10px_#ff2a4a]'
       : 'bg-gradient-to-t from-blue-500 via-cyan-400 to-teal-300 shadow-[0_0_10px_#22d3ee]';
 
   const dotClass =
     theme === 'simple'
-      ? 'bg-white'
+      ? 'bg-slate-100'
       : theme === 'nebula'
-      ? 'bg-purple-400'
+      ? 'bg-fuchsia-300'
+      : theme === 'ultron'
+      ? 'bg-red-500'
       : 'bg-cyan-300';
 
   return (

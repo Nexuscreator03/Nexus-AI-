@@ -18,6 +18,8 @@ import {
   Loader2,
   Pencil,
   Scissors,
+  Sparkles,
+  Layers,
 } from 'lucide-react';
 import { Message, ThemeMode, Attachment, AiVoiceId, Reminder } from '../types/chat';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -48,17 +50,30 @@ interface ChatMessageProps {
   onFeedback?: (messageId: string, feedback: 'like' | 'dislike' | null) => void;
   onPollVote?: (question: string, option: string) => void;
   onAddReminder?: (input: { title: string; dueAt?: number | null; notes?: string }) => void;
+  onQuickFollowUp?: (prompt: string) => void;
+  onStudyMessage?: (content: string) => void;
   reminders?: Reminder[];
   isBusy?: boolean;
   isStreaming?: boolean;
   isHighlighted?: boolean;
   textSize?: 'small' | 'medium' | 'large';
+  fontFamily?: 'sans' | 'serif' | 'mono';
+  lineSpacing?: 'compact' | 'comfortable';
+  showReadingMeta?: boolean;
   voiceName?: AiVoiceId;
   theme?: ThemeMode;
 }
 
+function computeReadingMeta(text: string): { words: number; minutes: number } {
+  const clean = text.replace(/```[\s\S]*?```/g, ' ').replace(/[#*`>|=~_[\]()]/g, ' ').trim();
+  const words = clean ? clean.split(/\s+/).filter(Boolean).length : 0;
+  const minutes = Math.max(1, Math.round(words / 200));
+  return { words, minutes };
+}
+
 function cleanSpeechClientFallback(text: string): string {
   return text
+    .replace(/```(?:copiar|copy|bloco|resposta|texto|text|txt|plain|mensagem|email|prompt|resumo|legenda|bio|formula)\r?\n([\s\S]*?)```/gi, ' $1 ')
     .replace(/```[\s\S]*?```/g, ' Código exibido na tela. ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/https?:\/\/[^\s)]+/g, '')
@@ -84,11 +99,16 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
   onFeedback,
   onPollVote,
   onAddReminder,
+  onQuickFollowUp,
+  onStudyMessage,
   reminders = [],
   isBusy = false,
   isStreaming = false,
   isHighlighted = false,
   textSize = 'medium',
+  fontFamily = 'sans',
+  lineSpacing = 'compact',
+  showReadingMeta = true,
   voiceName = 'Kore',
   theme = 'cyber',
 }) => {
@@ -400,6 +420,8 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                     ? 'border-white/20 bg-white/5'
                     : theme === 'nebula'
                     ? 'border-purple-500/40 bg-purple-950/30'
+                    : theme === 'ultron'
+                    ? 'border-red-500/45 bg-red-950/30'
                     : 'border-cyan-500/40 bg-cyan-950/30'
                 } max-h-56 transition-all duration-200 hover:scale-[1.01]`}
               >
@@ -449,6 +471,8 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                       ? 'bg-white/5 border-white/20 text-slate-200'
                       : theme === 'nebula'
                       ? 'bg-purple-950/50 border-purple-500/40 text-purple-200'
+                      : theme === 'ultron'
+                      ? 'bg-red-950/50 border-red-500/45 text-rose-100'
                       : 'bg-cyan-950/50 border-cyan-500/40 text-cyan-200'
                   }`}
                 >
@@ -508,6 +532,8 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                     ? 'bg-white/5 border-white/20 text-slate-200'
                     : theme === 'nebula'
                     ? 'bg-purple-950/40 border-purple-500/40 text-purple-200'
+                    : theme === 'ultron'
+                    ? 'bg-red-950/40 border-red-500/45 text-rose-100'
                     : 'bg-cyan-950/40 border-cyan-500/40 text-cyan-200'
                 }`}
               >
@@ -517,6 +543,8 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                       ? 'bg-white/10 text-white'
                       : theme === 'nebula'
                       ? 'bg-purple-900/60 text-purple-300'
+                      : theme === 'ultron'
+                      ? 'bg-red-900/60 text-rose-200'
                       : 'bg-cyan-900/60 text-cyan-300'
                   }`}
                 >
@@ -543,16 +571,20 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
   if (isUser) {
     const userBubbleClass =
       theme === 'simple'
-        ? 'bg-[#181d28] border border-white/20 text-white shadow-sm'
+        ? 'bg-gradient-to-b from-[#232936] to-[#1a1f2a] border border-white/[0.12] text-slate-50 shadow-[0_8px_22px_rgba(0,0,0,0.28),inset_0_1px_0_rgba(255,255,255,0.09)]'
         : theme === 'nebula'
-        ? 'bg-gradient-to-br from-[#260c4d] via-[#1d093b] to-[#120426] border border-purple-500/40 text-purple-100 shadow-[0_0_15px_rgba(168,85,247,0.2)]'
+        ? 'bg-gradient-to-br from-[#2c0d59]/92 via-[#1e0842]/92 to-[#10163b]/90 border border-fuchsia-400/35 text-violet-50 backdrop-blur-xl shadow-[0_10px_26px_rgba(139,92,246,0.24),inset_0_1px_0_rgba(255,255,255,0.12)]'
+        : theme === 'ultron'
+        ? 'bg-gradient-to-br from-[#35060e] via-[#210409] to-[#120205] border border-red-500/50 text-rose-50 shadow-[0_0_18px_rgba(255,30,56,0.2)]'
         : 'bg-gradient-to-br from-[#0c2444] via-[#091b35] to-[#08152b] border border-cyan-500/40 text-slate-100 shadow-[0_0_15px_rgba(6,182,212,0.15)]';
 
     const userAvatarClass =
       theme === 'simple'
-        ? 'bg-[#181d28] border border-white/25 text-white'
+        ? 'bg-gradient-to-b from-[#232936] to-[#151923] border border-white/[0.18] text-slate-100 shadow-[0_4px_12px_rgba(0,0,0,0.3)]'
         : theme === 'nebula'
-        ? 'bg-[#1e093b] border border-purple-400/50 shadow-[0_0_12px_rgba(168,85,247,0.35)] text-purple-300'
+        ? 'bg-gradient-to-br from-[#2a0b54] to-[#11153a] border border-fuchsia-300/55 shadow-[0_0_16px_rgba(217,70,239,0.35)] text-fuchsia-200'
+        : theme === 'ultron'
+        ? 'ultron-chamfer-sm bg-[#24040a] border border-red-500/65 shadow-[0_0_14px_rgba(255,30,56,0.35)] text-rose-200'
         : 'bg-[#091e38] border border-cyan-500/50 shadow-[0_0_10px_rgba(6,182,212,0.3)] text-cyan-300';
 
     const handleStartEdit = () => {
@@ -689,38 +721,50 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
   // Model / NEXUS AI message
   const aiAvatarClass =
     theme === 'simple'
-      ? 'bg-[#181d28] border border-white/30 text-white shadow-sm'
+      ? 'bg-gradient-to-b from-[#232936] to-[#141821] border border-white/[0.18] text-slate-100 shadow-[0_6px_16px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.14)]'
       : theme === 'nebula'
-      ? 'bg-gradient-to-b from-[#240a47] to-[#110324] border border-purple-400 shadow-[0_0_18px_rgba(168,85,247,0.5)] text-purple-300'
+      ? 'bg-gradient-to-br from-[#2d0c59] via-[#170636] to-[#0c1438] border border-fuchsia-300/75 shadow-[0_0_20px_rgba(217,70,239,0.45),0_0_10px_rgba(56,189,248,0.2)] text-fuchsia-200'
+      : theme === 'ultron'
+      ? 'ultron-chamfer-sm bg-gradient-to-b from-[#2d050c] to-[#0f0204] border border-red-500 shadow-[0_0_20px_rgba(255,30,56,0.5)] text-rose-200'
       : 'bg-gradient-to-b from-[#061830] to-[#040e1f] border border-cyan-400/80 shadow-[0_0_18px_rgba(6,182,212,0.4)] text-cyan-300';
 
   const aiCardClass =
     theme === 'simple'
-      ? 'bg-[#131722]/95 border-white/15 text-slate-100'
+      ? 'bg-gradient-to-b from-[#171b24]/92 to-[#12161f]/94 border-white/[0.09] shadow-[0_10px_28px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.06)] text-slate-100 backdrop-blur-xl'
       : theme === 'nebula'
-      ? 'bg-[#100424]/90 border-purple-500/35 shadow-[0_0_20px_rgba(168,85,247,0.15)] text-purple-100'
+      ? 'bg-gradient-to-br from-[#14052e]/88 via-[#100426]/90 to-[#0a102b]/88 border-fuchsia-400/28 shadow-[0_10px_30px_rgba(88,28,135,0.26),inset_0_1px_0_rgba(255,255,255,0.07)] text-violet-50 backdrop-blur-xl'
+      : theme === 'ultron'
+      ? 'bg-[#100205]/94 border-red-500/35 shadow-[0_0_24px_rgba(220,38,38,0.14)] text-rose-50'
       : 'bg-[#050e1c]/90 border-cyan-500/30 shadow-[0_0_20px_rgba(6,182,212,0.08)] text-slate-100';
 
   const actionBtnClass =
     theme === 'simple'
-      ? 'bg-white/5 hover:bg-white/10 border-white/20 hover:border-white/40 text-slate-200'
+      ? 'bg-white/[0.04] hover:bg-white/[0.09] border-white/[0.1] hover:border-white/[0.22] text-slate-200'
       : theme === 'nebula'
-      ? 'bg-purple-950/40 hover:bg-purple-900/60 border-purple-500/30 hover:border-purple-400/60 text-purple-300'
+      ? 'bg-violet-950/45 hover:bg-fuchsia-900/55 border-fuchsia-400/25 hover:border-sky-300/55 text-fuchsia-100'
+      : theme === 'ultron'
+      ? 'bg-[#1d0308] hover:bg-red-950/75 border-red-500/30 hover:border-red-400/65 text-rose-200'
       : 'bg-[#071529] hover:bg-cyan-950/70 border-cyan-500/20 hover:border-cyan-400/50 text-cyan-300';
 
   const actionBorderClass =
     theme === 'simple'
-      ? 'border-white/10'
+      ? 'border-white/[0.07]'
       : theme === 'nebula'
-      ? 'border-purple-500/20'
+      ? 'border-fuchsia-400/18'
+      : theme === 'ultron'
+      ? 'border-red-500/20'
       : 'border-cyan-500/15';
 
   const protocolTextClass =
     theme === 'simple'
-      ? 'text-white/40'
+      ? 'text-slate-400/60'
       : theme === 'nebula'
-      ? 'text-purple-400/50'
+      ? 'text-fuchsia-300/55'
+      : theme === 'ultron'
+      ? 'text-red-400/55'
       : 'text-cyan-400/40';
+
+  const readingMeta = !isStreaming && !message.error ? computeReadingMeta(message.content) : null;
 
   return (
     <div
@@ -751,6 +795,11 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 text-slate-500">
+            {showReadingMeta && readingMeta && readingMeta.words >= 60 && (
+              <span className="hidden sm:inline text-[10px] text-slate-400/80 tabular-nums">
+                {readingMeta.words} palavras · ~{readingMeta.minutes} min
+              </span>
+            )}
             {message.durationMs && (
               <span className={`flex items-center gap-1 text-[10px] ${colors.accent}`}>
                 <Clock className="w-2.5 h-2.5" />
@@ -785,6 +834,9 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                   onPollVote={onPollVote}
                   isBusy={isBusy}
                   textSize={textSize}
+                  fontFamily={fontFamily}
+                  lineSpacing={lineSpacing}
+                  theme={theme}
                 />
               </div>
               {onRetry && (
@@ -813,6 +865,9 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                 isBusy={isBusy}
                 isStreaming={isStreaming}
                 textSize={textSize}
+                fontFamily={fontFamily}
+                lineSpacing={lineSpacing}
+                theme={theme}
               />
 
               {!isStreaming && message.groundingSources && message.groundingSources.length > 0 && (
@@ -826,12 +881,12 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
 
           {!message.error && !isStreaming && (
             <div
-              className={`flex flex-wrap items-center justify-between gap-2 mt-3.5 pt-2.5 border-t ${actionBorderClass} text-xs text-slate-400 font-mono`}
+              className={`flex flex-wrap items-center justify-between gap-2 mt-3.5 pt-2.5 border-t ${actionBorderClass} text-[11px] text-slate-400 font-mono`}
             >
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   onClick={handleCopy}
-                  className={`flex items-center gap-1 px-2.5 py-1 rounded border transition-colors ${actionBtnClass}`}
+                  className={`h-7 inline-flex items-center gap-1.5 px-2.5 rounded-lg border transition-colors cursor-pointer ${actionBtnClass}`}
                   title="Copiar toda a resposta"
                 >
                   {copied ? (
@@ -852,7 +907,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={handleCopySelection}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-400/60 bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-200 transition-colors animate-fadeIn"
+                    className="h-7 inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-emerald-400/60 bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-200 transition-colors animate-fadeIn cursor-pointer"
                     title="Copiar apenas as palavras selecionadas"
                   >
                     {copiedSelection ? (
@@ -871,12 +926,14 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
 
                 <button
                   onClick={handleSpeak}
-                  className={`flex items-center gap-1 px-2.5 py-1 rounded border transition-colors ${
+                  className={`h-7 inline-flex items-center gap-1.5 px-2.5 rounded-lg border transition-colors cursor-pointer ${
                     isSpeaking || isLoadingVoice
                       ? theme === 'simple'
                         ? 'bg-white/20 border-white text-white animate-pulse'
                         : theme === 'nebula'
-                        ? 'bg-purple-500/20 border-purple-400 text-purple-200 animate-pulse'
+                        ? 'bg-fuchsia-500/20 border-fuchsia-300 text-fuchsia-100 animate-pulse'
+                        : theme === 'ultron'
+                        ? 'bg-red-500/20 border-red-400 text-rose-100 animate-pulse'
                         : 'bg-cyan-500/20 border-cyan-400 text-cyan-200 animate-pulse'
                       : actionBtnClass
                   }`}
@@ -909,18 +966,59 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                       cyberAudio.playTab();
                       onRegenerate(message.id);
                     }}
-                    className={`flex items-center gap-1 px-2.5 py-1 rounded border transition-colors ${
+                    className={`h-7 inline-flex items-center gap-1.5 px-2.5 rounded-lg border transition-colors cursor-pointer ${
                       isBusy ? 'opacity-40 cursor-not-allowed ' : ''
                     }${actionBtnClass}`}
                     title="Gerar outra resposta a partir deste ponto"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Regenerar</span>
+                    <span className="hidden sm:inline">Regenerar</span>
                   </button>
                 )}
 
-                {/* Discrete Likes / Dislikes */}
-                <div className="flex items-center gap-1 border-l pl-2 ml-0.5 border-slate-700/60">
+                {onQuickFollowUp && readingMeta && readingMeta.words >= 90 && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      if (isBusy) return;
+                      cyberAudio.playTab();
+                      onQuickFollowUp(
+                        'Resuma sua resposta anterior de forma bem direta e coloque o resumo pronto em um bloco para copiar.'
+                      );
+                    }}
+                    className={`h-7 inline-flex items-center gap-1.5 px-2.5 rounded-lg border transition-colors cursor-pointer ${
+                      isBusy ? 'opacity-40 cursor-not-allowed ' : ''
+                    }${actionBtnClass}`}
+                    title="Gerar um resumo curto pronto para copiar"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Resumir</span>
+                  </button>
+                )}
+
+                {onStudyMessage && readingMeta && readingMeta.words >= 45 && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      if (isBusy) return;
+                      cyberAudio.playTab();
+                      onStudyMessage(message.content);
+                    }}
+                    className={`h-7 inline-flex items-center gap-1.5 px-2.5 rounded-lg border transition-colors cursor-pointer ${
+                      isBusy ? 'opacity-40 cursor-not-allowed ' : ''
+                    }${actionBtnClass}`}
+                    title="Criar flashcards e quiz interativo desta resposta"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Flashcards</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 ml-auto">
+                <div className="flex items-center gap-1">
                   <button
                     onClick={() => {
                       const next = message.feedback === 'like' ? null : 'like';
@@ -928,10 +1026,10 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                       else cyberAudio.playClick();
                       onFeedback?.(message.id, next);
                     }}
-                    className={`p-1.5 rounded transition-all flex items-center justify-center ${
+                    className={`w-7 h-7 rounded-lg transition-all flex items-center justify-center cursor-pointer ${
                       message.feedback === 'like'
                         ? 'text-emerald-400 bg-emerald-950/60 border border-emerald-500/50 shadow-[0_0_8px_rgba(52,211,153,0.35)]'
-                        : 'text-slate-400 hover:text-emerald-400 hover:bg-slate-800/50 border border-transparent'
+                        : 'text-slate-400 hover:text-emerald-400 hover:bg-white/[0.06] border border-transparent'
                     }`}
                     title={
                       message.feedback === 'like'
@@ -951,10 +1049,10 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                       else cyberAudio.playClick();
                       onFeedback?.(message.id, next);
                     }}
-                    className={`p-1.5 rounded transition-all flex items-center justify-center ${
+                    className={`w-7 h-7 rounded-lg transition-all flex items-center justify-center cursor-pointer ${
                       message.feedback === 'dislike'
                         ? 'text-rose-400 bg-rose-950/60 border border-rose-500/50 shadow-[0_0_8px_rgba(244,63,94,0.35)]'
-                        : 'text-slate-400 hover:text-rose-400 hover:bg-slate-800/50 border border-transparent'
+                        : 'text-slate-400 hover:text-rose-400 hover:bg-white/[0.06] border border-transparent'
                     }`}
                     title={message.feedback === 'dislike' ? 'Avaliado negativamente' : 'Não gostei'}
                   >
@@ -963,11 +1061,11 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                     />
                   </button>
                 </div>
-              </div>
 
-              <span className={`text-[10px] tracking-wider hidden sm:inline ${protocolTextClass}`}>
-                NEXUS PROTOCOL OK
-              </span>
+                <span className={`text-[10px] tracking-wider hidden lg:inline ${protocolTextClass}`}>
+                  NEXUS OK
+                </span>
+              </div>
             </div>
           )}
         </div>

@@ -150,6 +150,20 @@ class CyberAudio {
   public playNeuralPulse() {
     this.playTone(170, 320, 0.12, 'sawtooth', 0.018, 0);
   }
+
+  // Distinct warm crystal-bell chime for due reminders (always crisp and audible)
+  public playReminderChime(force = false) {
+    const prev = this.soundEnabled;
+    if (force) this.soundEnabled = true;
+    try {
+      this.playTone(783.99, 783.99, 0.24, 'sine', 0.085, 0);
+      this.playTone(1046.5, 1046.5, 0.28, 'sine', 0.08, 0.14);
+      this.playTone(1318.51, 1318.51, 0.36, 'triangle', 0.065, 0.28);
+      this.playTone(1567.98, 1567.98, 0.42, 'sine', 0.06, 0.42);
+    } finally {
+      if (force) this.soundEnabled = prev;
+    }
+  }
 }
 
 export const cyberAudio = new CyberAudio();

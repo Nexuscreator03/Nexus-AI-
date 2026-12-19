@@ -250,12 +250,19 @@ export function extractUserKnowledge(text: string, profile: UserProfile): UserPr
     }
   }
 
-  // Profession / studies / projects
-  const roleMatch = clean.match(
-    /\b(?:trabalho com|trabalho como|sou estudante de|estudo|programo em|estou criando|meu projeto [eé]|fazendo faculdade de)\s+([^.!?\n]{3,70})/i
+  // Profession / studies / ongoing projects
+  const projectMatch = clean.match(
+    /\b(?:estou\s+(?:criando|fazendo|desenvolvendo|construindo|trabalhando\s+no|trabalhando\s+na|trabalhando\s+em)|meu\s+projeto(?:\s+atual)?\s+[eé]|quero\s+construir|vamos\s+evoluir)\s+([^.!?\n]{3,80})/i
   );
-  if (roleMatch && roleMatch[1]) {
-    addUnique(notes, `Área/Projeto: ${roleMatch[0].trim()}`, 140);
+  if (projectMatch && projectMatch[1]) {
+    addUnique(notes, `Projeto em andamento: ${projectMatch[0].trim()}`, 140);
+  } else {
+    const roleMatch = clean.match(
+      /\b(?:trabalho com|trabalho como|sou estudante de|estudo|programo em|fazendo faculdade de)\s+([^.!?\n]{3,70})/i
+    );
+    if (roleMatch && roleMatch[1]) {
+      addUnique(notes, `Área/Estudo: ${roleMatch[0].trim()}`, 140);
+    }
   }
 
   // Likes / Comfort Preferences
@@ -399,9 +406,16 @@ export function buildCrossConversationMemory(
 
   const queryKeywords = extractKeywords(currentQuery);
   const asksAboutPast =
-    /\b(lembr[aeo]|outra conversa|outras conversas|conversa antiga|conversas antigas|conversa passada|conversas passadas|assunto passado|assuntos passados|outro chat|outra vez|outro dia|j[aá] falamos|falamos|conversamos|disse antes|te contei|te falei|eu disse|ontem|semana passada|me conhece|sabe sobre mim|hist[oó]rico|anterior|passado)\b/i.test(
+    /\b(lembr[aeo]|outra conversa|outras conversas|conversa antiga|conversas antigas|conversa passada|conversas passadas|assunto passado|assuntos passados|outro chat|outra vez|outro dia|j[aá] falamos|falamos|conversamos|disse antes|te contei|te falei|eu disse|ontem|semana passada|me conhece|sabe sobre mim|hist[oó]rico|anterior|passado|meu projeto|meus projetos)\b/i.test(
       currentQuery
     );
+
+  // Skip cross-conversation context on short pure greetings/reactions to save latency & tokens
+  const isPureGreetingOrAck =
+    queryKeywords.length === 0 &&
+    !asksAboutPast &&
+    currentQuery.trim().length <= 45;
+  if (isPureGreetingOrAck) return '';
 
   const scoredConvs = otherConvs.map((conv) => {
     let score = 0;
@@ -421,6 +435,11 @@ export function buildCrossConversationMemory(
         if (normContent.includes(kw)) {
           msgScore += 3;
         }
+      }
+
+      // Boost ongoing project / decision statements slightly so relevant continuity surfaces cleanly
+      if (/\b(projeto|arquitetura|decidi|prefer[eê]ncia|objetivo|plano|meta)\b/i.test(m.content)) {
+        msgScore += 1.0;
       }
 
       if (m.role === 'user') msgScore += 0.6;
@@ -457,10 +476,19 @@ export function buildCrossConversationMemory(
 
   scoredConvs.sort((a, b) => b.score - a.score || b.conv.updatedAt - a.conv.updatedAt);
 
-  const lines: string[] = [];
-  let charBudget = asksAboutPast ? 4200 : 950;
+  // If user didn't ask about the past and zero conversations have real keyword overlap, send only recent top 1 title-level summary
+  const hasKeywordMatch = scoredConvs.some((s) => s.matchedMessages.length > 0);
+  if (!asksAboutPast && !hasKeywordMatch) {
+    return '';
+  }
 
-  const topRelevant = scoredConvs.slice(0, asksAboutPast ? 7 : 3);
+  const lines: string[] = [];
+  let charBudget = asksAboutPast ? 4200 : 1100;
+  const seenSnippets = new Set<string>();
+
+  const topRelevant = scoredConvs
+    .filter((s) => asksAboutPast || s.matchedMessages.length > 0)
+    .slice(0, asksAboutPast ? 7 : 3);
   for (const item of topRelevant) {
     if (charBudget <= 200) break;
     const dateStr = new Date(item.conv.updatedAt).toLocaleString('pt-BR', {
@@ -486,7 +514,10 @@ export function buildCrossConversationMemory(
             }));
 
     for (const msg of msgsToShow) {
-      const entry = `   - [${msg.role}]: ${msg.text.slice(0, asksAboutPast ? 260 : 130)}`;
+      const snippetKey = normalizeText(msg.text).slice(0, 60);
+      if (snippetKey && seenSnippets.has(snippetKey)) continue;
+      seenSnippets.add(snippetKey);
+      const entry = `   - [${msg.role}]: ${msg.text.slice(0, asksAboutPast ? 260 : 140)}`;
       if (charBudget - entry.length < 80) break;
       lines.push(entry);
       charBudget -= entry.length;

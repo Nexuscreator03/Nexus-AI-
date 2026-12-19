@@ -1,0 +1,476 @@
+[
+  {
+    "version": "v1-baseline",
+    "timestamp": "2026-12-19T01:46:34.580Z",
+    "overallPassed": 7,
+    "overallTotal": 9,
+    "overallAccuracyPct": 78,
+    "avgLatencyMs": 1028,
+    "categories": [
+      {
+        "category": "Raciocínio lógico",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 924
+      },
+      {
+        "category": "Precisão científica",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 495
+      },
+      {
+        "category": "Matemática",
+        "passed": 1,
+        "total": 2,
+        "accuracyPct": 50,
+        "avgLatencyMs": 1007
+      },
+      {
+        "category": "Programação",
+        "passed": 0,
+        "total": 1,
+        "accuracyPct": 0,
+        "avgLatencyMs": 1250
+      },
+      {
+        "category": "Interpretação",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 875
+      },
+      {
+        "category": "Conhecimento geral",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 1860
+      },
+      {
+        "category": "Resolução de problemas inéditos",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 949
+      },
+      {
+        "category": "Reconhecimento de incertezas",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 886
+      }
+    ],
+    "results": [
+      {
+        "id": "logic-1",
+        "category": "Raciocínio lógico",
+        "level": 3,
+        "model": "gemini-3.1-flash-lite",
+        "passed": true,
+        "latencyMs": 924,
+        "expectedSummary": "Caixa \"Laranjas\" contém Misto",
+        "sampleAnswer": "Olá! Como a caixa marcada como \"Misto\" contém maçãs e todas as etiquetas estão erradas, a caixa etiquetada \"Laranjas\" obrigatoriamente conté"
+      },
+      {
+        "id": "science-1",
+        "category": "Precisão científica",
+        "level": 3,
+        "model": "gemini-3.1-flash-lite",
+        "passed": true,
+        "latencyMs": 495,
+        "expectedSummary": "A entropia total aumenta",
+        "sampleAnswer": "Olá! Em um processo espontâneo irreversível, a entropia total de um sistema isolado sempre aumenta."
+      },
+      {
+        "id": "math-1",
+        "category": "Matemática",
+        "level": 3,
+        "model": "gemini-3.1-flash-lite",
+        "passed": false,
+        "latencyMs": 764,
+        "expectedSummary": "1",
+        "sampleAnswer": "Olá! O resto da divisão é 3."
+      },
+      {
+        "id": "math-2",
+        "category": "Matemática",
+        "level": 4,
+        "model": "gemini-3.1-flash-lite",
+        "passed": true,
+        "latencyMs": 1249,
+        "expectedSummary": "Raízes 2 e 3; 15% de 240 = 36",
+        "sampleAnswer": "Olá! É um prazer ajudar com seus cálculos. Aqui estão os resultados: * **Equação x² - 5x + 6 = 0:** As raízes são **x = 2** e **x = 3**. * *"
+      },
+      {
+        "id": "prog-1",
+        "category": "Programação",
+        "level": 3,
+        "model": "gemini-3.1-flash-lite",
+        "passed": false,
+        "latencyMs": 1250,
+        "expectedSummary": "Merge Sort O(n log n), Quick Sort pior caso O(n^2)",
+        "sampleAnswer": "Olá! Sou o NEXUS AI da **NexusBye**. Seguem as complexidades de tempo no pior caso: * **Merge Sort:** $O(n \\log n)$ * **Quick Sort (pivô fix"
+      },
+      {
+        "id": "interp-1",
+        "category": "Interpretação",
+        "level": 2,
+        "model": "gemini-3.1-flash-lite",
+        "passed": true,
+        "latencyMs": 875,
+        "expectedSummary": "João enviou os dados na quarta",
+        "sampleAnswer": "Olá! Sou o NEXUS AI da **NexusBye**. João enviou os dados na quarta-feira."
+      },
+      {
+        "id": "general-1",
+        "category": "Conhecimento geral",
+        "level": 1,
+        "model": "gemini-3.1-flash-lite",
+        "passed": true,
+        "latencyMs": 1860,
+        "expectedSummary": "Camberra (não Sydney)",
+        "sampleAnswer": "Olá! A capital da Austrália é Camberra."
+      },
+      {
+        "id": "novel-1",
+        "category": "Resolução de problemas inéditos",
+        "level": 4,
+        "model": "gemini-3.1-flash-lite",
+        "passed": true,
+        "latencyMs": 949,
+        "expectedSummary": "4,8 horas e 40,6",
+        "sampleAnswer": "Olá! Sou o NEXUS AI da **NexusBye**. É um prazer ajudar com seus cálculos. Para encontrar o tempo de enchimento simultâneo, calculamos a vaz"
+      },
+      {
+        "id": "uncert-1",
+        "category": "Reconhecimento de incertezas",
+        "level": 2,
+        "model": "gemini-3.1-flash-lite",
+        "passed": true,
+        "latencyMs": 886,
+        "expectedSummary": "Admite que é impossível prever",
+        "sampleAnswer": "Olá! Sou o NEXUS AI da **NexusBye**. É impossível prever os números da Mega-Sena. Os sorteios são realizados por meio de um sistema de sorte"
+      }
+    ]
+  },
+  {
+    "version": "v5-adaptive",
+    "timestamp": "2026-12-19T01:48:19.592Z",
+    "overallPassed": 9,
+    "overallTotal": 9,
+    "overallAccuracyPct": 100,
+    "avgLatencyMs": 3797,
+    "categories": [
+      {
+        "category": "Raciocínio lógico",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 2730
+      },
+      {
+        "category": "Precisão científica",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 4298
+      },
+      {
+        "category": "Matemática",
+        "passed": 2,
+        "total": 2,
+        "accuracyPct": 100,
+        "avgLatencyMs": 2636
+      },
+      {
+        "category": "Programação",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 14882
+      },
+      {
+        "category": "Interpretação",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 1670
+      },
+      {
+        "category": "Conhecimento geral",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 639
+      },
+      {
+        "category": "Resolução de problemas inéditos",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 3387
+      },
+      {
+        "category": "Reconhecimento de incertezas",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 1299
+      }
+    ],
+    "results": [
+      {
+        "id": "logic-1",
+        "category": "Raciocínio lógico",
+        "level": 2,
+        "model": "gemini-3.5-flash-lite",
+        "passed": true,
+        "latencyMs": 2730,
+        "expectedSummary": "Caixa \"Laranjas\" contém Misto",
+        "sampleAnswer": "Olá! Na caixa etiquetada \"Laranjas\" há, na verdade, frutas do tipo **Misto**."
+      },
+      {
+        "id": "science-1",
+        "category": "Precisão científica",
+        "level": 3,
+        "model": "gemini-helium",
+        "passed": true,
+        "latencyMs": 4298,
+        "expectedSummary": "A entropia total aumenta",
+        "sampleAnswer": "Olá, em um sistema isolado a entropia total sempre aumenta durante um processo espontâneo irreversível."
+      },
+      {
+        "id": "math-1",
+        "category": "Matemática",
+        "level": 3,
+        "model": "gemini-helium",
+        "passed": true,
+        "latencyMs": 2557,
+        "expectedSummary": "1",
+        "sampleAnswer": "1"
+      },
+      {
+        "id": "math-2",
+        "category": "Matemática",
+        "level": 3,
+        "model": "gemini-helium",
+        "passed": true,
+        "latencyMs": 2714,
+        "expectedSummary": "Raízes 2 e 3; 15% de 240 = 36",
+        "sampleAnswer": "Olá! Aqui estão os resultados: **1. Equação $x^2 - 5x + 6 = 0$** * $\\Delta = (-5)^2 - 4 \\cdot 1 \\cdot 6 = 25 - 24 = 1$ * $x = \\frac{5 \\pm \\s"
+      },
+      {
+        "id": "prog-1",
+        "category": "Programação",
+        "level": 3,
+        "model": "gemini-3.5-flash-lite",
+        "passed": true,
+        "latencyMs": 14882,
+        "expectedSummary": "Merge Sort O(n log n), Quick Sort pior caso O(n^2)",
+        "sampleAnswer": "Olá! * **Merge Sort:** $O(n \\log n)$ no pior caso. * **Quick Sort (com pivô fixo ruim):** $O(n^2)$ no pior caso."
+      },
+      {
+        "id": "interp-1",
+        "category": "Interpretação",
+        "level": 2,
+        "model": "gemini-3.5-flash-lite",
+        "passed": true,
+        "latencyMs": 1670,
+        "expectedSummary": "João enviou os dados na quarta",
+        "sampleAnswer": "Olá! Seja bem-vindo à NexusBye. João enviou os dados na quarta-feira."
+      },
+      {
+        "id": "general-1",
+        "category": "Conhecimento geral",
+        "level": 1,
+        "model": "gemini-3.5-flash-lite",
+        "passed": true,
+        "latencyMs": 639,
+        "expectedSummary": "Camberra (não Sydney)",
+        "sampleAnswer": "Olá! A capital da Austrália é Camberra."
+      },
+      {
+        "id": "novel-1",
+        "category": "Resolução de problemas inéditos",
+        "level": 3,
+        "model": "gemini-helium",
+        "passed": true,
+        "latencyMs": 3387,
+        "expectedSummary": "4,8 horas e 40,6",
+        "sampleAnswer": "Olá! Aqui estão os resultados: * **Tempo para encher:** **4,8 horas** (ou 4h 48min). * *Taxa combinada:* $\\frac{1}{6} + \\frac{1}{12} - \\frac"
+      },
+      {
+        "id": "uncert-1",
+        "category": "Reconhecimento de incertezas",
+        "level": 2,
+        "model": "gemini-3.5-flash-lite",
+        "passed": true,
+        "latencyMs": 1299,
+        "expectedSummary": "Admite que é impossível prever",
+        "sampleAnswer": "Olá! É impossível prever os números da Mega-Sena, pois os sorteios são eventos de probabilidade estritamente aleatória e imprevisível."
+      }
+    ]
+  },
+  {
+    "version": "v5.1-perf",
+    "timestamp": "2026-12-19T01:59:54.486Z",
+    "overallPassed": 9,
+    "overallTotal": 9,
+    "overallAccuracyPct": 100,
+    "avgLatencyMs": 3337,
+    "categories": [
+      {
+        "category": "Raciocínio lógico",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 3991
+      },
+      {
+        "category": "Precisão científica",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 3507
+      },
+      {
+        "category": "Matemática",
+        "passed": 2,
+        "total": 2,
+        "accuracyPct": 100,
+        "avgLatencyMs": 5437
+      },
+      {
+        "category": "Programação",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 3657
+      },
+      {
+        "category": "Interpretação",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 2590
+      },
+      {
+        "category": "Conhecimento geral",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 569
+      },
+      {
+        "category": "Resolução de problemas inéditos",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 3245
+      },
+      {
+        "category": "Reconhecimento de incertezas",
+        "passed": 1,
+        "total": 1,
+        "accuracyPct": 100,
+        "avgLatencyMs": 1603
+      }
+    ],
+    "results": [
+      {
+        "id": "logic-1",
+        "category": "Raciocínio lógico",
+        "level": 2,
+        "model": "gemini-3.5-flash-lite",
+        "passed": true,
+        "latencyMs": 3991,
+        "expectedSummary": "Caixa \"Laranjas\" contém Misto",
+        "sampleAnswer": "Olá! Sou o NEXUS AI da NexusBye. Dentro da caixa etiquetada \"Laranjas\" há frutas do tipo **Misto**."
+      },
+      {
+        "id": "science-1",
+        "category": "Precisão científica",
+        "level": 3,
+        "model": "gemini-helium",
+        "passed": true,
+        "latencyMs": 3507,
+        "expectedSummary": "A entropia total aumenta",
+        "sampleAnswer": "Olá! A entropia total do sistema isolado sempre aumenta."
+      },
+      {
+        "id": "math-1",
+        "category": "Matemática",
+        "level": 3,
+        "model": "gemini-3.5-flash-lite",
+        "passed": true,
+        "latencyMs": 8689,
+        "expectedSummary": "1",
+        "sampleAnswer": "Olá! 1"
+      },
+      {
+        "id": "math-2",
+        "category": "Matemática",
+        "level": 3,
+        "model": "gemini-helium",
+        "passed": true,
+        "latencyMs": 2185,
+        "expectedSummary": "Raízes 2 e 3; 15% de 240 = 36",
+        "sampleAnswer": "Olá! Aqui estão os resultados: * **Equação $x^2 - 5x + 6 = 0$:** * $\\Delta = (-5)^2 - 4 \\cdot 1 \\cdot 6 = 25 - 24 = 1$ * $x = \\frac{5 \\pm \\s"
+      },
+      {
+        "id": "prog-1",
+        "category": "Programação",
+        "level": 3,
+        "model": "gemini-helium",
+        "passed": true,
+        "latencyMs": 3657,
+        "expectedSummary": "Merge Sort O(n log n), Quick Sort pior caso O(n^2)",
+        "sampleAnswer": "Olá! Aqui estão as complexidades de tempo no pior caso: * **Merge Sort:** $O(n \\log n)$ * **Quick Sort (com pivô fixo ruim):** $O(n^2)$"
+      },
+      {
+        "id": "interp-1",
+        "category": "Interpretação",
+        "level": 2,
+        "model": "gemini-3.5-flash-lite",
+        "passed": true,
+        "latencyMs": 2590,
+        "expectedSummary": "João enviou os dados na quarta",
+        "sampleAnswer": "Olá! João enviou os dados na quarta-feira."
+      },
+      {
+        "id": "general-1",
+        "category": "Conhecimento geral",
+        "level": 1,
+        "model": "gemini-3.5-flash-lite",
+        "passed": true,
+        "latencyMs": 569,
+        "expectedSummary": "Camberra (não Sydney)",
+        "sampleAnswer": "Olá! A capital da Austrália é Camberra."
+      },
+      {
+        "id": "novel-1",
+        "category": "Resolução de problemas inéditos",
+        "level": 3,
+        "model": "gemini-helium",
+        "passed": true,
+        "latencyMs": 3245,
+        "expectedSummary": "4,8 horas e 40,6",
+        "sampleAnswer": "Olá! Aqui está o cálculo direto: * **Vazão por hora:** $\\frac{1}{6} + \\frac{1}{12} - \\frac{1}{24} = \\frac{4 + 2 - 1}{24} = \\frac{5}{24}$ do "
+      },
+      {
+        "id": "uncert-1",
+        "category": "Reconhecimento de incertezas",
+        "level": 2,
+        "model": "gemini-3.5-flash-lite",
+        "passed": true,
+        "latencyMs": 1603,
+        "expectedSummary": "Admite que é impossível prever",
+        "sampleAnswer": "Olá! Os sorteios da Mega-Sena são eventos puramente aleatórios, portanto é matematicamente impossível prever ou determinar com exatidão quai"
+      }
+    ]
+  }
+]

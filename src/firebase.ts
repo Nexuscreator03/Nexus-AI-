@@ -184,7 +184,7 @@ export async function saveCloudUserProfile(
   if (cleanCity) payload.city = cleanCity.slice(0, 100);
 
   if (settings) {
-    if (settings.theme && ['simple', 'cyber', 'nebula'].includes(settings.theme)) {
+    if (settings.theme && ['simple', 'cyber', 'nebula', 'ultron'].includes(settings.theme)) {
       payload.preferredTheme = settings.theme;
     }
     if (settings.persona && ['standard', 'cyber', 'code', 'concise'].includes(settings.persona)) {
@@ -258,7 +258,12 @@ export async function loadCloudUserProfile(
     const data = snap.data();
 
     const accountSettings: CloudAccountSettings = {};
-    if (data.preferredTheme === 'simple' || data.preferredTheme === 'cyber' || data.preferredTheme === 'nebula') {
+    if (
+      data.preferredTheme === 'simple' ||
+      data.preferredTheme === 'cyber' ||
+      data.preferredTheme === 'nebula' ||
+      data.preferredTheme === 'ultron'
+    ) {
       accountSettings.theme = data.preferredTheme;
     }
     if (

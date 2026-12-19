@@ -5,6 +5,19 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Modality, LiveServerMessage } from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
+import {
+  classifyIntelligenceLevel,
+  evaluateMathTool,
+  buildAdaptiveIntelligenceDirective,
+  isGroundingOnCooldown,
+  markGroundingQuotaCooldown,
+  getLastEvalSummary,
+  setLastEvalSummary,
+  recordPerfSample,
+  recordSearchCacheEvent,
+  getPerfDiagnosticsSummary,
+  EvalRunSummary,
+} from './nexus-engine.ts';
 
 dotenv.config();
 
@@ -14,7 +27,21 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: '25mb' }));
+app.use(express.json({ limit: '35mb' }));
+app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (!err) return next();
+  if (err?.type === 'entity.too.large' || err?.status === 413) {
+    return res.status(413).json({
+      error: 'O arquivo ou imagem enviado é muito grande. Tente reduzir o tamanho ou enviar um anexo menor (até 15 MB).',
+    });
+  }
+  if (err instanceof SyntaxError && 'body' in err) {
+    return res.status(400).json({
+      error: 'Formato de solicitação inválido. Recarregue a página e tente novamente.',
+    });
+  }
+  return next(err);
+});
 
 // Helper to reuse singleton GoogleGenAI clients securely on the server
 let cachedGeminiClient: GoogleGenAI | null = null;
@@ -92,9 +119,49 @@ app.get('/api/health', (_req, res) => {
   const hasKey = Boolean(process.env.GEMINI_API_KEY);
   res.json({
     status: 'online',
-    system: 'NEXUS AI Neural Core v4.0',
+    system: 'NEXUS AI Neural Core v5.0 Adaptive',
     hasApiKey: hasKey,
-    model: 'gemini-4-hydrogen',
+    model: 'adaptive (gemini-3.5-flash-lite / gemini-helium)',
+  });
+});
+
+// Read-only aggregate status of adaptive intelligence & real evaluation history (no secrets, no user data)
+app.get('/api/intelligence/status', (_req, res) => {
+  let lastEval = getLastEvalSummary();
+  if (!lastEval) {
+    try {
+      const historyPath = path.resolve(__dirname, '.nexus-eval-history.json');
+      if (fs.existsSync(historyPath)) {
+        const parsed = JSON.parse(fs.readFileSync(historyPath, 'utf-8'));
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          lastEval = parsed[parsed.length - 1] as EvalRunSummary;
+          setLastEvalSummary(lastEval);
+        }
+      }
+    } catch {}
+  }
+  res.json({
+    engineVersion: '5.0-adaptive',
+    levels: [
+      { level: 1, label: 'Simples', primaryModel: 'gemini-3.5-flash-lite', thinking: 'minimal' },
+      { level: 2, label: 'Intermediário', primaryModel: 'gemini-3.5-flash-lite', thinking: 'medium' },
+      { level: 3, label: 'Avançado', primaryModel: 'gemini-helium', thinking: 'medium' },
+      { level: 4, label: 'Extremo', primaryModel: 'gemini-helium', thinking: 'high/xhigh' },
+    ],
+    tools: ['calculadora-deterministica', 'equacoes-quadraticas', 'estatistica-descritiva', 'pesquisa-multifonte', 'clima-tempo-real', 'geolocalizacao'],
+    groundingCooldownActive: isGroundingOnCooldown(),
+    perf: getPerfDiagnosticsSummary(),
+    lastEvaluation: lastEval
+      ? {
+          version: lastEval.version,
+          timestamp: lastEval.timestamp,
+          overallPassed: lastEval.overallPassed,
+          overallTotal: lastEval.overallTotal,
+          overallAccuracyPct: lastEval.overallAccuracyPct,
+          avgLatencyMs: lastEval.avgLatencyMs,
+          categories: lastEval.categories,
+        }
+      : null,
   });
 });
 
@@ -866,20 +933,35 @@ function selectTopImportantSources(
   return selected;
 }
 
+type SearchSweepResult = { context: string; sources: Array<{ title: string; uri: string }> };
+type SearchLookupResult = SearchSweepResult & { cacheHit: boolean; dedupHit: boolean };
+
 const searchContextCache = new Map<
   string,
-  { expiresAt: number; result: { context: string; sources: Array<{ title: string; uri: string }> } }
+  { expiresAt: number; result: SearchSweepResult }
 >();
+const searchInFlight = new Map<string, Promise<SearchSweepResult>>();
 
-// Adaptive Multi-Site Research Engine: fast light lookup for standard queries, deep multi-source sweep only for complex topics
+function pruneSearchContextCache(maxEntries = 60) {
+  const now = Date.now();
+  for (const [k, entry] of searchContextCache.entries()) {
+    if (entry.expiresAt <= now) {
+      searchContextCache.delete(k);
+    }
+  }
+  while (searchContextCache.size >= maxEntries) {
+    const oldestKey = searchContextCache.keys().next().value;
+    if (!oldestKey) break;
+    searchContextCache.delete(oldestKey);
+  }
+}
+
+// Adaptive Multi-Site Research Engine: cached + in-flight deduplicated, fast light lookup for standard queries, deep multi-source sweep only for complex topics
 async function fetchMultiSiteSearchContext(
   query: string,
   depth: ResearchDepth
-): Promise<{
-  context: string;
-  sources: Array<{ title: string; uri: string }>;
-}> {
-  if (depth === 'fast') return { context: '', sources: [] };
+): Promise<SearchLookupResult> {
+  if (depth === 'fast') return { context: '', sources: [], cacheHit: false, dedupHit: false };
 
   const rawWithoutUrls = query.replace(/https?:\/\/\S+/gi, ' ').trim();
   const extracted = extractSearchTerms(rawWithoutUrls || query) || (rawWithoutUrls || query).replace(/[?!]/g, '').trim();
@@ -887,18 +969,33 @@ async function fetchMultiSiteSearchContext(
     ? 'principais noticias brasil mundo hoje'
     : extracted;
   const searchTerms = extracted && extracted.length >= 2 ? extracted : fallbackTopic;
-  if (!searchTerms || searchTerms.length < 2) return { context: '', sources: [] };
+  if (!searchTerms || searchTerms.length < 2) return { context: '', sources: [], cacheHit: false, dedupHit: false };
 
   const isDeep = depth === 'deep';
   const cacheKey = `${depth}:${searchTerms.toLowerCase()}`;
   const cached = searchContextCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    return cached.result;
+    // Refresh LRU order on hit
+    searchContextCache.delete(cacheKey);
+    searchContextCache.set(cacheKey, cached);
+    recordSearchCacheEvent('hit');
+    return { ...cached.result, cacheHit: true, dedupHit: false };
   }
 
+  // Share a single outbound search sweep when identical requests arrive concurrently
+  const inFlight = searchInFlight.get(cacheKey);
+  if (inFlight) {
+    recordSearchCacheEvent('dedup');
+    const shared = await inFlight;
+    return { ...shared, cacheHit: false, dedupHit: true };
+  }
+
+  recordSearchCacheEvent('miss');
   const timeoutMs = isDeep ? 900 : 420;
   const snippets: string[] = [];
   const sources: Array<{ title: string; uri: string }> = [];
+
+  const sweepPromise = (async (): Promise<SearchSweepResult> => {
 
   const needsSocialDiscussions =
     isDeep ||
@@ -1278,7 +1375,7 @@ async function fetchMultiSiteSearchContext(
     sleepMs(isDeep ? 980 : 440),
   ]);
 
-  const result = {
+  const result: SearchSweepResult = {
     context:
       snippets.length > 0
         ? `[${isDeep ? 'PESQUISA AVANÇADA MULTI-FONTES (MODO PROFUNDO)' : 'PESQUISA RÁPIDA EM TEMPO REAL'}]\n${snippets.join('\n')}`
@@ -1287,17 +1384,28 @@ async function fetchMultiSiteSearchContext(
   };
 
   if (snippets.length > 0) {
-    if (searchContextCache.size >= 80) {
-      const oldestKey = searchContextCache.keys().next().value;
-      if (oldestKey) searchContextCache.delete(oldestKey);
-    }
+    pruneSearchContextCache(60);
+    const isVolatileNewsQuery =
+      /\b(not[ií]cias?|hoje|agora|ontem|cota[çc][aã]o|d[oó]lar|bitcoin|placar|jogo|trending|em\s+alta|tempo\s+real)\b/i.test(
+        query
+      );
+    const ttlMs = isVolatileNewsQuery ? 120_000 : 300_000;
     searchContextCache.set(cacheKey, {
-      expiresAt: Date.now() + 180_000,
+      expiresAt: Date.now() + ttlMs,
       result,
     });
   }
 
   return result;
+  })();
+
+  searchInFlight.set(cacheKey, sweepPromise);
+  try {
+    const resolved = await sweepPromise;
+    return { ...resolved, cacheHit: false, dedupHit: false };
+  } finally {
+    searchInFlight.delete(cacheKey);
+  }
 }
 
 // Helper: Clean markdown into natural spoken Brazilian Portuguese text
@@ -1307,6 +1415,11 @@ function cleanTextForNaturalSpeech(text: string): string {
     .replace(/```(?:poll|enquete)\n([\s\S]*?)```/gi, (_m, inner) => {
       return ` Enquete: ${inner.replace(/^[-*•]\s+/gm, 'opção: ')}. `;
     })
+    // Narrate copyable answer/text blocks naturally
+    .replace(
+      /```(?:copiar|copy|bloco|resposta|texto|text|txt|plain|mensagem|email|prompt|resumo|legenda|bio|formula)\r?\n([\s\S]*?)```/gi,
+      (_m, inner) => ` ${inner} `
+    )
     // Summarize regular code blocks
     .replace(/```[\s\S]*?```/g, ' Código exibido na tela. ')
     // Remove only bracketed tag badges like [IMPORTANTE], [DICA]
@@ -1837,6 +1950,7 @@ async function prepareGeminiChatRequest(
     reminders,
   } = body;
 
+  const prepareStart = Date.now();
   const exactTimeInfo = clientTime
     ? `Data/Hora atual do usuário: ${clientTime.formatted || clientTime.iso} (${clientTime.dayOfWeek || 'Hoje'}, ${clientTime.timeZone || 'Automático'}).`
     : `Data/Hora do sistema: ${new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })} (Horário de Brasília).`;
@@ -1922,11 +2036,39 @@ async function prepareGeminiChatRequest(
         (userProfile?.totalLikes || 0) > 0
     );
 
-  const researchDepth: ResearchDepth = isCasualSimple
-    ? 'fast'
-    : lastText
-    ? classifyQueryDepth(lastText, Boolean(useSearch))
-    : 'fast';
+  const classifyStart = Date.now();
+  const intelligenceCls = classifyIntelligenceLevel(lastText, {
+    isCasualSimple,
+    persona: systemPersona,
+    hasNonAudioMedia: hasNonAudioMediaAttachment,
+    useSearch: Boolean(useSearch),
+  });
+  const classifyMs = Date.now() - classifyStart;
+
+  const mathToolStart = Date.now();
+  const mathToolResult =
+    intelligenceCls.level >= 1 && lastText && /[\d√π]/.test(lastText)
+      ? evaluateMathTool(lastText)
+      : null;
+  const mathToolMs = Date.now() - mathToolStart;
+  const toolsUsed: string[] = [];
+  if (mathToolResult) {
+    toolsUsed.push(
+      mathToolResult.kind === 'quadratic'
+        ? 'resolvedor-equacao'
+        : mathToolResult.kind === 'statistics'
+        ? 'estatistica'
+        : 'calculadora'
+    );
+  }
+
+  const rawResearchDepth: ResearchDepth =
+    isCasualSimple || intelligenceCls.shouldAvoidSearch
+      ? 'fast'
+      : lastText
+      ? classifyQueryDepth(lastText, Boolean(useSearch))
+      : 'fast';
+  const researchDepth: ResearchDepth = rawResearchDepth;
 
   const conciseTopic = lastText ? buildConciseTopic(lastText, 25) : '';
 
@@ -1948,20 +2090,32 @@ async function prepareGeminiChatRequest(
     } else {
       onStatus?.(conciseTopic ? `Varrendo rede: ${conciseTopic}` : 'Conectando satélites de busca', 40);
     }
+  } else if (mathToolResult) {
+    onStatus?.('Verificando cálculo determinístico', 42);
+  } else if (intelligenceCls.level >= 4) {
+    onStatus?.('Raciocínio profundo (Nível 4)', 42);
+  } else if (intelligenceCls.level === 3) {
+    onStatus?.('Análise estruturada (Nível 3)', 42);
   } else if (hasGlobalMemory) {
     onStatus?.('Sincronizando memória neural', 42);
   } else {
     onStatus?.('Processando contexto neural', 45);
   }
 
+  const searchStart = Date.now();
   const [weatherResult, geoResult, multiSearchResult] =
     researchDepth === 'fast' || isCasualSimple
-      ? [null, null, { context: '', sources: [] }]
+      ? [null, null, { context: '', sources: [], cacheHit: false, dedupHit: false }]
       : await Promise.all([
           hasWeatherIntent ? withSoftTimeout(getLiveWeatherContext(lastText, clientLocation), 900, null) : Promise.resolve(null),
           hasGeoIntent ? withSoftTimeout(getLiveGeoContext(lastText, clientLocation), 900, null) : Promise.resolve(null),
-          lastText ? fetchMultiSiteSearchContext(lastText, researchDepth) : Promise.resolve({ context: '', sources: [] }),
+          lastText ? fetchMultiSiteSearchContext(lastText, researchDepth) : Promise.resolve({ context: '', sources: [], cacheHit: false, dedupHit: false }),
         ]);
+  const searchMs = researchDepth === 'fast' || isCasualSimple ? 0 : Date.now() - searchStart;
+
+  if (weatherResult) toolsUsed.push('clima-tempo-real');
+  if (geoResult) toolsUsed.push('geolocalizacao');
+  if (multiSearchResult.sources.length > 0) toolsUsed.push('pesquisa-multifonte');
 
   const extraContexts: string[] = [];
   const aggregatedSources: Array<{ title: string; uri: string }> = [];
@@ -2107,12 +2261,14 @@ async function prepareGeminiChatRequest(
     ? `Regras Modo Direto:
 1. Ignore detalhes desnecessários e foque no essencial com clareza.
 2. NÃO gere \`\`\`poll\`\`\` (salvo pedido explícito).
-3. ${identityRule}`
+3. Blocos para copiar: quando o usuário pedir só a resposta, texto pronto para copiar, mensagem, e-mail, prompt ou resumo reutilizável, responda brevemente e coloque apenas o texto final copiável em um bloco \`\`\`copiar\n...\n\`\`\`.
+4. ${identityRule}`
     : `Diretrizes:
 1. Naturalidade & Memória: saudação só na 1ª mensagem; se já conhece o usuário, NUNCA diga "prazer em te conhecer"; use [HISTÓRICO DE CONVERSAS ANTIGAS] quando couber.
 2. Visual & Enquetes: use **negrito branco** e, quando enriquecer a leitura, alterne 1–2 marcadores coloridos (\`==azul:...\==\`, \`==verde:...\==\`, \`==roxo:...\==\`, \`==rosa:...\==\`, \`==laranja:...\==\`, \`==amarelo:...\==\`), 1 painel (\`> ⚠️ **Aviso:**\`, \`> ℹ️ **Informação Importante:**\`, \`> 💡 **Dica:**\`, \`> 📌 **Resumo:**\`) e tabelas em comparações. **REGRA DE ENQUETE:** NÃO inclua \`\`\`poll\`\`\` na maioria das respostas — só quando o usuário precisar escolher entre 2–4 caminhos ou pedir enquete.
-3. Precisão: use dados verificados sem inventar links/posts.
-4. ${identityRule}`;
+3. Blocos para copiar (estilo ChatGPT): sempre que o usuário pedir "em um bloco", "para copiar", "só a resposta", ou um texto reutilizável (mensagem, e-mail, prompt, legenda, bio, resumo, fórmula final), explique normalmente fora do bloco e coloque SOMENTE o conteúdo exato pronto para copiar dentro de \`\`\`copiar\n...\n\`\`\` (ou \`\`\`email\`\`\`, \`\`\`mensagem\`\`\`, \`\`\`prompt\`\`\`, \`\`\`resumo\`\`\`, \`\`\`resposta\`\`\`). A interface exibe um botão "Copiar" no topo do bloco para copiar só aquelas informações. Não envolva conversas comuns nesse bloco sem necessidade.
+4. Precisão: use dados verificados sem inventar links/posts.
+5. ${identityRule}`;
 
   let customStyleDirectives = '';
   if (responsePrefs && typeof responsePrefs === 'object') {
@@ -2166,6 +2322,12 @@ async function prepareGeminiChatRequest(
 
   const reminderCapabilityRule = `\n[SISTEMA DE LEMBRETES]: Se o usuário pedir para lembrar de algo, criar um lembrete, agendar uma tarefa ou montar checklist de pendências, inclua um bloco \`\`\`reminder com 1 item por linha no formato \`Título da tarefa | YYYY-MM-DD HH:mm | Nota opcional\` (omita data se não especificada). Isso gera um cartão interativo e salva automaticamente nos Lembretes da conta.`;
 
+  const adaptiveIntelligenceDirective = buildAdaptiveIntelligenceDirective(
+    intelligenceCls,
+    mathToolResult,
+    aggregatedSources.length > 0
+  );
+
   const systemInstruction = isCasualSimple && !isConciseMode && !isCyberMode && !isDevMode
     ? `Você é o NEXUS AI, assistente da **NexusBye**.
 ${userProfile?.name ? `Usuário: ${userProfile.name}.` : ''}
@@ -2181,7 +2343,7 @@ ${greetingRuleDirective}
     : `Você é o NEXUS AI da **NexusBye**.
 ${exactTimeInfo}
 ${greetingRuleDirective}
-${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraContexts.length > 0 ? `${extraContexts.join('\n\n')}\n` : ''}${adaptationDirectives}${remindersSection}${globalMemorySection}
+${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraContexts.length > 0 ? `${extraContexts.join('\n\n')}\n` : ''}${adaptiveIntelligenceDirective}${adaptationDirectives}${remindersSection}${globalMemorySection}
 ${personaInstruction}
 ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${customStyleDirectives}`;
 
@@ -2278,6 +2440,7 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${cu
     search: boolean;
     urlContext?: boolean;
     timeout: number;
+    firstTokenTimeout?: number;
     thinkingLevel?: ThinkingLevel;
     maxOutputTokens?: number;
   }> = [];
@@ -2287,6 +2450,7 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${cu
     search: boolean;
     urlContext?: boolean;
     timeout: number;
+    firstTokenTimeout?: number;
     thinkingLevel?: ThinkingLevel;
     maxOutputTokens?: number;
     allowDuplicate?: boolean;
@@ -2306,150 +2470,196 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${cu
     }
   };
 
-  if (hasAudioInConversation) {
-    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, timeout: 9000 });
+  const groundingAvailable = !isGroundingOnCooldown();
+
+  // 4-Level Adaptive Model Routing with fast first-token watchdogs (preserves L3/L4 reasoning depth)
+  if (isCasualSimple && !isCyberMode && !isDevMode) {
+    // Level 1 (Casual / Simple): ultra-fast path
     pushAttempt({
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-3.5-flash-lite',
       search: false,
-      timeout: 14000,
-      thinkingLevel: ThinkingLevel.LOW,
-    });
-    pushAttempt({ model: 'gemini-4-hydrogen', search: false, timeout: 15000 });
-  } else if (isCasualSimple && !isCyberMode && !isDevMode) {
-    pushAttempt({
-      model: 'gemini-3.1-flash-lite',
-      search: false,
-      timeout: 7200,
-      maxOutputTokens: 110,
-    });
-    pushAttempt({
-      model: 'gemini-4-hydrogen',
-      search: false,
-      timeout: 10500,
-      thinkingLevel: ThinkingLevel.LOW,
+      firstTokenTimeout: 2800,
+      timeout: 5000,
+      thinkingLevel: ThinkingLevel.MINIMAL,
+      maxOutputTokens: 160,
     });
     pushAttempt({
       model: 'gemini-3.1-flash-lite',
       search: false,
-      timeout: 6000,
-      maxOutputTokens: 120,
-      allowDuplicate: true,
+      firstTokenTimeout: 3200,
+      timeout: 5500,
+      maxOutputTokens: 140,
     });
-    pushAttempt({ model: 'gemini-4-hydrogen', search: false, timeout: 13000 });
+    pushAttempt({
+      model: 'gemini-helium',
+      search: false,
+      firstTokenTimeout: 6000,
+      timeout: 9000,
+      thinkingLevel: ThinkingLevel.LOW,
+    });
   } else if (researchDepth === 'deep') {
+    if (groundingAvailable) {
+      pushAttempt({
+        model: 'gemini-3.5-flash-lite',
+        search: true,
+        urlContext: hasUrlsInPrompt,
+        firstTokenTimeout: 4000,
+        timeout: 7000,
+        thinkingLevel: ThinkingLevel.MEDIUM,
+      });
+    }
     pushAttempt({
-      model: 'gemini-3.1-flash-lite',
-      search: true,
-      urlContext: hasUrlsInPrompt,
-      timeout: 11500,
-    });
-    pushAttempt({
-      model: 'gemini-4-hydrogen',
-      search: true,
-      urlContext: false,
-      timeout: 14000,
-      thinkingLevel: ThinkingLevel.LOW,
-    });
-    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, timeout: 9500 });
-    pushAttempt({
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-helium',
       search: false,
-      timeout: 13500,
-      thinkingLevel: ThinkingLevel.LOW,
+      firstTokenTimeout: 6500,
+      timeout: 12000,
+      thinkingLevel: intelligenceCls.level === 4 ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
     });
+    pushAttempt({
+      model: 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: 5500,
+      timeout: 9000,
+      thinkingLevel: ThinkingLevel.HIGH,
+    });
+    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 3500, timeout: 6500 });
   } else if (researchDepth === 'standard_search') {
     const isPureTelemetryQuery =
       !hasUrlsInPrompt &&
       (Boolean(weatherResult) || Boolean(geoResult)) &&
       !/\b(not[ií]cias?|novidades|redes?\s+sociais|reddit|bluesky|mastodon|pesquis[ae])\b/i.test(lastText);
 
-    if (isPureTelemetryQuery) {
+    if (!isPureTelemetryQuery && groundingAvailable) {
       pushAttempt({
-        model: 'gemini-3.1-flash-lite',
-        search: false,
-        timeout: 6500,
-        ...(isConciseMode ? { maxOutputTokens: 420 } : {}),
-      });
-      pushAttempt({
-        model: 'gemini-4-hydrogen',
-        search: false,
-        timeout: 11000,
-        thinkingLevel: ThinkingLevel.LOW,
-      });
-      pushAttempt({
-        model: 'gemini-3.1-flash-lite',
-        search: false,
-        timeout: 8000,
-        allowDuplicate: true,
-      });
-    } else {
-      // Keep Google Search Grounding active on Attempt 1, jumping straight to hydrogen/fallback on 503
-      pushAttempt({
-        model: 'gemini-3.1-flash-lite',
+        model: 'gemini-3.5-flash-lite',
         search: true,
         urlContext: hasUrlsInPrompt,
-        timeout: 8500,
-        ...(isConciseMode ? { maxOutputTokens: 480 } : {}),
-      });
-      pushAttempt({
-        model: 'gemini-4-hydrogen',
-        search: true,
-        urlContext: false,
-        timeout: 12500,
-        thinkingLevel: ThinkingLevel.LOW,
-      });
-      pushAttempt({
-        model: 'gemini-3.1-flash-lite',
-        search: false,
-        timeout: 7000,
-      });
-      pushAttempt({
-        model: 'gemini-4-hydrogen',
-        search: false,
-        timeout: 12000,
-        thinkingLevel: ThinkingLevel.LOW,
+        firstTokenTimeout: 3500,
+        timeout: 6500,
+        thinkingLevel: intelligenceCls.level >= 3 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
       });
     }
+    pushAttempt({
+      model: intelligenceCls.level >= 3 ? 'gemini-helium' : 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: intelligenceCls.level >= 3 ? 5500 : 4500,
+      timeout: intelligenceCls.level >= 3 ? 9000 : 7500,
+      thinkingLevel: intelligenceCls.level >= 3 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+    });
+    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 3500, timeout: 6000 });
+    pushAttempt({
+      model: 'gemini-4-hydrogen',
+      search: false,
+      firstTokenTimeout: 9500,
+      timeout: 13000,
+      thinkingLevel: ThinkingLevel.LOW,
+    });
+  } else if (intelligenceCls.level === 4) {
+    // Level 4 — Extreme: deepest free-tier reasoning (gemini-helium HIGH/XHIGH)
+    pushAttempt({
+      model: 'gemini-helium',
+      search: false,
+      firstTokenTimeout: 8000,
+      timeout: 14500,
+      thinkingLevel: intelligenceCls.explicitXHigh ? ('XHIGH' as ThinkingLevel) : ThinkingLevel.HIGH,
+    });
+    pushAttempt({
+      model: 'gemini-helium',
+      search: false,
+      firstTokenTimeout: 6500,
+      timeout: 12000,
+      thinkingLevel: ThinkingLevel.MEDIUM,
+    });
+    pushAttempt({
+      model: 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: 6000,
+      timeout: 10000,
+      thinkingLevel: ThinkingLevel.HIGH,
+    });
+    pushAttempt({
+      model: 'gemini-4-hydrogen',
+      search: false,
+      firstTokenTimeout: 10000,
+      timeout: 15000,
+      thinkingLevel: ThinkingLevel.MEDIUM,
+    });
+  } else if (intelligenceCls.level === 3 || isDevMode) {
+    // Level 3 — Advanced: keep gemini-helium reasoning, fail over fast on stalls
+    pushAttempt({
+      model: 'gemini-helium',
+      search: false,
+      firstTokenTimeout: 5500,
+      timeout: 6800,
+      thinkingLevel: ThinkingLevel.MEDIUM,
+    });
+    pushAttempt({
+      model: 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: 5000,
+      timeout: 8000,
+      thinkingLevel: ThinkingLevel.HIGH,
+    });
+    pushAttempt({
+      model: 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: 4500,
+      timeout: 7000,
+      thinkingLevel: ThinkingLevel.MEDIUM,
+    });
+    pushAttempt({
+      model: 'gemini-4-hydrogen',
+      search: false,
+      firstTokenTimeout: 9500,
+      timeout: 13500,
+      thinkingLevel: ThinkingLevel.LOW,
+    });
+  } else if (intelligenceCls.level === 2) {
+    // Level 2 — Intermediate: balanced speed & accuracy (exact modular math in ~1.2s)
+    pushAttempt({
+      model: 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: 4200,
+      timeout: 7000,
+      thinkingLevel: ThinkingLevel.MEDIUM,
+    });
+    pushAttempt({
+      model: 'gemini-helium',
+      search: false,
+      firstTokenTimeout: 5500,
+      timeout: 9000,
+      thinkingLevel: ThinkingLevel.LOW,
+    });
+    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 3500, timeout: 6000 });
+  } else {
+    // Level 1 — Simple: minimum latency
+    pushAttempt({
+      model: 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: 2800,
+      timeout: 5000,
+      thinkingLevel: ThinkingLevel.MINIMAL,
+      ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
+    });
+    pushAttempt({
+      model: 'gemini-3.1-flash-lite',
+      search: false,
+      firstTokenTimeout: 3200,
+      timeout: 5500,
+      ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
+    });
+    pushAttempt({
+      model: 'gemini-helium',
+      search: false,
+      firstTokenTimeout: 6000,
+      timeout: 9000,
+      thinkingLevel: ThinkingLevel.LOW,
+    });
   }
 
-  if (!hasAudioInConversation) {
-    if (isDevMode) {
-      pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, timeout: 11000 });
-      pushAttempt({
-        model: 'gemini-4-hydrogen',
-        search: false,
-        timeout: 14500,
-        thinkingLevel: ThinkingLevel.LOW,
-      });
-      pushAttempt({
-        model: 'gemini-3.1-flash-lite',
-        search: false,
-        timeout: 11000,
-        allowDuplicate: true,
-      });
-      pushAttempt({ model: 'gemini-4-hydrogen', search: false, timeout: 15000 });
-    } else if (!isCasualSimple || isCyberMode) {
-      pushAttempt({
-        model: 'gemini-3.1-flash-lite',
-        search: false,
-        timeout: isConciseMode ? 8000 : 8500,
-        ...(isConciseMode ? { maxOutputTokens: 480 } : {}),
-      });
-      pushAttempt({
-        model: 'gemini-4-hydrogen',
-        search: false,
-        timeout: 12000,
-        thinkingLevel: ThinkingLevel.LOW,
-      });
-      pushAttempt({
-        model: 'gemini-3.1-flash-lite',
-        search: false,
-        timeout: 8500,
-        allowDuplicate: true,
-      });
-      pushAttempt({ model: 'gemini-4-hydrogen', search: false, timeout: 14000 });
-    }
-  }
+  const prepareMs = Date.now() - prepareStart;
+  const memoryChars = typeof globalMemoryContext === 'string' ? globalMemoryContext.length : 0;
+  const promptChars = systemInstruction.length + lastText.length;
 
   return {
     systemInstruction,
@@ -2463,6 +2673,24 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${cu
     hasAudioInConversation,
     audioTranscriptUpdates,
     useSearch: researchDepth !== 'fast',
+    intelligence: {
+      level: intelligenceCls.level,
+      label: intelligenceCls.label,
+      domain: intelligenceCls.domain,
+      toolsUsed,
+    },
+    timings: {
+      prepareMs,
+      classifyMs,
+      mathToolMs,
+      searchMs,
+      searchSkipped: researchDepth === 'fast' || isCasualSimple,
+      searchCacheHit: Boolean(multiSearchResult.cacheHit),
+      searchDedupHit: Boolean(multiSearchResult.dedupHit),
+      mathToolUsed: Boolean(mathToolResult),
+      memoryChars,
+      promptChars,
+    },
   };
 }
 
@@ -2529,8 +2757,12 @@ function buildAttemptConfig(
   if (attempt.thinkingLevel) {
     config.thinkingConfig = { thinkingLevel: attempt.thinkingLevel };
   }
-  // Never constrain maxOutputTokens on thinking models like gemini-4-hydrogen
-  if (attempt.maxOutputTokens && attempt.model === 'gemini-3.1-flash-lite') {
+  // Never constrain maxOutputTokens on thinking models when thinking is active
+  if (
+    attempt.maxOutputTokens &&
+    (attempt.model === 'gemini-3.1-flash-lite' ||
+      (attempt.model === 'gemini-3.5-flash-lite' && attempt.thinkingLevel === ThinkingLevel.MINIMAL))
+  ) {
     config.maxOutputTokens = attempt.maxOutputTokens;
   }
   if (abortSignal) {
@@ -2542,8 +2774,11 @@ function buildAttemptConfig(
 function formatFriendlyGeminiError(error: any): string {
   const errorMsg = String(error?.message || 'Erro desconhecido ao processar requisição');
   const lower = errorMsg.toLowerCase();
-  if (lower.includes('429') || lower.includes('resource_exhausted')) {
+  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
     return 'Limite de cota da API Gemini excedido temporariamente (Erro 429). Aguarde alguns segundos e tente novamente.';
+  }
+  if (lower.includes('413') || lower.includes('entity.too.large') || lower.includes('payload too large')) {
+    return 'Os arquivos enviados ficaram grandes demais para processar de uma vez. Tente enviar menos anexos ou uma imagem menor.';
   }
   if (
     lower.includes('503') ||
@@ -2556,10 +2791,26 @@ function formatFriendlyGeminiError(error: any): string {
   if (lower.includes('timeout_exceeded') || lower.includes('deadline_exceeded')) {
     return 'A resposta demorou mais do que o esperado devido à instabilidade momentânea da rede. Tente novamente agora.';
   }
+  if (lower.includes('econnreset') || lower.includes('enotfound') || lower.includes('fetch failed')) {
+    return 'Instabilidade temporária de conexão com o servidor neural. Tente novamente em alguns segundos.';
+  }
   if (lower.includes('api_key_invalid') || lower.includes('permission_denied')) {
     return 'Chave da API Gemini inválida ou sem permissão. Verifique as configurações no painel **Settings > Secrets**.';
   }
   return 'Ocorreu um erro temporário ao conectar com o núcleo do NEXUS AI. Tente novamente em alguns segundos.';
+}
+
+function isNonRetryableClientError(error: any): boolean {
+  const lower = String(error?.message || '').toLowerCase();
+  return (
+    lower.includes('429') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('413') ||
+    lower.includes('entity.too.large')
+  );
 }
 
 async function runWithAbortTimeout<T>(
@@ -2602,15 +2853,23 @@ app.post('/api/chat', async (req, res) => {
       });
     }
 
+    const requestStart = Date.now();
     const prepared = await prepareGeminiChatRequest(req.body);
     const startTime = Date.now();
     let response: any;
     let usedModel = 'gemini-3.1-flash-lite';
     let searchUsed = prepared.useSearch;
+    let fallbackCount = 0;
     let lastError: any = null;
+
+    const skippedModels = new Set<string>();
+    let skipSearchAttempts = false;
 
     for (let idx = 0; idx < prepared.attempts.length; idx++) {
       const attempt = prepared.attempts[idx];
+      if (skippedModels.has(attempt.model) || (skipSearchAttempts && attempt.search)) {
+        continue;
+      }
       try {
         const candidateResp = await runWithAbortTimeout(
           (signal) =>
@@ -2633,6 +2892,20 @@ app.post('/api/chat', async (req, res) => {
         break;
       } catch (err: any) {
         lastError = err;
+        fallbackCount++;
+        const lowerErrMsg = String(err?.message || '').toLowerCase();
+        const isQuotaErr =
+          lowerErrMsg.includes('429') ||
+          lowerErrMsg.includes('quota') ||
+          lowerErrMsg.includes('resource_exhausted');
+        if (isQuotaErr) {
+          if (attempt.search) {
+            markGroundingQuotaCooldown(90_000);
+            skipSearchAttempts = true;
+          } else {
+            skippedModels.add(attempt.model);
+          }
+        }
         const hasTool = Boolean(attempt.search || attempt.thinkingLevel);
         if (isRetryableGeminiError(err, hasTool, prepared.hasAudioInConversation)) {
           console.warn(
@@ -2640,7 +2913,7 @@ app.post('/api/chat', async (req, res) => {
           );
           if (idx < prepared.attempts.length - 1) {
             const isTimeout = String(err?.message || '').includes('TIMEOUT_EXCEEDED');
-            await sleepMs(isTimeout || prepared.isCasualSimple ? 15 : Math.min(90 * Math.pow(1.3, idx), 300));
+            await sleepMs(isTimeout || isQuotaErr || prepared.isCasualSimple ? 10 : Math.min(75 * Math.pow(1.25, idx), 220));
           }
           continue;
         }
@@ -2648,13 +2921,13 @@ app.post('/api/chat', async (req, res) => {
       }
     }
 
-    // Rescue pass on /api/chat if all primary attempts hit a brief 503/429 wave
+    // Rescue pass on /api/chat (skips models that already hit 429 quota)
     if (!response) {
       const rescueSteps = [
-        { model: 'gemini-3.1-flash-lite', delay: 100, timeout: 10500 },
-        { model: 'gemini-4-hydrogen', delay: 250, timeout: 13500, thinkingLevel: ThinkingLevel.LOW },
-        { model: 'gemini-3.1-flash-lite', delay: 450, timeout: 13500 },
-      ];
+        { model: 'gemini-3.1-flash-lite', delay: 120, timeout: 11000 },
+        { model: 'gemini-3.5-flash-lite', delay: 200, timeout: 11500 },
+        { model: 'gemini-4-hydrogen', delay: 300, timeout: 14500, thinkingLevel: ThinkingLevel.LOW },
+      ].filter((s) => !skippedModels.has(s.model));
       for (const step of rescueSteps) {
         try {
           await sleepMs(step.delay);
@@ -2680,6 +2953,10 @@ app.post('/api/chat', async (req, res) => {
           }
         } catch (rescueErr: any) {
           lastError = rescueErr;
+          const lr = String(rescueErr?.message || '').toLowerCase();
+          if (lr.includes('429') || lr.includes('quota') || lr.includes('resource_exhausted')) {
+            skippedModels.add(step.model);
+          }
           console.warn(`[NEXUS AI RESCUE] ${step.model} falhou: ${(rescueErr?.message || '').slice(0, 120)}`);
         }
       }
@@ -2690,6 +2967,7 @@ app.post('/api/chat', async (req, res) => {
     }
 
     const durationMs = Date.now() - startTime;
+    const totalMs = Date.now() - requestStart;
     const text = response.text || '';
 
     const groundingMetadata = response.candidates?.[0]?.groundingMetadata;
@@ -2706,13 +2984,46 @@ app.post('/api/chat', async (req, res) => {
       webSearchQueries.push(prepared.lastText.slice(0, 60));
     }
 
+    const timings = {
+      ...prepared.timings,
+      ttftMs: null as number | null,
+      modelMs: durationMs,
+      totalMs,
+      fallbackCount,
+    };
+    recordPerfSample({
+      timestamp: Date.now(),
+      endpoint: 'chat',
+      level: prepared.intelligence.level as 1 | 2 | 3 | 4,
+      model: usedModel,
+      prepareMs: timings.prepareMs,
+      classifyMs: timings.classifyMs,
+      mathToolMs: timings.mathToolMs,
+      searchMs: timings.searchMs,
+      ttftMs: null,
+      modelMs: durationMs,
+      totalMs,
+      searchSkipped: timings.searchSkipped,
+      searchCacheHit: timings.searchCacheHit,
+      searchDedupHit: timings.searchDedupHit,
+      mathToolUsed: timings.mathToolUsed,
+      fallbackCount,
+      promptChars: timings.promptChars,
+      memoryChars: timings.memoryChars,
+    });
+    console.log(
+      `[NEXUS PERF] chat L${prepared.intelligence.level} ${usedModel} total=${totalMs}ms prep=${timings.prepareMs}ms search=${timings.searchMs}ms(hit=${timings.searchCacheHit ? 1 : 0}/dedup=${timings.searchDedupHit ? 1 : 0}) model=${durationMs}ms fb=${fallbackCount}`
+    );
+
     return res.json({
       text,
       groundingSources,
       webSearchQueries,
-      durationMs,
+      durationMs: totalMs,
       model: usedModel,
       searchUsed,
+      intelligence: prepared.intelligence,
+      timings,
       audioTranscripts: prepared.audioTranscriptUpdates,
       usageMetadata: response.usageMetadata,
     });
@@ -2757,13 +3068,23 @@ app.post('/api/chat/stream', async (req, res) => {
       activeAbortController?.abort();
     }
   });
+  res.on('error', () => {
+    clientClosed = true;
+    activeAbortController?.abort();
+  });
 
   const sendEvent = (payload: Record<string, any>) => {
-    if (clientClosed) return;
-    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    if (clientClosed || res.writableEnded || res.destroyed) return;
+    try {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    } catch {
+      clientClosed = true;
+      activeAbortController?.abort();
+    }
   };
 
   try {
+    const requestStart = Date.now();
     const prepared = await prepareGeminiChatRequest(req.body, (statusText, progress) => {
       sendEvent({ type: 'status', text: statusText, progress });
     });
@@ -2774,6 +3095,8 @@ app.post('/api/chat/stream', async (req, res) => {
     }
 
     const startTime = Date.now();
+    let ttftMs: number | null = null;
+    let fallbackCount = 0;
     let usedModel = 'gemini-3.1-flash-lite';
     let searchUsed = prepared.useSearch;
     let fullText = '';
@@ -2783,12 +3106,19 @@ app.post('/api/chat/stream', async (req, res) => {
     let lastError: any = null;
     let lastEmittedSearchQuery = '';
 
+    const skippedStreamModels = new Set<string>();
+    let skipStreamSearchAttempts = false;
+
     for (let idx = 0; idx < prepared.attempts.length; idx++) {
       const attempt = prepared.attempts[idx];
       if (clientClosed) break;
+      if (skippedStreamModels.has(attempt.model) || (skipStreamSearchAttempts && attempt.search)) {
+        continue;
+      }
       let hasEmittedChunk = false;
       const attemptController = new AbortController();
       activeAbortController = attemptController;
+      const firstTokenLimitMs = attempt.firstTokenTimeout ?? attempt.timeout;
 
       if (idx > 0) {
         sendEvent({ type: 'status', text: 'Recalibrando núcleo neural', progress: 58 });
@@ -2822,7 +3152,7 @@ app.post('/api/chat/stream', async (req, res) => {
               contents: prepared.contents,
               config: attemptConfig,
             }),
-          attempt.timeout,
+          firstTokenLimitMs,
           attemptController
         );
 
@@ -2835,13 +3165,16 @@ app.post('/api/chat/stream', async (req, res) => {
           if (clientClosed) break;
           const { value: chunk, done } = await runWithAbortTimeout(
             () => iterator.next(),
-            hasEmittedChunk ? 10000 : attempt.timeout,
+            hasEmittedChunk ? 15000 : firstTokenLimitMs,
             attemptController
           );
           if (done) break;
 
           const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
           if (chunkText) {
+            if (!hasEmittedChunk && ttftMs === null) {
+              ttftMs = Date.now() - requestStart;
+            }
             hasEmittedChunk = true;
             fullText += chunkText;
             sendEvent({ type: 'chunk', text: chunkText });
@@ -2880,6 +3213,7 @@ app.post('/api/chat/stream', async (req, res) => {
       } catch (err: any) {
         attemptController.abort();
         lastError = err;
+        fallbackCount++;
         const hasTool = Boolean(attempt.search || attempt.thinkingLevel);
         // If stream cut late after delivering substantial answer, finish cleanly instead of throwing an error
         if (hasEmittedChunk && fullText.trim().length >= 80 && isRetryableGeminiError(err, hasTool, prepared.hasAudioInConversation)) {
@@ -2890,6 +3224,19 @@ app.post('/api/chat/stream', async (req, res) => {
           break;
         }
         // If stream failed before or with tiny fragment, reset client buffer and retry cleanly
+        const lowerStreamErr = String(err?.message || '').toLowerCase();
+        const isStreamQuotaErr =
+          lowerStreamErr.includes('429') ||
+          lowerStreamErr.includes('quota') ||
+          lowerStreamErr.includes('resource_exhausted');
+        if (isStreamQuotaErr) {
+          if (attempt.search) {
+            markGroundingQuotaCooldown(90_000);
+            skipStreamSearchAttempts = true;
+          } else {
+            skippedStreamModels.add(attempt.model);
+          }
+        }
         if (isRetryableGeminiError(err, hasTool, prepared.hasAudioInConversation)) {
           if (hasEmittedChunk) {
             fullText = '';
@@ -2900,7 +3247,7 @@ app.post('/api/chat/stream', async (req, res) => {
           );
           if (idx < prepared.attempts.length - 1 && !clientClosed) {
             const isTimeout = String(err?.message || '').includes('TIMEOUT_EXCEEDED');
-            await sleepMs(isTimeout || prepared.isCasualSimple ? 15 : Math.min(90 * Math.pow(1.3, idx), 300));
+            await sleepMs(isTimeout || isStreamQuotaErr || prepared.isCasualSimple ? 10 : Math.min(75 * Math.pow(1.25, idx), 220));
           }
           continue;
         }
@@ -2912,13 +3259,13 @@ app.post('/api/chat/stream', async (req, res) => {
       }
     }
 
-    // Rescue pass via standard generateContent if all streaming attempts hit transient 503/429/timeout
+    // Rescue pass via standard generateContent (skips models already quota-exhausted)
     if (!succeeded && !clientClosed) {
       const rescueSteps = [
-        { model: 'gemini-3.1-flash-lite', delay: 100, timeout: 10500 },
-        { model: 'gemini-4-hydrogen', delay: 250, timeout: 13500, thinkingLevel: ThinkingLevel.LOW },
-        { model: 'gemini-3.1-flash-lite', delay: 450, timeout: 13500 },
-      ];
+        { model: 'gemini-3.1-flash-lite', delay: 120, timeout: 11000 },
+        { model: 'gemini-3.5-flash-lite', delay: 200, timeout: 11500 },
+        { model: 'gemini-4-hydrogen', delay: 300, timeout: 14500, thinkingLevel: ThinkingLevel.LOW },
+      ].filter((s) => !skippedStreamModels.has(s.model));
       for (const step of rescueSteps) {
         if (clientClosed) break;
         const rescueController = new AbortController();
@@ -2951,6 +3298,10 @@ app.post('/api/chat/stream', async (req, res) => {
         } catch (rescueErr: any) {
           rescueController.abort();
           lastError = rescueErr;
+          const lr = String(rescueErr?.message || '').toLowerCase();
+          if (lr.includes('429') || lr.includes('quota') || lr.includes('resource_exhausted')) {
+            skippedStreamModels.add(step.model);
+          }
           console.warn(`[NEXUS AI STREAM RESCUE] ${step.model} falhou: ${(rescueErr?.message || '').slice(0, 120)}`);
         } finally {
           if (activeAbortController === rescueController) {
@@ -2961,7 +3312,8 @@ app.post('/api/chat/stream', async (req, res) => {
     }
 
     if (clientClosed) {
-      return res.end();
+      if (!res.writableEnded && !res.destroyed) res.end();
+      return;
     }
 
     if (!succeeded) {
@@ -2969,6 +3321,7 @@ app.post('/api/chat/stream', async (req, res) => {
     }
 
     const durationMs = Date.now() - startTime;
+    const totalMs = Date.now() - requestStart;
     const maxSources = prepared.researchDepth === 'deep' ? 5 : 4;
     const groundingSources =
       prepared.researchDepth === 'fast'
@@ -2980,14 +3333,47 @@ app.post('/api/chat/stream', async (req, res) => {
       webSearchQueries.push(prepared.lastText.slice(0, 60));
     }
 
+    const timings = {
+      ...prepared.timings,
+      ttftMs,
+      modelMs: durationMs,
+      totalMs,
+      fallbackCount,
+    };
+    recordPerfSample({
+      timestamp: Date.now(),
+      endpoint: 'stream',
+      level: prepared.intelligence.level as 1 | 2 | 3 | 4,
+      model: usedModel,
+      prepareMs: timings.prepareMs,
+      classifyMs: timings.classifyMs,
+      mathToolMs: timings.mathToolMs,
+      searchMs: timings.searchMs,
+      ttftMs,
+      modelMs: durationMs,
+      totalMs,
+      searchSkipped: timings.searchSkipped,
+      searchCacheHit: timings.searchCacheHit,
+      searchDedupHit: timings.searchDedupHit,
+      mathToolUsed: timings.mathToolUsed,
+      fallbackCount,
+      promptChars: timings.promptChars,
+      memoryChars: timings.memoryChars,
+    });
+    console.log(
+      `[NEXUS PERF] stream L${prepared.intelligence.level} ${usedModel} ttft=${ttftMs ?? -1}ms total=${totalMs}ms prep=${timings.prepareMs}ms search=${timings.searchMs}ms(hit=${timings.searchCacheHit ? 1 : 0}/dedup=${timings.searchDedupHit ? 1 : 0}) model=${durationMs}ms fb=${fallbackCount}`
+    );
+
     sendEvent({
       type: 'done',
       text: fullText,
       groundingSources,
       webSearchQueries,
-      durationMs,
+      durationMs: totalMs,
       model: usedModel,
       searchUsed,
+      intelligence: prepared.intelligence,
+      timings,
     });
     return res.end();
   } catch (error: any) {
@@ -2995,9 +3381,13 @@ app.post('/api/chat/stream', async (req, res) => {
     sendEvent({
       type: 'error',
       error: formatFriendlyGeminiError(error),
+      retryable: !isNonRetryableClientError(error),
       rawError: error?.message || 'Erro desconhecido ao processar requisição',
     });
-    return res.end();
+    if (!res.writableEnded && !res.destroyed) {
+      return res.end();
+    }
+    return;
   }
 });
 
@@ -3092,6 +3482,108 @@ app.post('/api/chat/title', async (req, res) => {
   } catch {
     return res.json({ title: fallback });
   }
+});
+
+// Interactive Flashcards & Quiz Generator Endpoint
+app.post('/api/study/generate', async (req, res) => {
+  const sourceText = String(req.body?.content || '').trim();
+  if (sourceText.length < 25) {
+    return res.status(400).json({ error: 'Envie um texto ou resposta maior para gerar flashcards e quiz.' });
+  }
+
+  let ai: GoogleGenAI;
+  try {
+    ai = getGeminiClient();
+  } catch {
+    return res.status(500).json({ error: 'Chave de API Gemini não configurada no servidor.' });
+  }
+
+  const clipped = sourceText.slice(0, 6000);
+  const prompt = `Você é um gerador especialista de material de estudo em Português do Brasil.
+Com base EXCLUSIVAMENTE no conteúdo abaixo, gere:
+- 5 flashcards curtos, claros e diretos (front = pergunta/conceito curto; back = resposta objetiva de até 2 frases).
+- 4 perguntas de quiz de múltipla escolha com EXATAMENTE 4 opções cada, answerIndex (0 a 3) e explanation curta (1 frase).
+
+Responda SOMENTE com um objeto JSON válido neste formato exato, sem markdown nem crases:
+{"title":"Título curto do tema","flashcards":[{"front":"...","back":"..."}],"quiz":[{"question":"...","options":["A","B","C","D"],"answerIndex":0,"explanation":"..."}]}
+
+CONTEÚDO:
+${clipped}`;
+
+  const models = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+  let lastErr: any = null;
+
+  for (const model of models) {
+    try {
+      const resp = await runWithAbortTimeout(
+        (signal) =>
+          ai.models.generateContent({
+            model,
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            config: {
+              responseMimeType: 'application/json',
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              maxOutputTokens: 1400,
+              abortSignal: signal,
+            },
+          }),
+        12000
+      );
+
+      const raw = String(resp?.text || '')
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '');
+      const parsed = JSON.parse(raw);
+
+      const flashcards = Array.isArray(parsed?.flashcards)
+        ? parsed.flashcards
+            .filter((c: any) => c && typeof c.front === 'string' && typeof c.back === 'string' && c.front.trim() && c.back.trim())
+            .slice(0, 8)
+            .map((c: any) => ({
+              front: c.front.trim().slice(0, 260),
+              back: c.back.trim().slice(0, 420),
+            }))
+        : [];
+
+      const quiz = Array.isArray(parsed?.quiz)
+        ? parsed.quiz
+            .filter(
+              (q: any) =>
+                q &&
+                typeof q.question === 'string' &&
+                Array.isArray(q.options) &&
+                q.options.length >= 2 &&
+                typeof q.answerIndex === 'number'
+            )
+            .slice(0, 6)
+            .map((q: any) => {
+              const opts = q.options.slice(0, 4).map((o: any) => String(o || '').trim().slice(0, 180));
+              const ansIdx = Math.max(0, Math.min(opts.length - 1, Math.floor(q.answerIndex)));
+              return {
+                question: q.question.trim().slice(0, 300),
+                options: opts,
+                answerIndex: ansIdx,
+                explanation: typeof q.explanation === 'string' ? q.explanation.trim().slice(0, 260) : '',
+              };
+            })
+        : [];
+
+      if (flashcards.length === 0 && quiz.length === 0) {
+        throw new Error('EMPTY_STUDY_DECK');
+      }
+
+      return res.json({
+        title: typeof parsed?.title === 'string' && parsed.title.trim() ? parsed.title.trim().slice(0, 60) : 'Sessão de Estudo',
+        flashcards,
+        quiz,
+      });
+    } catch (err: any) {
+      lastErr = err;
+    }
+  }
+
+  return res.status(500).json({ error: formatFriendlyGeminiError(lastErr) });
 });
 
 // Setup Vite middleware in dev or serve dist in prod

@@ -27,7 +27,6 @@ import {
 import { User } from 'firebase/auth';
 import { Conversation, PersonaMode, ThemeMode, Project, UserProfile } from '../types/chat';
 import { cyberAudio } from '../utils/audio';
-import { ThemeSelector } from './ThemeSelector';
 import { CyberGearLogo } from './CyberGearLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 import { getThemeColors } from '../utils/themeStyles';
@@ -264,9 +263,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const newConvBtnStyle =
     theme === 'simple'
-      ? 'bg-white/10 hover:bg-white/15 border-white/30 text-white'
+      ? 'bg-white/[0.08] hover:bg-white/[0.13] border-white/[0.16] hover:border-white/[0.28] text-slate-50 shadow-[0_6px_18px_rgba(0,0,0,0.28),inset_0_1px_0_rgba(255,255,255,0.12)]'
       : theme === 'nebula'
-      ? 'bg-gradient-to-r from-purple-950/90 via-[#2a0a54] to-purple-950/90 hover:from-purple-900 hover:to-fuchsia-900 border-purple-400/60 text-purple-100 shadow-[0_0_15px_rgba(168,85,247,0.25)]'
+      ? 'bg-gradient-to-r from-violet-950/90 via-[#310b61]/90 to-[#0e1940]/90 hover:from-violet-900 hover:via-fuchsia-800/80 hover:to-sky-900/80 border-fuchsia-300/45 hover:border-sky-300/70 text-fuchsia-50 shadow-[0_6px_20px_rgba(168,85,247,0.26),inset_0_1px_0_rgba(255,255,255,0.12)]'
+      : theme === 'ultron'
+      ? 'ultron-chamfer-sm bg-gradient-to-r from-[#28050b] via-[#4a0912] to-[#1a0307] hover:from-[#3d0811] hover:via-red-700 hover:to-[#2b050b] border-red-500/75 hover:border-red-400 text-rose-50 shadow-[0_0_18px_rgba(255,30,56,0.3)] hover:shadow-[0_0_26px_rgba(255,30,56,0.5)]'
       : 'bg-gradient-to-r from-cyan-950/90 via-[#07264d] to-cyan-950/90 hover:from-cyan-900 hover:via-sky-800/80 hover:to-cyan-900 border-cyan-400/60 hover:border-cyan-300 text-cyan-50 shadow-[0_0_18px_rgba(34,211,238,0.22)] hover:shadow-[0_0_26px_rgba(34,211,238,0.45)]';
 
   return (
@@ -907,13 +908,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
             </div>
           </button>
-        </div>
-
-        {/* Personalizar Tema de Fundo */}
-        <div className="px-3 pb-2 shrink-0">
-          <div className={`p-2 rounded-xl bg-black/35 border ${colors.borderSubtle}`}>
-            <ThemeSelector currentTheme={theme} onSelectTheme={onThemeChange} />
-          </div>
         </div>
 
         {/* Footer Reminders & Actions */}

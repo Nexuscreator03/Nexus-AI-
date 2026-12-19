@@ -30,6 +30,7 @@ import {
 import { isNexusAdminUser } from '../firebase';
 import { getThemeColors } from '../utils/themeStyles';
 import { cyberAudio } from '../utils/audio';
+import { ThemeSelector } from './ThemeSelector';
 import {
   base64ToPlayableUrl,
   getCachedClientTts,
@@ -61,6 +62,7 @@ interface AccountModalProps {
   onUpdateResponsePrefs: (updater: (prev: ResponseCustomization) => ResponseCustomization) => void;
   onResetResponsePrefs: () => void;
   theme: ThemeMode;
+  onThemeChange: (theme: ThemeMode) => void;
 }
 
 export const AccountModal: React.FC<AccountModalProps> = ({
@@ -79,6 +81,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onUpdateResponsePrefs,
   onResetResponsePrefs,
   theme,
+  onThemeChange,
 }) => {
   const [newLike, setNewLike] = useState('');
   const [newDislike, setNewDislike] = useState('');
@@ -693,6 +696,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               responsePrefs.format !== 'rich' ||
               !responsePrefs.useEmojis ||
               responsePrefs.fontSize !== 'medium' ||
+              (responsePrefs.fontFamily && responsePrefs.fontFamily !== 'sans') ||
+              (responsePrefs.lineSpacing && responsePrefs.lineSpacing !== 'compact') ||
+              responsePrefs.showReadingMeta === false ||
               activeVoiceId !== 'Kore' ||
               responsePrefs.customInstructions.trim().length > 0) && (
               <button
@@ -708,6 +714,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 <span>Padrão</span>
               </button>
             )}
+          </div>
+
+          {/* Seletor de Tema de Fundo (Simple, Cyber, Nebulosa, Ultron) */}
+          <div className="p-2.5 rounded-xl bg-black/40 border border-white/10">
+            <ThemeSelector currentTheme={theme} onSelectTheme={onThemeChange} />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -847,6 +858,94 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   }`}
                 >
                   Emojis: {responsePrefs.useEmojis ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Tipografia & Funções de Leitura */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-white/10">
+            <div className="space-y-1">
+              <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
+                Estilo da fonte
+              </span>
+              <div className="flex flex-wrap gap-1">
+                {(
+                  [
+                    ['sans', 'Moderna'],
+                    ['serif', 'Editorial'],
+                    ['mono', 'Técnica'],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => {
+                      cyberAudio.playClick();
+                      onUpdateResponsePrefs((p) => ({ ...p, fontFamily: val }));
+                    }}
+                    className={`px-2.5 py-1 rounded-md border transition-colors ${
+                      (responsePrefs.fontFamily || 'sans') === val
+                        ? colors.badgeBg
+                        : 'bg-black/30 text-slate-300 border-white/10 hover:text-white'
+                    }`}
+                    style={
+                      val === 'serif'
+                        ? { fontFamily: 'var(--font-serif)' }
+                        : val === 'mono'
+                        ? { fontFamily: 'var(--font-mono)' }
+                        : undefined
+                    }
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
+                Espaçamento &amp; leitura
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    ['compact', 'Padrão'],
+                    ['comfortable', 'Amplo'],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => {
+                      cyberAudio.playClick();
+                      onUpdateResponsePrefs((p) => ({ ...p, lineSpacing: val }));
+                    }}
+                    className={`px-2.5 py-1 rounded-md border transition-colors ${
+                      (responsePrefs.lineSpacing || 'compact') === val
+                        ? colors.badgeBg
+                        : 'bg-black/30 text-slate-300 border-white/10 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = responsePrefs.showReadingMeta === false ? true : false;
+                    cyberAudio.playToggle(next);
+                    onUpdateResponsePrefs((p) => ({ ...p, showReadingMeta: next }));
+                  }}
+                  className={`ml-auto px-2.5 py-1 rounded-md border transition-colors ${
+                    responsePrefs.showReadingMeta !== false
+                      ? colors.badgeBg
+                      : 'bg-black/30 text-slate-400 border-white/10 hover:text-white'
+                  }`}
+                  title="Mostrar tempo de leitura e palavras em respostas longas"
+                >
+                  Info: {responsePrefs.showReadingMeta !== false ? 'ON' : 'OFF'}
                 </button>
               </div>
             </div>

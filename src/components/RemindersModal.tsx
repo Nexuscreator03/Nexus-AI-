@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Bell,
@@ -10,11 +10,41 @@ import {
   CheckCircle2,
   Clock,
   Sparkles,
+  Volume2,
+  VolumeX,
+  Smartphone,
+  TimerReset,
+  RefreshCw,
+  ExternalLink,
+  Copy,
+  Play,
+  Pause,
+  RotateCcw,
+  Timer,
 } from 'lucide-react';
-import { Reminder, ThemeMode } from '../types/chat';
+import { AiVoiceId, Reminder, ThemeMode } from '../types/chat';
 import { getThemeColors } from '../utils/themeStyles';
 import { cyberAudio } from '../utils/audio';
 import { formatReminderDue } from '../utils/reminders';
+import {
+  ReminderAlertPrefs,
+  getNotificationPermissionState,
+  isEmbeddedPreview,
+  loadReminderAlertPrefs,
+  playReminderSoundAndVoice,
+  requestReminderNotificationPermission,
+  saveReminderAlertPrefs,
+  showMobileReminderNotification,
+  speakReminderAlert,
+} from '../utils/reminderAlerts';
+
+export interface FocusSessionState {
+  running: boolean;
+  mode: 'focus' | 'break';
+  totalSec: number;
+  remainingSec: number;
+  reminderId: string | null;
+}
 
 interface RemindersModalProps {
   isOpen: boolean;
@@ -22,10 +52,20 @@ interface RemindersModalProps {
   reminders: Reminder[];
   onAddReminder: (input: { title: string; dueAt?: number | null; notes?: string }) => void;
   onToggleReminder: (id: string) => void;
+  onSnoozeReminder?: (id: string, minutes?: number) => void;
   onDeleteReminder: (id: string) => void;
   onClearCompleted: () => void;
   theme: ThemeMode;
   isSynced: boolean;
+  voiceName?: AiVoiceId;
+  focusSession?: FocusSessionState;
+  onFocusAction?: (patch: Partial<FocusSessionState>) => void;
+}
+
+function toDatetimeLocalValue(ms: number): string {
+  const dt = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
 }
 
 export const RemindersModal: React.FC<RemindersModalProps> = ({
@@ -34,18 +74,54 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
   reminders,
   onAddReminder,
   onToggleReminder,
+  onSnoozeReminder,
   onDeleteReminder,
   onClearCompleted,
   theme,
   isSynced,
+  voiceName = 'Kore',
+  focusSession,
+  onFocusAction,
 }) => {
   const [title, setTitle] = useState('');
   const [dueLocal, setDueLocal] = useState('');
   const [notes, setNotes] = useState('');
   const [filter, setFilter] = useState<'pending' | 'completed' | 'all'>('pending');
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
-    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+    getNotificationPermissionState()
   );
+  const [isEmbedded] = useState<boolean>(() => isEmbeddedPreview());
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [alertPrefs, setAlertPrefs] = useState<ReminderAlertPrefs>(() => loadReminderAlertPrefs());
+  const [testSentMsg, setTestSentMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const syncPerm = () => {
+      setNotifPerm(getNotificationPermissionState());
+    };
+    syncPerm();
+
+    window.addEventListener('focus', syncPerm);
+    document.addEventListener('visibilitychange', syncPerm);
+
+    let permStatus: PermissionStatus | null = null;
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'notifications' as PermissionName })
+        .then((status) => {
+          permStatus = status;
+          status.onchange = syncPerm;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      window.removeEventListener('focus', syncPerm);
+      document.removeEventListener('visibilitychange', syncPerm);
+      if (permStatus) permStatus.onchange = null;
+    };
+  }, [isOpen]);
 
   const colors = getThemeColors(theme);
 
@@ -96,13 +172,106 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
     setFilter('pending');
   };
 
+  const handleUpdateAlertPrefs = (patch: Partial<ReminderAlertPrefs>) => {
+    setAlertPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveReminderAlertPrefs(next);
+      return next;
+    });
+  };
+
   const handleEnableBrowserNotifs = async () => {
-    if (typeof Notification === 'undefined') return;
+    cyberAudio.playClick();
+    const res = await requestReminderNotificationPermission();
+    setNotifPerm(res);
+    if (res === 'granted') {
+      cyberAudio.playReminderChime(true);
+    } else if (res === 'denied') {
+      setTestSentMsg(
+        isEmbedded
+          ? 'Nesta visualização incorporada o navegador bloqueia notificações. Abra o app em uma aba própria.'
+          : 'Permissão bloqueada nas configurações do navegador. Veja o passo abaixo para liberar.'
+      );
+      window.setTimeout(() => setTestSentMsg(null), 5000);
+    }
+  };
+
+  const handleRecheckPermission = () => {
+    cyberAudio.playClick();
+    const current = getNotificationPermissionState();
+    setNotifPerm(current);
+    if (current === 'granted') {
+      cyberAudio.playReminderChime(true);
+      setTestSentMsg('Notificações liberadas com sucesso!');
+    } else if (current === 'default') {
+      setTestSentMsg('Pronto! Agora toque em "Ativar notificações".');
+    } else {
+      setTestSentMsg(
+        isEmbedded
+          ? 'Ainda bloqueado nesta aba incorporada. Abra o link em uma aba própria.'
+          : 'Ainda bloqueado. Libere nas configurações de site do navegador e tente novamente.'
+      );
+    }
+    window.setTimeout(() => setTestSentMsg(null), 4000);
+  };
+
+  const handleCopyAppLink = async () => {
     cyberAudio.playClick();
     try {
-      const res = await Notification.requestPermission();
-      setNotifPerm(res);
+      await navigator.clipboard.writeText(window.location.href);
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2000);
     } catch {}
+  };
+
+  const handleTestAlert = async () => {
+    let perm = getNotificationPermissionState();
+    setNotifPerm(perm);
+    if (perm === 'default') {
+      perm = await requestReminderNotificationPermission();
+      setNotifPerm(perm);
+    }
+
+    const demoReminder = {
+      id: 'test-preview',
+      title: 'Teste de alerta sonoro do Nexus AI',
+      notes: 'Suas notificações de lembrete com som e voz estão funcionando!',
+    };
+
+    playReminderSoundAndVoice(demoReminder, {
+      sound: alertPrefs.soundEnabled,
+      voice: alertPrefs.voiceEnabled,
+      voiceName,
+      forceSound: true,
+    });
+
+    if (perm === 'granted') {
+      const shown = await showMobileReminderNotification(demoReminder);
+      setTestSentMsg(
+        shown
+          ? 'Notificação enviada com som e voz!'
+          : 'Alerta sonoro tocado. Permita notificações do app no celular.'
+      );
+    } else if (perm === 'denied') {
+      setTestSentMsg('Som e voz funcionam no app! Para notificação fora do app, libere no navegador.');
+    } else {
+      setTestSentMsg('Som e voz testados! Ative as notificações para receber na tela do celular.');
+    }
+    window.setTimeout(() => setTestSentMsg(null), 4000);
+  };
+
+  const setQuickTime = (offsetMinutes?: number, tomorrow9am?: boolean) => {
+    cyberAudio.playClick();
+    if (tomorrow9am) {
+      const dt = new Date();
+      dt.setDate(dt.getDate() + 1);
+      dt.setHours(9, 0, 0, 0);
+      setDueLocal(toDatetimeLocalValue(dt.getTime()));
+      return;
+    }
+    if (offsetMinutes) {
+      setDueLocal(toDatetimeLocalValue(Date.now() + offsetMinutes * 60_000));
+    }
   };
 
   return (
@@ -151,19 +320,257 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
           </button>
         </div>
 
-        {/* Browser Notification Opt-in */}
-        {notifPerm === 'default' && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-cyan-950/35 border border-cyan-500/30 text-[11px] font-mono text-cyan-200">
-            <span>Ativar alertas do navegador quando um lembrete vencer?</span>
+        {/* Mobile Notification & Audible Alert Settings */}
+        <div className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-slate-300 font-semibold">
+              <Smartphone className={`w-3.5 h-3.5 ${colors.accent}`} />
+              <span>Alertas com som &amp; voz no celular</span>
+            </span>
+
+            {notifPerm === 'granted' ? (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-950/60 border border-emerald-500/40 text-emerald-300">
+                Notificações ativas
+              </span>
+            ) : notifPerm === 'default' ? (
+              <button
+                type="button"
+                onClick={handleEnableBrowserNotifs}
+                className={`px-2.5 py-1 rounded-lg border text-[10px] font-mono font-semibold transition-colors cursor-pointer ${colors.badgeBg}`}
+              >
+                Ativar notificações
+              </button>
+            ) : notifPerm === 'denied' ? (
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-rose-950/60 border border-rose-500/40 text-rose-300">
+                  {isEmbedded ? 'Bloqueado nesta prévia' : 'Bloqueado no navegador'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRecheckPermission}
+                  className="p-1 rounded-md border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 transition-colors cursor-pointer"
+                  title="Verificar permissão novamente"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                </button>
+              </div>
+            ) : (
+              <span className="text-[10px] font-mono text-slate-500">Som e voz no app</span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
             <button
               type="button"
-              onClick={handleEnableBrowserNotifs}
-              className="px-2.5 py-1 rounded-lg bg-cyan-500/25 hover:bg-cyan-500/40 border border-cyan-400/50 text-white shrink-0 transition-colors"
+              onClick={() => {
+                const next = !alertPrefs.soundEnabled;
+                handleUpdateAlertPrefs({ soundEnabled: next });
+                if (next) cyberAudio.playReminderChime(true);
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+                alertPrefs.soundEnabled
+                  ? colors.badgeBg
+                  : 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
+              }`}
             >
-              Ativar
+              {alertPrefs.soundEnabled ? <BellRing className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+              <span>Som: {alertPrefs.soundEnabled ? 'ON' : 'OFF'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const next = !alertPrefs.voiceEnabled;
+                cyberAudio.playToggle(next);
+                handleUpdateAlertPrefs({ voiceEnabled: next });
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+                alertPrefs.voiceEnabled
+                  ? colors.badgeBg
+                  : 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
+              }`}
+            >
+              <Volume2 className="w-3 h-3" />
+              <span>Ler em voz alta: {alertPrefs.voiceEnabled ? 'ON' : 'OFF'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleTestAlert}
+              className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 transition-colors cursor-pointer"
+              title="Enviar notificação de teste com som e voz"
+            >
+              <Volume2 className="w-3 h-3" />
+              <span>Testar alerta</span>
             </button>
           </div>
-        )}
+
+          {testSentMsg && (
+            <p className="text-[10px] font-mono text-emerald-300 animate-fadeIn">{testSentMsg}</p>
+          )}
+          {notifPerm === 'denied' && (
+            <div className="p-2.5 rounded-lg bg-rose-950/25 border border-rose-500/25 space-y-2 text-[10px] font-mono text-slate-300 leading-relaxed">
+              {isEmbedded ? (
+                <>
+                  <p>
+                    O navegador bloqueia notificações dentro de janelas de prévia. Abra o Nexus em uma aba própria no Chrome ou Safari para ativar no celular.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <a
+                      href={typeof window !== 'undefined' ? window.location.href : '/'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/20 bg-white/10 hover:bg-white/15 text-white transition-colors"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>Abrir em aba própria</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={handleCopyAppLink}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/15 bg-black/40 hover:bg-white/10 text-slate-200 transition-colors cursor-pointer"
+                    >
+                      {linkCopied ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
+                      <span>{linkCopied ? 'Link copiado' : 'Copiar link'}</span>
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p>
+                  Como liberar: toque no ícone de configurações/cadeado ao lado do endereço do site → <strong className="text-white">Permissões</strong> → <strong className="text-white">Notificações</strong> → <strong className="text-white">Permitir</strong>, e depois toque no botão de atualizar acima.
+                </p>
+              )}
+              <p className="text-slate-400">
+                Enquanto o app estiver aberto, o som e a leitura em voz alta continuam funcionando normalmente.
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* Focus Mode (Pomodoro) — shown only when there are pending reminders */}
+        {pendingCount > 0 && focusSession && onFocusAction && (() => {
+          const pendingList = reminders.filter((r) => !r.completed);
+          const activeRemId =
+            focusSession.reminderId && pendingList.some((r) => r.id === focusSession.reminderId)
+              ? focusSession.reminderId
+              : pendingList[0]?.id || null;
+          const activeRem = pendingList.find((r) => r.id === activeRemId);
+          const mins = Math.floor(Math.max(0, focusSession.remainingSec) / 60);
+          const secs = Math.max(0, focusSession.remainingSec) % 60;
+          const timeLabel = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+          const pct = focusSession.totalSec > 0
+            ? Math.min(100, Math.max(0, ((focusSession.totalSec - focusSession.remainingSec) / focusSession.totalSec) * 100))
+            : 0;
+          const setPreset = (minutes: number, mode: 'focus' | 'break') => {
+            cyberAudio.playClick();
+            onFocusAction({
+              mode,
+              totalSec: minutes * 60,
+              remainingSec: minutes * 60,
+              running: false,
+              reminderId: activeRemId,
+            });
+          };
+          return (
+            <div className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-slate-300 font-semibold">
+                  <Timer className={`w-3.5 h-3.5 ${colors.accent}`} />
+                  <span>{focusSession.mode === 'break' ? 'Pausa curta' : 'Modo Foco'}</span>
+                </span>
+                <span className={`font-mono text-base font-bold tabular-nums ${focusSession.running ? colors.accent : 'text-white'}`}>
+                  {timeLabel}
+                </span>
+              </div>
+
+              {pendingList.length > 1 ? (
+                <select
+                  value={activeRemId || ''}
+                  onChange={(e) => onFocusAction({ reminderId: e.target.value || null })}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-white/35"
+                >
+                  {pendingList.map((r) => (
+                    <option key={r.id} value={r.id} className="bg-slate-900">
+                      {r.title}
+                    </option>
+                  ))}
+                </select>
+              ) : activeRem ? (
+                <p className="text-[11px] font-mono text-slate-300 truncate">
+                  Focando em: <strong className="text-white">{activeRem.title}</strong>
+                </p>
+              ) : null}
+
+              <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-500 ${
+                    focusSession.mode === 'break'
+                      ? 'bg-gradient-to-r from-emerald-400 to-teal-300'
+                      : 'bg-gradient-to-r from-cyan-400 via-fuchsia-400 to-amber-300'
+                  }`}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-mono">
+                <div className="flex items-center gap-1 flex-wrap">
+                  {(
+                    [
+                      [15, 'focus', '15m'],
+                      [25, 'focus', '25m'],
+                      [45, 'focus', '45m'],
+                      [5, 'break', 'Pausa 5m'],
+                    ] as const
+                  ).map(([m, mode, label]) => {
+                    const isSelected = focusSession.mode === mode && focusSession.totalSec === m * 60;
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => setPreset(m, mode)}
+                        className={`px-2 py-1 rounded-md border transition-colors cursor-pointer ${
+                          isSelected ? colors.badgeBg : 'bg-black/35 border-white/10 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cyberAudio.playClick();
+                      onFocusAction({
+                        running: !focusSession.running,
+                        reminderId: activeRemId,
+                        remainingSec:
+                          focusSession.remainingSec <= 0 ? focusSession.totalSec : focusSession.remainingSec,
+                      });
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${colors.badgeBg}`}
+                  >
+                    {focusSession.running ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                    <span>{focusSession.running ? 'Pausar' : 'Iniciar'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cyberAudio.playClick();
+                      onFocusAction({ running: false, remainingSec: focusSession.totalSec });
+                    }}
+                    className="p-1.5 rounded-lg border border-white/15 bg-black/35 hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
+                    title="Zerar cronômetro"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Quick Add Form */}
         <form onSubmit={handleSubmit} className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-2.5">
@@ -181,8 +588,33 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
             onChange={(e) => setTitle(e.target.value)}
             maxLength={200}
             placeholder="Ex: Estudar TypeScript, Pagar conta, Reunião..."
-            className="w-full px-3 py-2 rounded-lg bg-black/50 border border-white/15 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+            className="w-full px-3 py-2 rounded-lg bg-black/50 border border-white/15 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-white/40"
           />
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+            <span className="text-slate-500 mr-0.5">Atalhos:</span>
+            <button
+              type="button"
+              onClick={() => setQuickTime(15)}
+              className="px-2 py-0.5 rounded-md border border-white/10 bg-black/40 hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
+            >
+              +15 min
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuickTime(60)}
+              className="px-2 py-0.5 rounded-md border border-white/10 bg-black/40 hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
+            >
+              +1 hora
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuickTime(undefined, true)}
+              className="px-2 py-0.5 rounded-md border border-white/10 bg-black/40 hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
+            >
+              Amanhã 9h
+            </button>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div className="relative">
@@ -191,7 +623,7 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
                 type="datetime-local"
                 value={dueLocal}
                 onChange={(e) => setDueLocal(e.target.value)}
-                className="w-full pl-8 pr-2 py-1.5 rounded-lg bg-black/50 border border-white/15 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-cyan-400"
+                className="w-full pl-8 pr-2 py-1.5 rounded-lg bg-black/50 border border-white/15 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-white/40"
                 title="Data e hora opcional"
               />
             </div>
@@ -202,7 +634,7 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
               onChange={(e) => setNotes(e.target.value)}
               maxLength={200}
               placeholder="Nota curta (opcional)..."
-              className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-[11px] font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+              className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-[11px] font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-white/40"
             />
           </div>
 
@@ -283,7 +715,7 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
                       ? 'bg-black/20 border-white/10 opacity-70'
                       : isOverdue
                       ? 'bg-amber-950/25 border-amber-400/50 shadow-[0_0_12px_rgba(245,158,11,0.15)]'
-                      : 'bg-black/35 border-white/15 hover:border-cyan-500/40'
+                      : 'bg-black/35 border-white/15 hover:border-white/30'
                   }`}
                 >
                   <button
@@ -292,10 +724,10 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
                       cyberAudio.playToggle(!item.completed);
                       onToggleReminder(item.id);
                     }}
-                    className={`mt-0.5 w-4.5 h-4.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                    className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
                       item.completed
                         ? 'bg-emerald-500/30 border-emerald-400 text-emerald-300'
-                        : 'bg-black/40 border-cyan-500/50 text-transparent hover:border-cyan-300'
+                        : 'bg-black/40 border-white/30 text-transparent hover:border-white/60'
                     }`}
                     title={item.completed ? 'Marcar como pendente' : 'Concluir lembrete'}
                   >
@@ -313,35 +745,65 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
                     {item.notes && (
                       <p className="text-[11px] font-mono text-slate-400 break-words">{item.notes}</p>
                     )}
-                    {item.dueAt && (
-                      <span
-                        className={`inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                          isOverdue
-                            ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                            : item.completed
-                            ? 'bg-white/5 border-white/10 text-slate-400'
-                            : 'bg-cyan-950/60 border-cyan-500/30 text-cyan-300'
-                        }`}
-                      >
-                        <Clock className="w-2.5 h-2.5" />
-                        <span>
-                          {isOverdue ? `No horário · ${formatReminderDue(item.dueAt)}` : formatReminderDue(item.dueAt)}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {item.dueAt && (
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                            isOverdue
+                              ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                              : item.completed
+                              ? 'bg-white/5 border-white/10 text-slate-400'
+                              : 'bg-white/[0.06] border-white/15 text-slate-200'
+                          }`}
+                        >
+                          <Clock className="w-2.5 h-2.5" />
+                          <span>
+                            {isOverdue ? `No horário · ${formatReminderDue(item.dueAt)}` : formatReminderDue(item.dueAt)}
+                          </span>
                         </span>
-                      </span>
-                    )}
+                      )}
+
+                      {isOverdue && onSnoozeReminder && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            cyberAudio.playClick();
+                            onSnoozeReminder(item.id, 10);
+                          }}
+                          className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border border-white/15 bg-black/40 hover:bg-white/10 text-slate-200 cursor-pointer"
+                          title="Adiar 10 minutos"
+                        >
+                          <TimerReset className="w-2.5 h-2.5" />
+                          <span>+10 min</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      cyberAudio.playDelete();
-                      onDeleteReminder(item.id);
-                    }}
-                    className="p-1 rounded-md text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 transition-colors shrink-0"
-                    title="Excluir lembrete"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cyberAudio.playVoice();
+                        speakReminderAlert(item.title, item.notes, voiceName);
+                      }}
+                      className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                      title="Ouvir lembrete"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cyberAudio.playDelete();
+                        onDeleteReminder(item.id);
+                      }}
+                      className="p-1 rounded-md text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 transition-colors cursor-pointer"
+                      title="Excluir lembrete"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               );
             })

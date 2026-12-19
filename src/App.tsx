@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { User } from 'firebase/auth';
-import { ArrowDown, BellRing, Check, X } from 'lucide-react';
+import { ArrowDown, BellRing, Check, X, Volume2, TimerReset, Timer } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { Navbar } from './components/Navbar';
 import { ChatMessage } from './components/ChatMessage';
@@ -8,7 +8,8 @@ import { ChatInput } from './components/ChatInput';
 import { WelcomeHero } from './components/WelcomeHero';
 import { ThinkingIndicator } from './components/ThinkingIndicator';
 import { AccountModal } from './components/AccountModal';
-import { RemindersModal } from './components/RemindersModal';
+import { RemindersModal, FocusSessionState } from './components/RemindersModal';
+import { FlashcardsModal } from './components/FlashcardsModal';
 import { NexusSite } from './components/NexusSite';
 import { AdminPanelView } from './components/AdminPanelView';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -40,6 +41,11 @@ import {
   learnFromFeedback,
 } from './utils/memory';
 import { formatReminderDue, parseReminderBlockItems } from './utils/reminders';
+import {
+  playReminderSoundAndVoice,
+  showMobileReminderNotification,
+  speakReminderAlert,
+} from './utils/reminderAlerts';
 import {
   subscribeToAuth,
   signInWithEmailAccount,
@@ -79,6 +85,9 @@ const DEFAULT_RESPONSE_PREFS: ResponseCustomization = {
   format: 'rich',
   useEmojis: true,
   fontSize: 'medium',
+  fontFamily: 'sans',
+  lineSpacing: 'compact',
+  showReadingMeta: true,
   voiceName: 'Kore',
   customInstructions: '',
 };
@@ -218,6 +227,8 @@ function safeParseResponsePrefs(raw: string | null): ResponseCustomization {
     const validLengths = new Set(['short', 'balanced', 'detailed']);
     const validFormats = new Set(['rich', 'bullets', 'steps', 'plain']);
     const validSizes = new Set(['small', 'medium', 'large']);
+    const validFamilies = new Set(['sans', 'serif', 'mono']);
+    const validSpacing = new Set(['compact', 'comfortable']);
     const validVoices = new Set(['Kore', 'Zephyr', 'Charon', 'Fenrir']);
     return {
       tone: validTones.has(parsed.tone) ? parsed.tone : DEFAULT_RESPONSE_PREFS.tone,
@@ -225,6 +236,12 @@ function safeParseResponsePrefs(raw: string | null): ResponseCustomization {
       format: validFormats.has(parsed.format) ? parsed.format : DEFAULT_RESPONSE_PREFS.format,
       useEmojis: typeof parsed.useEmojis === 'boolean' ? parsed.useEmojis : DEFAULT_RESPONSE_PREFS.useEmojis,
       fontSize: validSizes.has(parsed.fontSize) ? parsed.fontSize : DEFAULT_RESPONSE_PREFS.fontSize,
+      fontFamily: validFamilies.has(parsed.fontFamily) ? parsed.fontFamily : DEFAULT_RESPONSE_PREFS.fontFamily,
+      lineSpacing: validSpacing.has(parsed.lineSpacing) ? parsed.lineSpacing : DEFAULT_RESPONSE_PREFS.lineSpacing,
+      showReadingMeta:
+        typeof parsed.showReadingMeta === 'boolean'
+          ? parsed.showReadingMeta
+          : DEFAULT_RESPONSE_PREFS.showReadingMeta,
       voiceName: validVoices.has(parsed.voiceName) ? parsed.voiceName : DEFAULT_RESPONSE_PREFS.voiceName,
       customInstructions:
         typeof parsed.customInstructions === 'string'
@@ -357,6 +374,15 @@ export default function App() {
   const [reminders, setReminders] = useState<Reminder[]>(() => safeParseReminders(safeGetItem(REMINDERS_KEY)));
   const [isRemindersOpen, setIsRemindersOpen] = useState(false);
   const [dueBannerReminders, setDueBannerReminders] = useState<Reminder[]>([]);
+  const [studySourceContent, setStudySourceContent] = useState<string>('');
+  const [isStudyOpen, setIsStudyOpen] = useState(false);
+  const [focusSession, setFocusSession] = useState<FocusSessionState>({
+    running: false,
+    mode: 'focus',
+    totalSec: 25 * 60,
+    remainingSec: 25 * 60,
+    reminderId: null,
+  });
 
   const [thinkingConvIds, setThinkingConvIds] = useState<Set<string>>(() => new Set());
   const [thinkingStatuses, setThinkingStatuses] = useState<
@@ -380,7 +406,7 @@ export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
       const saved = safeGetItem(THEME_KEY);
-      if (saved === 'simple' || saved === 'cyber' || saved === 'nebula') {
+      if (saved === 'simple' || saved === 'cyber' || saved === 'nebula' || saved === 'ultron') {
         return saved;
       }
     } catch {}
@@ -843,7 +869,6 @@ export default function App() {
       if (dueNow.length === 0) return;
 
       const dueIds = new Set(dueNow.map((r) => r.id));
-      cyberAudio.playLike();
 
       setReminders((prev) =>
         prev.map((r) => (dueIds.has(r.id) ? { ...r, notifiedAt: now } : r))
@@ -855,21 +880,133 @@ export default function App() {
         return additions.length > 0 ? [...additions, ...prev].slice(0, 3) : prev;
       });
 
-      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        dueNow.slice(0, 2).forEach((r) => {
-          try {
-            new Notification('NEXUS AI · Lembrete', {
-              body: r.title,
-            });
-          } catch {}
+      const firstDue = dueNow[0];
+      if (firstDue) {
+        playReminderSoundAndVoice(firstDue, {
+          voiceName: responsePrefs.voiceName || 'Kore',
         });
       }
+
+      dueNow.slice(0, 3).forEach((r) => {
+        void showMobileReminderNotification(r);
+      });
     };
 
     checkDueReminders();
-    const timer = window.setInterval(checkDueReminders, 20000);
-    return () => window.clearInterval(timer);
-  }, []);
+    const timer = window.setInterval(checkDueReminders, 5000);
+    const onResume = () => {
+      if (document.visibilityState === 'visible') {
+        checkDueReminders();
+      }
+    };
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
+    };
+  }, [responsePrefs.voiceName]);
+
+  // Listen to Service Worker notification actions (mobile & desktop)
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data;
+      if (!data || data.type !== 'NEXUS_REMINDER_ACTION') return;
+      const { action, reminderId, title, notes } = data;
+      if (action === 'speak' && title) {
+        speakReminderAlert(title, notes, responsePrefs.voiceName || 'Kore');
+      } else if (action === 'done' && reminderId) {
+        handleToggleReminder(reminderId);
+      } else if (action === 'snooze' && reminderId) {
+        handleSnoozeReminder(reminderId, 10);
+      } else {
+        setIsRemindersOpen(true);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  });
+
+  // Focus Mode background countdown timer (continues ticking when RemindersModal is closed)
+  useEffect(() => {
+    if (!focusSession.running) return;
+    const interval = window.setInterval(() => {
+      setFocusSession((prev) => {
+        if (!prev.running) return prev;
+        if (prev.remainingSec <= 1) {
+          return { ...prev, running: false, remainingSec: 0 };
+        }
+        return { ...prev, remainingSec: prev.remainingSec - 1 };
+      });
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [focusSession.running]);
+
+  // Fire chime/voice/notification cleanly once when focus timer hits 00:00
+  const lastFocusNotifiedRef = useRef<number>(0);
+  useEffect(() => {
+    if (focusSession.running || focusSession.remainingSec !== 0 || focusSession.totalSec <= 0) return;
+    const now = Date.now();
+    if (now - lastFocusNotifiedRef.current < 2500) return;
+    lastFocusNotifiedRef.current = now;
+
+    const linkedReminder = focusSession.reminderId
+      ? latestRemindersRef.current.find((r) => r.id === focusSession.reminderId)
+      : latestRemindersRef.current.find((r) => !r.completed);
+    const doneTitle =
+      focusSession.mode === 'break'
+        ? 'Pausa concluída! Hora de voltar ao foco.'
+        : linkedReminder
+        ? `Tempo de foco concluído: ${linkedReminder.title}`
+        : 'Tempo de foco concluído!';
+    playReminderSoundAndVoice(
+      { title: doneTitle },
+      { voiceName: responsePrefs.voiceName || 'Kore', forceSound: true }
+    );
+    void showMobileReminderNotification({
+      id: `focus-${now}`,
+      title: doneTitle,
+      notes:
+        focusSession.mode === 'break'
+          ? 'Retome seu lembrete quando estiver pronto.'
+          : 'Que tal uma pausa curta de 5 min?',
+    });
+    setIsRemindersOpen(true);
+  }, [focusSession.running, focusSession.remainingSec, focusSession.totalSec, focusSession.mode, focusSession.reminderId, responsePrefs.voiceName]);
+
+  // Fluid, instantaneous theme switching via View Transitions API + synchronized CSS crossfade
+  const handleThemeChange = (nextTheme: ThemeMode) => {
+    if (nextTheme === theme) return;
+    const root = document.documentElement;
+    const apply = () => {
+      setTheme(nextTheme);
+    };
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    const docWithVT = document as Document & {
+      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+    };
+
+    if (!prefersReduced && typeof docWithVT.startViewTransition === 'function') {
+      try {
+        docWithVT.startViewTransition(apply);
+        return;
+      } catch {}
+    }
+
+    if (!prefersReduced) {
+      root.classList.add('nexus-theme-switching');
+      window.setTimeout(() => {
+        root.classList.remove('nexus-theme-switching');
+      }, 220);
+    }
+    apply();
+  };
 
   useEffect(() => {
     safeSetItem(THEME_KEY, theme);
@@ -1456,6 +1593,27 @@ export default function App() {
     setDueBannerReminders((prev) => prev.filter((r) => r.id !== id));
   };
 
+  const handleSnoozeReminder = (id: string, minutes = 10) => {
+    const newDueAt = Date.now() + minutes * 60_000;
+    setReminders((prev) =>
+      prev.map((r) => {
+        if (r.id !== id) return r;
+        const updated: Reminder = {
+          ...r,
+          dueAt: newDueAt,
+          notifiedAt: undefined,
+          completed: false,
+          updatedAt: Date.now(),
+        };
+        if (authUser) {
+          saveCloudReminder(authUser.uid, updated).catch(() => {});
+        }
+        return updated;
+      })
+    );
+    setDueBannerReminders((prev) => prev.filter((r) => r.id !== id));
+  };
+
   const handleDeleteReminder = (id: string) => {
     setReminders((prev) => prev.filter((r) => r.id !== id));
     setDueBannerReminders((prev) => prev.filter((r) => r.id !== id));
@@ -1697,12 +1855,14 @@ export default function App() {
           resolvedUserContentForTitle = directOkTexts.join('\n');
         }
         const transcriptJoined = directOkTexts.join(' ');
-        setUserProfile((prevProfile) =>
-          extractUserKnowledge(transcriptJoined, {
-            ...prevProfile,
-            email: authUser?.email || prevProfile.email,
-          })
-        );
+        if (transcriptJoined.length > 10 || /\d|\b(?:sou|moro|meu|minha|prefiro|gosto)\b/i.test(transcriptJoined)) {
+          setUserProfile((prevProfile) =>
+            extractUserKnowledge(transcriptJoined, {
+              ...prevProfile,
+              email: authUser?.email || prevProfile.email,
+            })
+          );
+        }
       }
 
       setConversations((prev) =>
@@ -1835,6 +1995,12 @@ export default function App() {
       targetBuffer = fullAccumulated;
       if (!targetBuffer) return;
       markStreamingActive(true);
+      // Paint the very first token immediately without waiting for the next animation frame
+      if (!placeholderInserted) {
+        revealedLength = targetBuffer.length;
+        upsertStreamingMessage(targetBuffer);
+        return;
+      }
       if (revealTimerId === null) {
         revealTimerId = window.requestAnimationFrame(() => {
           revealTimerId = null;
@@ -1904,19 +2070,40 @@ export default function App() {
         dayOfWeek: days[now.getDay()],
       };
 
-      // Build global cross-conversation memory context from ALL other chats
-      const globalMemoryContext = buildCrossConversationMemory(
-        finalContent,
-        latestConversationsRef.current,
-        activeConvKey
+      const hasPastConversations = latestConversationsRef.current.some(
+        (c) => c.id !== activeConvKey && c.messages && c.messages.length > 0
       );
+      const isTrivialAckClient =
+        finalContent.trim().length <= 16 &&
+        /^(?:oi+|ol[aá]+|e\s*a[ií]|eae|opa|salve|ok+|okay|blz|beleza|valeu|vlw|obrigad[oa]|brigado|brigada|sim|n[aã]o|entendi|show|top|legal|perfeito|tudo\s+bem|tchau|flw|tmj)[!?.,\s]*$/i.test(
+          finalContent.trim()
+        );
 
-      const recentMessages = currentMessages.slice(-24);
+      // Build global cross-conversation memory only when other conversations exist and query isn't a tiny ack
+      const globalMemoryContext =
+        hasPastConversations && !isTrivialAckClient
+          ? buildCrossConversationMemory(
+              finalContent,
+              latestConversationsRef.current,
+              activeConvKey
+            )
+          : '';
+
+      const recentMessages = currentMessages.slice(-16);
       const formattedHistory = recentMessages.map((m, idx) => {
+        const isRecentTail = idx >= recentMessages.length - 6;
         const keepBinaryData = idx >= recentMessages.length - 2;
+        const rawText = String(m.content || '');
+        const optimizedContent = isRecentTail
+          ? rawText
+          : m.role === 'model' && rawText.length > 950
+          ? `${rawText.slice(0, 900)}\n... [resumido]`
+          : rawText.length > 2600
+          ? `${rawText.slice(0, 2500)}\n... [resumido]`
+          : rawText;
         return {
           role: m.role,
-          content: m.content,
+          content: optimizedContent,
           attachments: m.attachments?.map((att) => ({
             id: att.id,
             name: att.name,
@@ -1935,10 +2122,6 @@ export default function App() {
           })),
         };
       });
-
-      const hasPastConversations = latestConversationsRef.current.some(
-        (c) => c.id !== activeConvKey && c.messages && c.messages.length > 0
-      );
 
       const activeRemindersPayload = latestRemindersRef.current
         .filter((r) => !r.completed)
@@ -1984,6 +2167,7 @@ export default function App() {
       let streamAccumulated = '';
       let needJsonFallback = false;
       let streamErrorMsg: string | null = null;
+      let streamErrorRetryable = true;
 
       try {
         const res = await fetch('/api/chat/stream', {
@@ -1996,7 +2180,12 @@ export default function App() {
         if (!res.ok) {
           const errorData = await res.json().catch(() => ({}));
           streamErrorMsg = errorData.error || errorData.details || `Erro do servidor (${res.status})`;
-          needJsonFallback = true;
+          if ([400, 401, 403, 413, 429].includes(res.status)) {
+            streamErrorRetryable = false;
+            needJsonFallback = false;
+          } else {
+            needJsonFallback = true;
+          }
         } else {
           const contentType = res.headers.get('content-type') || '';
           if (!contentType.includes('text/event-stream') || !res.body) {
@@ -2049,6 +2238,9 @@ export default function App() {
                     finalMeta = parsed;
                   } else if (parsed.type === 'error') {
                     streamErrorMsg = parsed.error || 'Erro ao processar transmissão neural.';
+                    if (parsed.retryable === false) {
+                      streamErrorRetryable = false;
+                    }
                   }
                 } catch {}
               }
@@ -2070,7 +2262,8 @@ export default function App() {
             }
 
             if ((streamErrorMsg && !streamAccumulated.trim()) || (!finalMeta?.text?.trim() && !streamAccumulated.trim())) {
-              needJsonFallback = true;
+              // Avoid double-hitting /api/chat when the server already exhausted quota/attempts with a terminal error
+              needJsonFallback = streamErrorRetryable && !String(streamErrorMsg || '').includes('429');
             } else {
               finalText = (finalMeta?.text && finalMeta.text.trim()) || streamAccumulated;
               finalSources = finalMeta?.groundingSources || [];
@@ -2178,7 +2371,19 @@ export default function App() {
         })
       );
 
-      if (!isCustomTitledConv && msgsForTitleSummary.length > 0) {
+      const trimmedCurrTitle = currentTitleForSummary.trim();
+      const hasMeaningfulTitle =
+        Boolean(trimmedCurrTitle) &&
+        !/^(?:Nova conversa|An[áa]lise de [áa]udio|An[áa]lise de arquivo|An[áa]lise de imagem)$/i.test(
+          trimmedCurrTitle
+        );
+      const isTrivialUserTurnForTitle =
+        resolvedUserContentForTitle === 'Mensagem de áudio (sem fala detectada)' ||
+        /^(?:oi+|ol[aá]+|e\s*a[ií]|eae|opa|salve|ok+|okay|blz|beleza|valeu|vlw|obrigad[oa]|brigado|brigada|sim|n[aã]o|entendi|show|top|legal|perfeito|tudo\s+bem|tchau|flw|tmj)[!?.,\s]*$/i.test(
+          resolvedUserContentForTitle.trim()
+        );
+
+      if (!isCustomTitledConv && msgsForTitleSummary.length > 0 && !(isTrivialUserTurnForTitle && hasMeaningfulTitle)) {
         void (async () => {
           try {
             const titleRes = await fetch('/api/chat/title', {
@@ -2224,12 +2429,15 @@ export default function App() {
       }
       console.error('Chat error:', err);
       cyberAudio.playError();
+      const rawErrMessage = String(err?.message || '');
+      const friendlyErrMessage = /failed to fetch|networkerror|load failed/i.test(rawErrMessage)
+        ? 'Sem conexão com o servidor no momento. Verifique sua internet e tente novamente.'
+        : rawErrMessage ||
+          'Não foi possível estabelecer contato com os servidores neurais do NEXUS AI. Tente novamente em alguns segundos.';
       const errorMsg: Message = {
         id: placeholderInserted ? streamingMsgId : 'msg-err-' + Date.now(),
         role: 'model',
-        content:
-          err?.message ||
-          'Não foi possível estabelecer contato com os servidores neurais do NEXUS AI. Tente novamente em alguns segundos.',
+        content: friendlyErrMessage,
         timestamp: Date.now(),
         error: true,
       };
@@ -2455,10 +2663,21 @@ export default function App() {
           ? 'theme-simple'
           : theme === 'nebula'
           ? 'theme-nebula'
+          : theme === 'ultron'
+          ? 'theme-ultron'
           : 'theme-cyber'
       }`}
     >
       <OfflineIndicator />
+      {/* Luxury Minimalist Pearl & Velvet Graphite Ambience */}
+      {theme === 'simple' && (
+        <>
+          <div className="simple-grain absolute inset-0 pointer-events-none opacity-65" />
+          <div className="absolute -top-32 left-1/2 -translate-x-1/2 w-[44rem] h-[22rem] bg-slate-200/[0.045] rounded-full blur-[130px] pointer-events-none" />
+          <div className="absolute top-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-white/[0.18] to-transparent pointer-events-none" />
+        </>
+      )}
+
       {/* Ultra-Futuristic Cyber Holographic Ambience */}
       {theme === 'cyber' && (
         <>
@@ -2472,10 +2691,28 @@ export default function App() {
 
       {theme === 'nebula' && (
         <>
-          <div className="nebula-grid absolute inset-0 pointer-events-none opacity-45" />
-          <div className="absolute top-0 left-1/4 w-96 h-96 bg-purple-600/15 rounded-full blur-[130px] pointer-events-none animate-nebula-aura" />
-          <div className="absolute bottom-0 right-1/4 w-96 h-96 bg-fuchsia-600/12 rounded-full blur-[150px] pointer-events-none animate-nebula-aura" />
-          <div className="absolute top-1/2 right-1/3 w-80 h-80 bg-indigo-600/10 rounded-full blur-[140px] pointer-events-none" />
+          <div className="nebula-grid absolute inset-0 pointer-events-none opacity-85" />
+          <div className="nebula-stars-soft absolute inset-0 pointer-events-none animate-nebula-twinkle" />
+          <div className="nebula-dust absolute -inset-16 pointer-events-none opacity-90" />
+          <div className="absolute -top-24 left-[12%] w-[30rem] h-[26rem] bg-violet-600/20 rounded-full blur-[135px] pointer-events-none animate-nebula-aura" />
+          <div className="absolute top-[10%] right-[8%] w-[26rem] h-[22rem] bg-sky-500/14 rounded-full blur-[135px] pointer-events-none animate-nebula-aura" style={{ animationDelay: '2.5s' }} />
+          <div className="absolute -bottom-24 right-[18%] w-[32rem] h-[26rem] bg-fuchsia-500/18 rounded-full blur-[150px] pointer-events-none animate-nebula-aura" style={{ animationDelay: '4s' }} />
+          <div className="absolute top-0 inset-x-0 h-[1.5px] bg-gradient-to-r from-transparent via-fuchsia-300/65 to-transparent pointer-events-none" />
+          <div className="absolute bottom-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-sky-300/35 to-transparent pointer-events-none" />
+        </>
+      )}
+
+      {/* Ultron Forged Obsidian & Crimson Optical Ambience */}
+      {theme === 'ultron' && (
+        <>
+          <div className="ultron-grid absolute inset-0 pointer-events-none opacity-60" />
+          <div className="ultron-armor-lines absolute inset-0 pointer-events-none opacity-90" />
+          <div className="absolute -top-28 left-1/2 -translate-x-1/2 w-[38rem] h-[22rem] bg-red-600/20 rounded-full blur-[140px] pointer-events-none animate-ultron-core" />
+          <div className="absolute -bottom-28 right-1/4 w-[30rem] h-[24rem] bg-rose-900/22 rounded-full blur-[145px] pointer-events-none" />
+          <div className="absolute top-0 inset-x-0 h-[2px] bg-gradient-to-r from-transparent via-red-500/80 to-transparent pointer-events-none overflow-hidden">
+            <div className="w-1/2 h-full bg-gradient-to-r from-transparent via-rose-200 to-transparent animate-ultron-sweep" />
+          </div>
+          <div className="absolute bottom-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-red-600/60 to-transparent pointer-events-none" />
         </>
       )}
 
@@ -2506,6 +2743,7 @@ export default function App() {
         onUpdateResponsePrefs={(updater) => setResponsePrefs((prev) => updater(prev))}
         onResetResponsePrefs={() => setResponsePrefs(DEFAULT_RESPONSE_PREFS)}
         theme={theme}
+        onThemeChange={handleThemeChange}
       />
 
       <RemindersModal
@@ -2514,11 +2752,51 @@ export default function App() {
         reminders={reminders}
         onAddReminder={handleAddReminder}
         onToggleReminder={handleToggleReminder}
+        onSnoozeReminder={handleSnoozeReminder}
         onDeleteReminder={handleDeleteReminder}
         onClearCompleted={handleClearCompletedReminders}
         theme={theme}
         isSynced={Boolean(authUser)}
+        voiceName={responsePrefs.voiceName}
+        focusSession={focusSession}
+        onFocusAction={(patch) => setFocusSession((prev) => ({ ...prev, ...patch }))}
       />
+
+      <FlashcardsModal
+        isOpen={isStudyOpen}
+        onClose={() => setIsStudyOpen(false)}
+        sourceContent={studySourceContent}
+        theme={theme}
+      />
+
+      {focusSession.running && !isRemindersOpen && (
+        <button
+          type="button"
+          onClick={() => {
+            cyberAudio.playTab();
+            setIsRemindersOpen(true);
+          }}
+          className="fixed bottom-20 right-3 sm:right-5 z-40 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-white/20 bg-black/80 backdrop-blur-xl text-xs font-mono text-white shadow-lg hover:bg-black/95 transition-colors cursor-pointer"
+          title="Abrir Modo Foco"
+        >
+          <Timer
+            className={`w-3.5 h-3.5 animate-pulse ${
+              theme === 'ultron'
+                ? 'text-red-400'
+                : theme === 'nebula'
+                ? 'text-fuchsia-300'
+                : theme === 'simple'
+                ? 'text-slate-100'
+                : 'text-cyan-300'
+            }`}
+          />
+          <span className="tabular-nums">
+            {focusSession.mode === 'break' ? 'Pausa' : 'Foco'} ·{' '}
+            {String(Math.floor(focusSession.remainingSec / 60)).padStart(2, '0')}:
+            {String(focusSession.remainingSec % 60).padStart(2, '0')}
+          </span>
+        </button>
+      )}
 
       {dueBannerReminders.length > 0 && (
         <div className="fixed top-16 right-3 sm:right-5 z-50 w-72 sm:w-80 space-y-2 animate-fadeIn">
@@ -2533,11 +2811,32 @@ export default function App() {
                   Lembrete no horário
                 </p>
                 <p className="text-xs font-medium text-white break-words mt-0.5">{rem.title}</p>
-                <div className="flex items-center gap-2 mt-2 text-[10px] font-mono">
+                <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10px] font-mono">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cyberAudio.playVoice();
+                      speakReminderAlert(rem.title, rem.notes, responsePrefs.voiceName || 'Kore');
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/45 text-cyan-100 hover:bg-cyan-500/35 cursor-pointer"
+                    title="Ouvir lembrete"
+                  >
+                    <Volume2 className="w-3 h-3" />
+                    <span>Ouvir</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSnoozeReminder(rem.id, 10)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 cursor-pointer"
+                    title="Adiar 10 minutos"
+                  >
+                    <TimerReset className="w-3 h-3" />
+                    <span>+10 min</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleToggleReminder(rem.id)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/40"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/40 cursor-pointer"
                   >
                     <Check className="w-3 h-3" />
                     <span>Concluir</span>
@@ -2548,7 +2847,7 @@ export default function App() {
                       setIsRemindersOpen(true);
                       setDueBannerReminders((prev) => prev.filter((x) => x.id !== rem.id));
                     }}
-                    className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-slate-200"
+                    className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-slate-200 cursor-pointer"
                   >
                     Abrir
                   </button>
@@ -2599,7 +2898,7 @@ export default function App() {
         persona={persona}
         onPersonaChange={setPersona}
         theme={theme}
-        onThemeChange={setTheme}
+        onThemeChange={handleThemeChange}
         userProfile={userProfile}
         authUser={authUser}
         onOpenAccount={() => setIsAccountOpen(true)}
@@ -2621,7 +2920,7 @@ export default function App() {
           useSearch={useSearch}
           onToggleSearch={() => setUseSearch(!useSearch)}
           theme={theme}
-          onThemeChange={setTheme}
+          onThemeChange={handleThemeChange}
           onOpenSite={hasRegisteredEmail ? undefined : () => navigateToView('site')}
         />
 
@@ -2654,11 +2953,27 @@ export default function App() {
                     onFeedback={handleFeedback}
                     onPollVote={handlePollVote}
                     onAddReminder={handleAddReminder}
+                    onQuickFollowUp={
+                      !message.error && message.role === 'model'
+                        ? (prompt) => handleSendMessage(prompt)
+                        : undefined
+                    }
+                    onStudyMessage={
+                      !message.error && message.role === 'model'
+                        ? (content) => {
+                            setStudySourceContent(content);
+                            setIsStudyOpen(true);
+                          }
+                        : undefined
+                    }
                     reminders={reminders}
                     isBusy={isThinking}
                     isStreaming={streamingMsgIds.has(message.id)}
                     isHighlighted={highlightedMsgId === message.id}
                     textSize={responsePrefs.fontSize}
+                    fontFamily={responsePrefs.fontFamily}
+                    lineSpacing={responsePrefs.lineSpacing}
+                    showReadingMeta={responsePrefs.showReadingMeta}
                     voiceName={responsePrefs.voiceName}
                     theme={theme}
                   />
@@ -2689,7 +3004,9 @@ export default function App() {
               title="Ir para o final da conversa"
               className={`absolute bottom-3 right-4 sm:right-6 z-30 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium shadow-lg border backdrop-blur-md transition-all cursor-pointer animate-fadeIn ${
                 theme === 'nebula'
-                  ? 'bg-purple-950/90 hover:bg-purple-900/95 border-purple-500/40 text-purple-100'
+                  ? 'bg-[#19073a]/92 hover:bg-[#240a52]/95 border-fuchsia-300/45 text-fuchsia-50 shadow-[0_6px_22px_rgba(217,70,239,0.28)]'
+                  : theme === 'ultron'
+                  ? 'bg-[#1a0307]/95 hover:bg-red-950/95 border-red-500/55 text-rose-100 shadow-[0_0_18px_rgba(255,30,56,0.28)]'
                   : theme === 'simple'
                   ? 'bg-slate-900/95 hover:bg-slate-800 border-slate-700 text-slate-100'
                   : 'bg-slate-900/90 hover:bg-slate-800 border-cyan-500/40 text-cyan-200 shadow-cyan-500/15'

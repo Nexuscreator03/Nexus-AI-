@@ -77,7 +77,7 @@ service cloud.firestore {
         && isValidStringList(data.dislikedTopics, 30)
         && isValidStringList(data.notes, 50)
         && (!('slangTerms' in data) || isValidStringList(data.slangTerms, 25))
-        && (!('preferredTheme' in data) || data.preferredTheme in ['simple', 'cyber', 'nebula'])
+        && (!('preferredTheme' in data) || data.preferredTheme in ['simple', 'cyber', 'nebula', 'ultron'])
         && (!('preferredPersona' in data) || data.preferredPersona in ['standard', 'cyber', 'code', 'concise'])
         && (!('preferredUseSearch' in data) || data.preferredUseSearch is bool)
         && (!('voiceName' in data) || data.voiceName in ['Kore', 'Zephyr', 'Charon', 'Fenrir'])

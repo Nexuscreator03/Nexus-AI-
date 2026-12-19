@@ -76,14 +76,16 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const newBtnClass =
     theme === 'simple'
-      ? 'bg-white hover:bg-slate-200 text-[#0d0f16]'
+      ? 'bg-gradient-to-b from-white via-slate-50 to-slate-200 hover:from-white hover:to-white text-[#0b0e14] shadow-[0_4px_16px_rgba(255,255,255,0.14)]'
       : theme === 'nebula'
-      ? 'bg-gradient-to-r from-purple-600 to-fuchsia-600 hover:from-purple-500 hover:to-fuchsia-500 text-white shadow-[0_0_15px_rgba(168,85,247,0.4)]'
+      ? 'bg-gradient-to-r from-violet-500 via-fuchsia-500 to-sky-400 hover:from-violet-400 hover:via-fuchsia-400 hover:to-sky-300 text-white shadow-[0_4px_20px_rgba(217,70,239,0.45),0_0_12px_rgba(56,189,248,0.22)]'
+      : theme === 'ultron'
+      ? 'ultron-chamfer-sm bg-gradient-to-r from-[#ff1e38] via-red-600 to-rose-700 hover:from-[#ff3b52] hover:to-red-500 text-white shadow-[0_0_18px_rgba(255,30,56,0.45)]'
       : 'bg-gradient-to-r from-cyan-400 via-sky-400 to-blue-500 hover:from-cyan-300 hover:to-blue-400 text-[#020814] shadow-[0_0_18px_rgba(34,211,238,0.45)]';
 
   return (
     <header
-      className={`h-14 md:h-16 border-b px-2.5 sm:px-4 md:px-6 flex items-center justify-between gap-2 relative z-30 shrink-0 w-full max-w-full overflow-hidden transition-colors duration-300 ${colors.headerBg}`}
+      className={`h-14 md:h-16 border-b px-2.5 sm:px-4 md:px-6 flex items-center justify-between gap-2 relative z-30 shrink-0 w-full max-w-full overflow-hidden transition-colors duration-150 ${colors.headerBg}`}
     >
       <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
         <button
@@ -154,7 +156,14 @@ export const Navbar: React.FC<NavbarProps> = ({
         <button
           onClick={() => {
             cyberAudio.playTheme();
-            const nextTheme = theme === 'cyber' ? 'nebula' : theme === 'nebula' ? 'simple' : 'cyber';
+            const nextTheme =
+              theme === 'cyber'
+                ? 'nebula'
+                : theme === 'nebula'
+                ? 'ultron'
+                : theme === 'ultron'
+                ? 'simple'
+                : 'cyber';
             onThemeChange(nextTheme);
           }}
           className={`sm:hidden p-2 rounded-lg border bg-black/30 ${colors.borderSubtle} ${colors.accent}`}
