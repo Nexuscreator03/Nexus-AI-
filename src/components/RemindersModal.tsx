@@ -7,6 +7,7 @@ import {
   Check,
   Trash2,
   CalendarClock,
+  CalendarPlus,
   CheckCircle2,
   Clock,
   Sparkles,
@@ -30,6 +31,7 @@ import { getThemeColors } from '../utils/themeStyles';
 import { cyberAudio } from '../utils/audio';
 import {
   REMINDER_REPEAT_OPTIONS,
+  downloadReminderIcs,
   formatReminderDue,
   formatReminderRepeat,
 } from '../utils/reminders';
@@ -700,6 +702,9 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
           {testSentMsg && (
             <p className="text-[10px] font-mono text-emerald-300 animate-fadeIn">{testSentMsg}</p>
           )}
+          <p className="text-[10px] font-mono text-slate-400/90 leading-relaxed pt-1">
+            Dica celular: sites não abrem alarme sobre a tela bloqueada. Se a notificação vier sem som, ative <strong className="text-slate-200">Som + Pop-up</strong> em Configurações do navegador → Notificações (e bateria <strong className="text-slate-200">Sem restrições</strong>), ou toque no ícone <CalendarPlus className="inline w-3 h-3 text-slate-200 -mt-0.5" /> no lembrete para adicionar ao alarme/calendário nativo.
+          </p>
           {notifPerm === 'denied' && (
             <div className="p-2.5 rounded-lg bg-rose-950/25 border border-rose-500/25 space-y-2 text-[10px] font-mono text-slate-300 leading-relaxed">
               {isEmbedded ? (
@@ -1002,6 +1007,24 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
                   </div>
 
                   <div className="flex items-center gap-0.5 shrink-0">
+                    {!item.completed && item.dueAt && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          cyberAudio.playClick();
+                          const ok = downloadReminderIcs(item);
+                          if (ok) {
+                            setTestSentMsg('Arquivo .ics baixado! Abra para salvar no alarme/calendário nativo do celular.');
+                            window.setTimeout(() => setTestSentMsg(null), 5000);
+                          }
+                        }}
+                        className="p-1 rounded-md text-slate-400 hover:text-emerald-300 hover:bg-emerald-950/30 transition-colors cursor-pointer"
+                        title="Salvar no alarme / calendário nativo do celular (.ics)"
+                        aria-label="Salvar no alarme nativo do celular"
+                      >
+                        <CalendarPlus className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

@@ -54,6 +54,7 @@ self.addEventListener('push', (event) => {
           renotify: true,
           requireInteraction: true,
           silent: false,
+          timestamp: dueAt,
           vibrate: [400, 160, 400, 160, 620],
           data: {
             reminderId,

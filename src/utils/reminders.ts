@@ -179,3 +179,98 @@ export function formatReminderDue(dueAt?: number | null): string {
   const dateStr = target.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
   return `${dateStr} às ${timeStr}`;
 }
+
+function escapeIcsText(raw: string): string {
+  return raw
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r?\n/g, '\\n');
+}
+
+function formatIcsUtc(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    d.getUTCFullYear().toString() +
+    pad(d.getUTCMonth() + 1) +
+    pad(d.getUTCDate()) +
+    'T' +
+    pad(d.getUTCHours()) +
+    pad(d.getUTCMinutes()) +
+    pad(d.getUTCSeconds()) +
+    'Z'
+  );
+}
+
+export function downloadReminderIcs(reminder: {
+  id: string;
+  title: string;
+  notes?: string;
+  dueAt?: number | null;
+  repeat?: ReminderRepeat | null;
+}): boolean {
+  if (typeof document === 'undefined') return false;
+  const startMs = reminder.dueAt && reminder.dueAt > 0 ? reminder.dueAt : Date.now() + 60_000;
+  const endMs = startMs + 15 * 60_000;
+  const dtStamp = formatIcsUtc(Date.now());
+  const dtStart = formatIcsUtc(startMs);
+  const dtEnd = formatIcsUtc(endMs);
+
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Nexus AI//Lembretes//PT-BR',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'BEGIN:VEVENT',
+    `UID:${reminder.id}@nexus-ai`,
+    `DTSTAMP:${dtStamp}`,
+    `DTSTART:${dtStart}`,
+    `DTEND:${dtEnd}`,
+    `SUMMARY:${escapeIcsText(reminder.title || 'Lembrete Nexus AI')}`,
+  ];
+
+  if (reminder.notes?.trim()) {
+    lines.push(`DESCRIPTION:${escapeIcsText(reminder.notes.trim())}`);
+  }
+  if (reminder.repeat === 'daily') {
+    lines.push('RRULE:FREQ=DAILY');
+  } else if (reminder.repeat === 'weekdays') {
+    lines.push('RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR');
+  } else if (reminder.repeat === 'weekly') {
+    lines.push('RRULE:FREQ=WEEKLY');
+  }
+
+  lines.push(
+    'BEGIN:VALARM',
+    'TRIGGER:PT0S',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:${escapeIcsText(reminder.title || 'Lembrete Nexus AI')}`,
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR'
+  );
+
+  try {
+    const blob = new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const slug = (reminder.title || 'lembrete')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 32);
+    a.download = `nexus-${slug || 'alarme'}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return true;
+  } catch {
+    return false;
+  }
+}
