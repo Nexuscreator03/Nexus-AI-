@@ -61,9 +61,13 @@
           "type": "array",
           "description": "Learned slang and frequent casual expressions used by the user"
         },
+        "memorizedConversations": {
+          "type": "array",
+          "description": "Explicitly memorized conversation snapshots that persist even if original conversations are deleted"
+        },
         "preferredTheme": {
           "type": "string",
-          "enum": ["simple", "cyber", "nebula"],
+          "enum": ["simple", "cyber", "nebula", "ultron"],
           "maxLength": 20
         },
         "preferredPersona": {
@@ -159,6 +163,12 @@
         },
         "isArchived": {
           "type": "boolean"
+        },
+        "isMemorized": {
+          "type": "boolean"
+        },
+        "memorizedAt": {
+          "type": "number"
         },
         "projectId": {
           "type": "string",
@@ -347,6 +357,35 @@
         }
       },
       "required": ["id", "visitorId", "visitorToken", "title", "messages", "createdAt", "updatedAt"]
+    },
+    "AdminUpdate": {
+      "title": "AdminUpdate",
+      "description": "Changelog update entry managed exclusively by verified admin inside the Admin Panel.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "category": {
+          "type": "string",
+          "enum": ["feature", "fix", "improvement", "security"],
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "number"
+        }
+      },
+      "required": ["id", "title", "summary", "category", "createdAt"]
     }
   },
   "firestore": {
@@ -377,6 +416,10 @@
     "/visitors/{visitorId}/conversations/{convId}": {
       "schema": { "$ref": "#/entities/VisitorConversation" },
       "description": "Non-signed-in visitor conversation logs, readable exclusively by verified admin."
+    },
+    "/appUpdates/{updateId}": {
+      "schema": { "$ref": "#/entities/AdminUpdate" },
+      "description": "Changelog and update history entries accessible exclusively by verified admin."
     }
   }
 }

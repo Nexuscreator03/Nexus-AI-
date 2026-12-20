@@ -147,7 +147,7 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
   onSendText,
 }) => {
   const [mode, setMode] = useState<'voice' | 'text'>(initialMode);
-  const [status, setStatus] = useState<'connecting' | 'listening' | 'speaking' | 'muted' | 'error'>('connecting');
+  const [status, setStatus] = useState<'connecting' | 'reconnecting' | 'listening' | 'speaking' | 'muted' | 'error'>('connecting');
   const [isMuted, setIsMuted] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [textDraft, setTextDraft] = useState('');
@@ -168,11 +168,18 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
   const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const activeOutSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const nextStartTimeRef = useRef(0);
+  const pingTimerRef = useRef<number | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptsRef = useRef(0);
+  const resumptionHandleRef = useRef<string | undefined>(undefined);
+  const intentionalCloseRef = useRef(false);
   const isMutedRef = useRef(false);
   const isReadyRef = useRef(false);
   const turnsRef = useRef<LiveTranscriptTurn[]>([]);
   const userDraftRef = useRef('');
   const aiDraftRef = useRef('');
+  const propsRef = useRef({ voiceName, userName, persona, slangTerms });
+  propsRef.current = { voiceName, userName, persona, slangTerms };
 
   isMutedRef.current = isMuted;
 
@@ -213,8 +220,41 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
     setLiveAiDraft('');
   };
 
-  const cleanupVoice = () => {
+  const clearTimers = () => {
+    if (pingTimerRef.current !== null) {
+      window.clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  };
+
+  const closeSocketOnly = () => {
     isReadyRef.current = false;
+    if (pingTimerRef.current !== null) {
+      window.clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+    if (wsRef.current) {
+      try {
+        wsRef.current.onopen = null;
+        wsRef.current.onmessage = null;
+        wsRef.current.onerror = null;
+        wsRef.current.onclose = null;
+        if (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING) {
+          wsRef.current.close();
+        }
+      } catch {}
+      wsRef.current = null;
+    }
+  };
+
+  const cleanupVoice = () => {
+    intentionalCloseRef.current = true;
+    clearTimers();
+    closeSocketOnly();
     audioLevelRef.current = 0;
     clearPlaybackQueue();
     if (processorRef.current) {
@@ -246,18 +286,6 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
       } catch {}
       outputCtxRef.current = null;
     }
-    if (wsRef.current) {
-      try {
-        wsRef.current.onopen = null;
-        wsRef.current.onmessage = null;
-        wsRef.current.onerror = null;
-        wsRef.current.onclose = null;
-        if (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING) {
-          wsRef.current.close();
-        }
-      } catch {}
-      wsRef.current = null;
-    }
   };
 
   const handleCloseClean = (openFull = false) => {
@@ -281,6 +309,9 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
     }
 
     stopGlobalTts();
+    intentionalCloseRef.current = false;
+    reconnectAttemptsRef.current = 0;
+    resumptionHandleRef.current = undefined;
     setStatus('connecting');
     setErrorMsg(null);
     setIsMuted(false);
@@ -289,6 +320,158 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
     userDraftRef.current = '';
     aiDraftRef.current = '';
     let cancelled = false;
+
+    const scheduleReconnect = (handle?: string | null) => {
+      if (cancelled || intentionalCloseRef.current) return;
+      commitDrafts();
+      closeSocketOnly();
+      if (handle) resumptionHandleRef.current = handle;
+      if (reconnectAttemptsRef.current >= 6) {
+        setErrorMsg('Conexão de voz interrompida. Toque em Ao vivo para tentar novamente.');
+        setStatus('error');
+        return;
+      }
+      reconnectAttemptsRef.current += 1;
+      const delayMs = Math.min(3200, 450 * Math.pow(1.4, reconnectAttemptsRef.current - 1));
+      setStatus('reconnecting');
+      setErrorMsg(null);
+      if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = window.setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (!cancelled && !intentionalCloseRef.current) connectWs(true);
+      }, delayMs);
+    };
+
+    const connectWs = (isReconnect: boolean) => {
+      if (cancelled || intentionalCloseRef.current) return;
+      closeSocketOnly();
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/api/live`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled || intentionalCloseRef.current) return;
+        const sp = propsRef.current;
+        const priorTranscript = isReconnect
+          ? turnsRef.current
+              .slice(-10)
+              .map((t) => `${t.role === 'user' ? 'Usuário' : 'NEXUS'}: ${t.text.slice(0, 200)}`)
+              .join('\n')
+              .slice(-2000)
+          : undefined;
+        ws.send(
+          JSON.stringify({
+            type: 'start',
+            voiceName: sp.voiceName,
+            userName: sp.userName,
+            persona: sp.persona,
+            slangTerms: sp.slangTerms,
+            resumptionHandle: isReconnect ? resumptionHandleRef.current : undefined,
+            priorTranscript,
+          })
+        );
+        pingTimerRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ type: 'ping' }));
+            } catch {}
+          }
+        }, 15000);
+      };
+
+      ws.onmessage = (ev) => {
+        if (cancelled || intentionalCloseRef.current) return;
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'pong') return;
+          if (msg.type === 'ready') {
+            isReadyRef.current = true;
+            reconnectAttemptsRef.current = 0;
+            setErrorMsg(null);
+            setStatus(isMutedRef.current ? 'muted' : 'listening');
+            if (!isReconnect) cyberAudio.playVoice();
+          } else if (msg.type === 'resumptionUpdate' && typeof msg.handle === 'string') {
+            resumptionHandleRef.current = msg.handle;
+          } else if (msg.type === 'audio' && typeof msg.data === 'string') {
+            setStatus('speaking');
+            const outCtx = outputCtxRef.current;
+            if (!outCtx) return;
+            if (outCtx.state === 'suspended') void outCtx.resume().catch(() => {});
+            const floats = decodePcm24kBase64ToFloat32(msg.data);
+            if (floats.length === 0) return;
+
+            const buf = outCtx.createBuffer(1, floats.length, 24000);
+            buf.copyToChannel(floats, 0);
+            const src = outCtx.createBufferSource();
+            src.buffer = buf;
+            src.connect(outCtx.destination);
+            const startAt = Math.max(outCtx.currentTime + 0.015, nextStartTimeRef.current);
+            src.start(startAt);
+            nextStartTimeRef.current = startAt + buf.duration;
+            activeOutSourcesRef.current.add(src);
+            src.onended = () => {
+              activeOutSourcesRef.current.delete(src);
+              if (activeOutSourcesRef.current.size === 0 && !cancelled && isReadyRef.current) {
+                setStatus(isMutedRef.current ? 'muted' : 'listening');
+              }
+            };
+          } else if (msg.type === 'inputTranscript' && typeof msg.text === 'string') {
+            if (aiDraftRef.current.trim()) commitDrafts();
+            userDraftRef.current = `${userDraftRef.current} ${msg.text}`.replace(/\s+/g, ' ').trim();
+            setLiveUserDraft(userDraftRef.current);
+            if (msg.finished) commitDrafts();
+          } else if (msg.type === 'inputTranscriptFinished') {
+            if (userDraftRef.current.trim()) {
+              turnsRef.current.push({ role: 'user', text: userDraftRef.current.trim() });
+              userDraftRef.current = '';
+              setLiveUserDraft('');
+            }
+          } else if (msg.type === 'outputTranscript' && typeof msg.text === 'string') {
+            if (userDraftRef.current.trim()) {
+              const u = userDraftRef.current.trim();
+              userDraftRef.current = '';
+              setLiveUserDraft('');
+              turnsRef.current.push({ role: 'user', text: u });
+            }
+            aiDraftRef.current = `${aiDraftRef.current}${msg.text}`;
+            setLiveAiDraft(aiDraftRef.current);
+            if (msg.finished) commitDrafts();
+          } else if (msg.type === 'outputTranscriptFinished') {
+            if (aiDraftRef.current.trim()) {
+              turnsRef.current.push({ role: 'model', text: aiDraftRef.current.trim() });
+              aiDraftRef.current = '';
+              setLiveAiDraft('');
+            }
+          } else if (msg.type === 'interrupted') {
+            clearPlaybackQueue();
+            commitDrafts();
+            setStatus(isMutedRef.current ? 'muted' : 'listening');
+          } else if (msg.type === 'turnComplete') {
+            commitDrafts();
+            if (activeOutSourcesRef.current.size === 0 && isReadyRef.current) {
+              setStatus(isMutedRef.current ? 'muted' : 'listening');
+            }
+          } else if (msg.type === 'goAway' || msg.type === 'closed') {
+            scheduleReconnect(msg.resumptionHandle || resumptionHandleRef.current);
+          } else if (msg.type === 'error') {
+            commitDrafts();
+            if (!isReadyRef.current && reconnectAttemptsRef.current < 2) {
+              scheduleReconnect(null);
+            } else {
+              setErrorMsg(msg.message || 'Erro na conversa por voz.');
+              setStatus('error');
+            }
+          }
+        } catch {}
+      };
+
+      ws.onerror = () => {};
+      ws.onclose = () => {
+        if (!cancelled && !intentionalCloseRef.current) {
+          scheduleReconnect(resumptionHandleRef.current);
+        }
+      };
+    };
 
     const startLive = async () => {
       try {
@@ -319,89 +502,7 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
         if (outputCtx.state === 'suspended') await outputCtx.resume().catch(() => {});
         nextStartTimeRef.current = outputCtx.currentTime;
 
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const ws = new WebSocket(`${proto}//${window.location.host}/api/live`);
-        wsRef.current = ws;
-
-        ws.onopen = () => {
-          if (cancelled) return;
-          ws.send(
-            JSON.stringify({
-              type: 'start',
-              voiceName,
-              userName,
-              persona,
-              slangTerms,
-            })
-          );
-        };
-
-        ws.onmessage = (ev) => {
-          if (cancelled) return;
-          try {
-            const msg = JSON.parse(ev.data);
-            if (msg.type === 'ready') {
-              isReadyRef.current = true;
-              setStatus('listening');
-              cyberAudio.playVoice();
-            } else if (msg.type === 'audio' && typeof msg.data === 'string') {
-              setStatus('speaking');
-              const outCtx = outputCtxRef.current;
-              if (!outCtx) return;
-              if (outCtx.state === 'suspended') void outCtx.resume().catch(() => {});
-              const floats = decodePcm24kBase64ToFloat32(msg.data);
-              if (floats.length === 0) return;
-
-              const buf = outCtx.createBuffer(1, floats.length, 24000);
-              buf.copyToChannel(floats, 0);
-              const src = outCtx.createBufferSource();
-              src.buffer = buf;
-              src.connect(outCtx.destination);
-              const startAt = Math.max(outCtx.currentTime + 0.015, nextStartTimeRef.current);
-              src.start(startAt);
-              nextStartTimeRef.current = startAt + buf.duration;
-              activeOutSourcesRef.current.add(src);
-              src.onended = () => {
-                activeOutSourcesRef.current.delete(src);
-                if (activeOutSourcesRef.current.size === 0 && !cancelled) {
-                  setStatus(isMutedRef.current ? 'muted' : 'listening');
-                }
-              };
-            } else if (msg.type === 'inputTranscript' && typeof msg.text === 'string') {
-              if (aiDraftRef.current.trim()) commitDrafts();
-              userDraftRef.current = `${userDraftRef.current} ${msg.text}`.replace(/\s+/g, ' ').trim();
-              setLiveUserDraft(userDraftRef.current);
-            } else if (msg.type === 'outputTranscript' && typeof msg.text === 'string') {
-              if (userDraftRef.current.trim()) {
-                const u = userDraftRef.current.trim();
-                userDraftRef.current = '';
-                setLiveUserDraft('');
-                turnsRef.current.push({ role: 'user', text: u });
-              }
-              aiDraftRef.current = `${aiDraftRef.current}${msg.text}`;
-              setLiveAiDraft(aiDraftRef.current);
-            } else if (msg.type === 'interrupted') {
-              clearPlaybackQueue();
-              commitDrafts();
-              setStatus(isMutedRef.current ? 'muted' : 'listening');
-            } else if (msg.type === 'turnComplete') {
-              commitDrafts();
-              if (activeOutSourcesRef.current.size === 0) {
-                setStatus(isMutedRef.current ? 'muted' : 'listening');
-              }
-            } else if (msg.type === 'error') {
-              setErrorMsg(msg.message || 'Erro na conversa por voz.');
-              setStatus('error');
-            }
-          } catch {}
-        };
-
-        ws.onerror = () => {
-          if (!cancelled) {
-            setErrorMsg('Conexão de voz interrompida.');
-            setStatus('error');
-          }
-        };
+        connectWs(false);
 
         const srcNode = inputCtx.createMediaStreamSource(stream);
         const processor = inputCtx.createScriptProcessor(2048, 1, 1);
@@ -412,6 +513,8 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
         silentGain.gain.value = 0;
 
         processor.onaudioprocess = (e) => {
+          const ctxNow = inputCtxRef.current;
+          if (ctxNow && ctxNow.state === 'suspended') void ctxNow.resume().catch(() => {});
           if (cancelled || !isReadyRef.current || isMutedRef.current) {
             audioLevelRef.current = 0;
             return;
@@ -423,7 +526,9 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
           for (let i = 0; i < ch0.length; i++) sumSq += ch0[i] * ch0[i];
           const rms = Math.sqrt(sumSq / ch0.length);
           audioLevelRef.current = Math.min(1, rms * 7.5);
-          wsCurr.send(JSON.stringify({ type: 'audio', data: downsampleTo16kPcmBase64(ch0, inputCtx.sampleRate) }));
+          try {
+            wsCurr.send(JSON.stringify({ type: 'audio', data: downsampleTo16kPcmBase64(ch0, ctxNow?.sampleRate || 16000) }));
+          } catch {}
         };
 
         srcNode.connect(processor);
@@ -567,12 +672,14 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
       ? 'Modo texto rápido'
       : status === 'connecting'
       ? 'Conectando voz...'
+      : status === 'reconnecting'
+      ? 'Reconectando voz...'
       : status === 'speaking'
       ? 'Nexus falando...'
       : status === 'muted'
       ? 'Microfone pausado'
       : status === 'error'
-      ? 'Sem acesso ao microfone'
+      ? 'Conexão interrompida'
       : 'Ouvindo você...';
 
   return (
@@ -622,7 +729,7 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
             <CyberGearLogo
               size={48}
               glow
-              spinning={mode === 'voice' && (status === 'speaking' || status === 'connecting')}
+              spinning={mode === 'voice' && (status === 'speaking' || status === 'connecting' || status === 'reconnecting')}
               theme={theme}
             />
           </div>
@@ -635,7 +742,7 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
 
           <div className="space-y-1 min-h-[2.75rem] px-2 w-full">
             <p className={`inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider font-semibold ${p.accent}`}>
-              {mode === 'voice' && status === 'connecting' && <Loader2 className="w-3 h-3 animate-spin" />}
+              {mode === 'voice' && (status === 'connecting' || status === 'reconnecting') && <Loader2 className="w-3 h-3 animate-spin" />}
               <span>{statusLabel}</span>
             </p>
             {errorMsg ? (

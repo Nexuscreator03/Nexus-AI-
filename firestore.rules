@@ -59,7 +59,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'email', 'name', 'city', 'humorPreference', 'technicalDepth',
           'autonomyDecisiveness', 'likedTopics', 'dislikedTopics',
-          'userVibe', 'totalLikes', 'totalDislikes', 'notes',
+          'userVibe', 'totalLikes', 'totalDislikes', 'notes', 'memorizedConversations',
           'slangTerms', 'preferredTheme', 'preferredPersona', 'preferredUseSearch',
           'voiceName', 'responseTone', 'responseLength', 'responseFormat',
           'responseUseEmojis', 'responseFontSize', 'customInstructions', 'updatedAt'
@@ -76,6 +76,7 @@ service cloud.firestore {
         && isValidStringList(data.likedTopics, 30)
         && isValidStringList(data.dislikedTopics, 30)
         && isValidStringList(data.notes, 50)
+        && (!('memorizedConversations' in data) || (data.memorizedConversations is list && data.memorizedConversations.size() <= 40))
         && (!('slangTerms' in data) || isValidStringList(data.slangTerms, 25))
         && (!('preferredTheme' in data) || data.preferredTheme in ['simple', 'cyber', 'nebula', 'ultron'])
         && (!('preferredPersona' in data) || data.preferredPersona in ['standard', 'cyber', 'code', 'concise'])
@@ -96,7 +97,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'ownerUid', 'title', 'messages', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'ownerUid', 'title', 'messages', 'createdAt', 'updatedAt',
-          'isFavorite', 'isArchived', 'projectId'
+          'isFavorite', 'isArchived', 'isMemorized', 'memorizedAt', 'projectId'
         ])
         && data.id == convId
         && isValidId(data.id)
@@ -108,6 +109,8 @@ service cloud.firestore {
         && data.updatedAt is number && data.updatedAt >= 0
         && (!('isFavorite' in data) || data.isFavorite is bool)
         && (!('isArchived' in data) || data.isArchived is bool)
+        && (!('isMemorized' in data) || data.isMemorized is bool)
+        && (!('memorizedAt' in data) || (data.memorizedAt is number && data.memorizedAt >= 0))
         && (!('projectId' in data) || (data.projectId is string && data.projectId.size() <= 128));
     }
 
@@ -175,6 +178,17 @@ service cloud.firestore {
         && data.messages is list && data.messages.size() <= 120
         && data.createdAt is number && data.createdAt >= 0
         && data.updatedAt is number && data.updatedAt >= 0;
+    }
+
+    function isValidAdminUpdate(data, updateId) {
+      return data.keys().hasAll(['id', 'title', 'summary', 'category', 'createdAt'])
+        && data.keys().hasOnly(['id', 'title', 'summary', 'category', 'createdAt'])
+        && data.id == updateId
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 1000
+        && data.category in ['feature', 'fix', 'improvement', 'security']
+        && data.createdAt is number && data.createdAt >= 0;
     }
 
     // Authenticated User Directory (owner writes own entry; verified admin can read/list all users)
@@ -252,7 +266,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'email', 'name', 'city', 'humorPreference', 'technicalDepth',
           'autonomyDecisiveness', 'likedTopics', 'dislikedTopics',
-          'userVibe', 'totalLikes', 'totalDislikes', 'notes',
+          'userVibe', 'totalLikes', 'totalDislikes', 'notes', 'memorizedConversations',
           'slangTerms', 'preferredTheme', 'preferredPersona', 'preferredUseSearch',
           'voiceName', 'responseTone', 'responseLength', 'responseFormat',
           'responseUseEmojis', 'responseFontSize', 'customInstructions', 'updatedAt'
@@ -277,7 +291,7 @@ service cloud.firestore {
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'messages', 'updatedAt', 'isFavorite', 'isArchived', 'projectId'
+          'title', 'messages', 'updatedAt', 'isFavorite', 'isArchived', 'isMemorized', 'memorizedAt', 'projectId'
         ]);
       allow delete: if isValidId(userId) && isValidId(convId) && isOwner(userId);
     }
@@ -324,6 +338,20 @@ service cloud.firestore {
           'title', 'notes', 'dueAt', 'repeat', 'completed', 'sourceConvId', 'updatedAt'
         ]);
       allow delete: if isValidId(userId) && isValidId(reminderId) && isOwner(userId);
+    }
+
+    // Admin Panel Update Changelog (exclusively accessible by verified Admin)
+    match /appUpdates/{updateId} {
+      allow get, delete: if isValidId(updateId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(updateId)
+        && isAdmin()
+        && isValidAdminUpdate(incoming(), updateId);
+      allow update: if isValidId(updateId)
+        && isAdmin()
+        && isValidAdminUpdate(incoming(), updateId)
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'category']);
     }
   }
 }

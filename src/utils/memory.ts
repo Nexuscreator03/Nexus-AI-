@@ -1,4 +1,4 @@
-import { Conversation, UserProfile } from '../types/chat';
+import { Conversation, MemorizedConversation, UserProfile } from '../types/chat';
 
 function normalizeText(str: string): string {
   return str
@@ -390,23 +390,82 @@ export function learnFromFeedback(
 }
 
 /**
- * Builds a smart cross-conversation memory string from ALL past conversations
- * so NEXUS AI can answer questions about older chats and recall prior context.
+ * Detects explicit Portuguese commands asking Nexus to memorize the conversation.
+ */
+export function isMemorizeCommand(text: string): boolean {
+  if (!text) return false;
+  const clean = text.trim();
+  if (clean.length < 4) return false;
+  return /\b(?:memoriz[ae]r?|decor[ae]r?(?:\s+(?:isso|isto|tudo|ess[ae]\s+conversa))?|guard[ae]r?\s+(?:ess[ae]\s+(?:conversa|papo|chat|assunto)|(?:isso|isto|tudo)(?:\s+na\s+(?:sua\s+)?mem[oó]ria)?|na\s+(?:sua\s+)?mem[oó]ria)|salv[ae]r?\s+(?:ess[ae]\s+(?:conversa|papo|chat|assunto)|(?:isso|isto|tudo)?\s+na\s+(?:sua\s+)?mem[oó]ria)|(?:bota|coloca|poe|p[õo]e|deixa)\s+(?:isso|isto|tudo|ess[ae]\s+(?:conversa|papo|chat))?\s*na\s+(?:sua\s+)?mem[oó]ria|lembr[ae](?:-se)?\s+d(?:isso|isto|ess[ae]\s+(?:conversa|papo|chat|assunto)|o\s+que\s+(?:a\s+gente\s+)?falamos)|n[aã]o\s+esque(?:ce|ça)\s+(?:disso|disto|ess[ae]\s+(?:conversa|papo|chat)|o\s+que\s+(?:a\s+gente\s+)?falamos)|grav[ae]r?\s+(?:isso|isto|ess[ae]\s+(?:conversa|papo|chat))|arquiv[ae]r?\s+(?:isso\s+)?na\s+mem[oó]ria)\b/i.test(
+    clean
+  );
+}
+
+/**
+ * Builds a compact persistent memory snapshot of a conversation that survives deletion.
+ */
+export function buildMemorizedConversationSnapshot(
+  conv: Conversation,
+  existingId?: string
+): MemorizedConversation {
+  const validMsgs = (conv.messages || []).filter(
+    (m) => !m.error && typeof m.content === 'string' && m.content.trim().length > 0
+  );
+
+  // Pick informative user & assistant turns while skipping trivial bare "memorize" commands
+  const meaningful = validMsgs.filter(
+    (m) => !(m.role === 'user' && isMemorizeCommand(m.content) && m.content.trim().length < 36)
+  );
+  const sourceMsgs = meaningful.length > 0 ? meaningful : validMsgs;
+
+  const keyPoints: string[] = [];
+  for (const m of sourceMsgs.slice(-8)) {
+    const snippet = m.content
+      .replace(/```[\s\S]*?```/g, ' [bloco] ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 160);
+    if (!snippet) continue;
+    keyPoints.push(`${m.role === 'user' ? 'Usuário' : 'NEXUS'}: ${snippet}`);
+    if (keyPoints.length >= 6) break;
+  }
+
+  const summarySource = keyPoints.join(' | ');
+  const summary =
+    summarySource.slice(0, 560) ||
+    `Conversa "${conv.title}" memorizada com ${validMsgs.length} mensagens.`;
+
+  return {
+    id: existingId || `mem-${conv.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || Date.now()}`,
+    sourceConvId: conv.id,
+    title: (conv.title || 'Conversa memorizada').slice(0, 120),
+    summary,
+    keyPoints: keyPoints.map((p) => p.slice(0, 200)).slice(0, 6),
+    messageCount: validMsgs.length,
+    memorizedAt: Date.now(),
+  };
+}
+
+/**
+ * Builds a smart cross-conversation memory string from BOTH active conversations
+ * and explicitly memorized snapshots (which persist even after a chat is deleted!).
  */
 export function buildCrossConversationMemory(
   currentQuery: string,
   allConversations: Conversation[],
-  activeConvId: string | null
+  activeConvId: string | null,
+  memorizedConversations: MemorizedConversation[] = []
 ): string {
   const otherConvs = allConversations.filter(
     (c) => c.id !== activeConvId && c.messages && c.messages.length > 0
   );
+  const memList = Array.isArray(memorizedConversations) ? memorizedConversations : [];
 
-  if (otherConvs.length === 0) return '';
+  if (otherConvs.length === 0 && memList.length === 0) return '';
 
   const queryKeywords = extractKeywords(currentQuery);
   const asksAboutPast =
-    /\b(lembr[aeo]|outra conversa|outras conversas|conversa antiga|conversas antigas|conversa passada|conversas passadas|assunto passado|assuntos passados|outro chat|outra vez|outro dia|j[aá] falamos|falamos|conversamos|disse antes|te contei|te falei|eu disse|ontem|semana passada|me conhece|sabe sobre mim|hist[oó]rico|anterior|passado|meu projeto|meus projetos)\b/i.test(
+    /\b(lembr[aeo]|memoriz|mem[oó]ria|outra conversa|outras conversas|conversa antiga|conversas antigas|conversa passada|conversas passadas|apaguei|apagada|exclu[ií]|assunto passado|assuntos passados|outro chat|outra vez|outro dia|j[aá] falamos|falamos|conversamos|disse antes|te contei|te falei|eu disse|ontem|semana passada|me conhece|sabe sobre mim|hist[oó]rico|anterior|passado|meu projeto|meus projetos)\b/i.test(
       currentQuery
     );
 
@@ -417,8 +476,55 @@ export function buildCrossConversationMemory(
     currentQuery.trim().length <= 45;
   if (isPureGreetingOrAck) return '';
 
+  const lines: string[] = [];
+  let charBudget = asksAboutPast ? 4600 : 1500;
+  const activeConvIds = new Set(allConversations.map((c) => c.id));
+
+  // 1. Explicitly memorized conversations ALWAYS get priority (especially deleted ones!)
+  if (memList.length > 0) {
+    const scoredMems = memList
+      .filter((m) => !activeConvId || m.sourceConvId !== activeConvId)
+      .map((mem) => {
+        const hay = normalizeText(`${mem.title} ${mem.summary} ${(mem.keyPoints || []).join(' ')}`);
+        let score = 2; // Baseline boost for explicit memorization
+        if (mem.sourceConvId && !activeConvIds.has(mem.sourceConvId)) {
+          score += 1.5; // Deleted conversation preserved strictly in permanent memory
+        }
+        for (const kw of queryKeywords) {
+          if (hay.includes(kw)) score += 4;
+        }
+        return { mem, score };
+      })
+      .sort((a, b) => b.score - a.score || b.mem.memorizedAt - a.mem.memorizedAt);
+
+    const selectedMems = asksAboutPast
+      ? scoredMems.slice(0, 8)
+      : scoredMems.filter((s) => s.score >= 5).slice(0, 3);
+
+    if (selectedMems.length > 0) {
+      lines.push('[CONVERSAS MEMORIZADAS EXPLICITAMENTE — PERMANENTES MESMO SE APAGADAS]');
+      for (const { mem } of selectedMems) {
+        if (charBudget <= 180) break;
+        const dateStr = new Date(mem.memorizedAt).toLocaleString('pt-BR', {
+          dateStyle: 'short',
+          timeStyle: 'short',
+        });
+        const wasDeleted = Boolean(mem.sourceConvId && !activeConvIds.has(mem.sourceConvId));
+        const header = `★ "${mem.title}" (memorizada em ${dateStr}${wasDeleted ? ', conversa original apagada' : ''}):`;
+        const body =
+          mem.keyPoints && mem.keyPoints.length > 0
+            ? mem.keyPoints.slice(0, asksAboutPast ? 5 : 3).map((p) => `   - ${p}`).join('\n')
+            : `   - ${mem.summary.slice(0, 300)}`;
+        const block = `${header}\n${body}`;
+        if (charBudget - block.length < 80) continue;
+        lines.push(block);
+        charBudget -= block.length;
+      }
+    }
+  }
+
   const scoredConvs = otherConvs.map((conv) => {
-    let score = 0;
+    let score = conv.isMemorized ? 3 : 0;
     const matchedMessages: Array<{ role: string; text: string; time: string; msgScore: number; idx: number }> = [];
 
     const normTitle = normalizeText(conv.title);
@@ -437,7 +543,6 @@ export function buildCrossConversationMemory(
         }
       }
 
-      // Boost ongoing project / decision statements slightly so relevant continuity surfaces cleanly
       if (/\b(projeto|arquitetura|decidi|prefer[eê]ncia|objetivo|plano|meta)\b/i.test(m.content)) {
         msgScore += 1.0;
       }
@@ -476,16 +581,12 @@ export function buildCrossConversationMemory(
 
   scoredConvs.sort((a, b) => b.score - a.score || b.conv.updatedAt - a.conv.updatedAt);
 
-  // If user didn't ask about the past and zero conversations have real keyword overlap, send only recent top 1 title-level summary
   const hasKeywordMatch = scoredConvs.some((s) => s.matchedMessages.length > 0);
-  if (!asksAboutPast && !hasKeywordMatch) {
+  if (!asksAboutPast && !hasKeywordMatch && lines.length === 0) {
     return '';
   }
 
-  const lines: string[] = [];
-  let charBudget = asksAboutPast ? 4200 : 1100;
   const seenSnippets = new Set<string>();
-
   const topRelevant = scoredConvs
     .filter((s) => asksAboutPast || s.matchedMessages.length > 0)
     .slice(0, asksAboutPast ? 7 : 3);
@@ -495,7 +596,7 @@ export function buildCrossConversationMemory(
       dateStyle: 'short',
       timeStyle: 'short',
     });
-    const header = `• Conversa "${item.conv.title}" (${dateStr}, ${item.conv.messages.length} msgs):`;
+    const header = `• Conversa "${item.conv.title}" (${dateStr}, ${item.conv.messages.length} msgs${item.conv.isMemorized ? ', memorizada' : ''}):`;
     lines.push(header);
     charBudget -= header.length;
 

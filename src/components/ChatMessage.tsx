@@ -20,10 +20,12 @@ import {
   Scissors,
   Sparkles,
   Layers,
+  BookmarkCheck,
 } from 'lucide-react';
 import { Message, ThemeMode, Attachment, AiVoiceId, Reminder } from '../types/chat';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { GroundingSources } from './GroundingSources';
+import { VisualResultsStrip } from './VisualResultsStrip';
 import { CyberGearLogo } from './CyberGearLogo';
 import { cyberAudio } from '../utils/audio';
 import { getThemeColors } from '../utils/themeStyles';
@@ -627,6 +629,15 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                 <span>Editar</span>
               </button>
             )}
+            {message.memorized && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[10px]"
+                title="Informação memorizada"
+              >
+                <BookmarkCheck className="w-3 h-3" />
+                <span>Memorizado</span>
+              </span>
+            )}
             <span>VOCÊ</span>
             <span>•</span>
             <span>{formatTime(message.timestamp)}</span>
@@ -792,6 +803,15 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                 Escrevendo...
               </span>
             )}
+            {message.memorized && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] bg-emerald-500/15 border border-emerald-400/35 text-emerald-300"
+                title="Informação memorizada"
+              >
+                <BookmarkCheck className="w-3 h-3" />
+                <span>Memorizado</span>
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2.5 text-slate-500">
@@ -857,18 +877,31 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
             </div>
           ) : (
             <>
-              <MarkdownRenderer
-                content={message.content}
-                onPollVote={onPollVote}
-                onAddReminder={onAddReminder}
-                reminders={reminders}
-                isBusy={isBusy}
-                isStreaming={isStreaming}
-                textSize={textSize}
-                fontFamily={fontFamily}
-                lineSpacing={lineSpacing}
-                theme={theme}
-              />
+              {message.visualResults &&
+                message.visualResults.length > 0 &&
+                (Boolean(message.content) || !isStreaming) && (
+                  <VisualResultsStrip items={message.visualResults} theme={theme} />
+                )}
+
+              {message.content ? (
+                <MarkdownRenderer
+                  content={message.content}
+                  onPollVote={onPollVote}
+                  onAddReminder={onAddReminder}
+                  reminders={reminders}
+                  isBusy={isBusy}
+                  isStreaming={isStreaming}
+                  textSize={textSize}
+                  fontFamily={fontFamily}
+                  lineSpacing={lineSpacing}
+                  theme={theme}
+                />
+              ) : isStreaming ? (
+                <div className="flex items-center gap-2 py-1 text-xs font-mono text-slate-400">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+                  <span>Gerando resposta...</span>
+                </div>
+              ) : null}
 
               {!isStreaming && message.groundingSources && message.groundingSources.length > 0 && (
                 <GroundingSources

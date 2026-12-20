@@ -3,27 +3,35 @@ import { User } from 'firebase/auth';
 import {
   AlertTriangle,
   ArrowLeft,
+  CalendarClock,
   ChevronLeft,
   ChevronRight,
+  History,
   Home,
   Loader2,
   Mail,
   MessageSquare,
   Paperclip,
+  Plus,
   RefreshCw,
   Search,
   Shield,
   Smartphone,
+  Trash2,
   User as UserIcon,
   Users,
 } from 'lucide-react';
 import { Conversation, ThemeMode } from '../types/chat';
 import {
   AdminUserRecord,
+  deleteAdminUpdate,
+  fetchAdminUpdates,
   fetchAdminUserConversations,
   fetchAdminUsers,
   isNexusAdminUser,
+  saveAdminUpdate,
 } from '../firebase';
+import { AppUpdateCategory, AppUpdateEntry, BUILTIN_APP_UPDATES } from '../data/appUpdates';
 import { getThemeColors } from '../utils/themeStyles';
 import { cyberAudio } from '../utils/audio';
 
@@ -36,6 +44,29 @@ interface AdminPanelViewProps {
 }
 
 type AccountFilter = 'all' | 'google' | 'visitor';
+type AdminTab = 'users' | 'updates';
+
+const CATEGORY_META: Record<
+  AppUpdateCategory,
+  { label: string; badgeClass: string }
+> = {
+  feature: {
+    label: 'Novidade',
+    badgeClass: 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200',
+  },
+  fix: {
+    label: 'Correção',
+    badgeClass: 'bg-amber-500/15 border-amber-400/40 text-amber-200',
+  },
+  improvement: {
+    label: 'Melhoria',
+    badgeClass: 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200',
+  },
+  security: {
+    label: 'Segurança',
+    badgeClass: 'bg-violet-500/15 border-violet-400/40 text-violet-200',
+  },
+};
 
 function formatDateTime(ts?: number): string {
   if (!ts) return '—';
@@ -52,6 +83,25 @@ function formatDateTime(ts?: number): string {
   }
 }
 
+function formatFullUpdateTimestamp(ts?: number): string {
+  if (!ts) return '—';
+  try {
+    const d = new Date(ts);
+    const datePart = d.toLocaleDateString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+    const timePart = d.toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return `${datePart} às ${timePart}`;
+  } catch {
+    return '—';
+  }
+}
+
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   authUser,
   theme,
@@ -62,6 +112,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const isAdmin = isNexusAdminUser(authUser);
   const colors = getThemeColors(theme);
 
+  const [activeTab, setActiveTab] = useState<AdminTab>('users');
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -73,6 +124,27 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [loadingConvs, setLoadingConvs] = useState(false);
   const [convSearch, setConvSearch] = useState('');
   const [selectedConv, setSelectedConv] = useState<Conversation | null>(null);
+
+  const [customUpdates, setCustomUpdates] = useState<AppUpdateEntry[]>([]);
+  const [loadingUpdates, setLoadingUpdates] = useState(false);
+  const [showNewUpdateForm, setShowNewUpdateForm] = useState(false);
+  const [newUpdateTitle, setNewUpdateTitle] = useState('');
+  const [newUpdateSummary, setNewUpdateSummary] = useState('');
+  const [newUpdateCategory, setNewUpdateCategory] = useState<AppUpdateCategory>('improvement');
+  const [savingUpdate, setSavingUpdate] = useState(false);
+
+  const loadUpdates = async () => {
+    if (!isAdmin) return;
+    setLoadingUpdates(true);
+    try {
+      const list = await fetchAdminUpdates(authUser);
+      setCustomUpdates(list.map((u) => ({ ...u, isCustom: true })));
+    } catch {
+      // Keep built-in changelog visible even if cloud fetch is unavailable
+    } finally {
+      setLoadingUpdates(false);
+    }
+  };
 
   const loadUsers = async () => {
     if (!isAdmin) return;
@@ -91,9 +163,58 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   useEffect(() => {
     if (isAdmin) {
       void loadUsers();
+      void loadUpdates();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAdmin, authUser?.uid]);
+
+  const allUpdates = useMemo(() => {
+    const byId = new Map<string, AppUpdateEntry>();
+    for (const u of [...customUpdates, ...BUILTIN_APP_UPDATES]) {
+      if (!byId.has(u.id)) byId.set(u.id, u);
+    }
+    return Array.from(byId.values()).sort((a, b) => b.createdAt - a.createdAt);
+  }, [customUpdates]);
+
+  const handleCreateUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newUpdateTitle.trim();
+    const summary = newUpdateSummary.trim();
+    if (title.length < 2 || summary.length < 2 || savingUpdate) return;
+    setSavingUpdate(true);
+    setErrorMsg(null);
+    const entry: AppUpdateEntry = {
+      id: `upd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      summary,
+      category: newUpdateCategory,
+      createdAt: Date.now(),
+      isCustom: true,
+    };
+    try {
+      await saveAdminUpdate(authUser, entry);
+      setCustomUpdates((prev) => [entry, ...prev]);
+      setNewUpdateTitle('');
+      setNewUpdateSummary('');
+      setShowNewUpdateForm(false);
+      cyberAudio.playLike();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível salvar a atualização.');
+    } finally {
+      setSavingUpdate(false);
+    }
+  };
+
+  const handleDeleteUpdate = async (id: string) => {
+    setErrorMsg(null);
+    try {
+      await deleteAdminUpdate(authUser, id);
+      setCustomUpdates((prev) => prev.filter((u) => u.id !== id));
+      cyberAudio.playClick();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível remover a atualização.');
+    }
+  };
 
   const handleSelectUser = async (record: AdminUserRecord) => {
     if (!isAdmin) return;
@@ -272,6 +393,56 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
       {/* Main Content */}
       <main className="relative z-20 flex-1 min-h-0 flex flex-col p-3 sm:p-5 gap-3 max-w-7xl w-full mx-auto">
+        {/* Section Switcher */}
+        <div className="shrink-0 flex items-center justify-between gap-2 flex-wrap">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-black/55 border border-white/10 text-xs font-mono">
+            <button
+              type="button"
+              onClick={() => {
+                cyberAudio.playTab();
+                setActiveTab('users');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'users'
+                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40 font-semibold'
+                  : 'text-slate-400 hover:text-white border border-transparent'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Contas & Conversas</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                cyberAudio.playTab();
+                setActiveTab('updates');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'updates'
+                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 font-semibold'
+                  : 'text-slate-400 hover:text-white border border-transparent'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Atualizações ({allUpdates.length})</span>
+            </button>
+          </div>
+
+          {activeTab === 'updates' && (
+            <button
+              type="button"
+              onClick={() => {
+                cyberAudio.playClick();
+                setShowNewUpdateForm((v) => !v);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-xs font-mono font-semibold transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{showNewUpdateForm ? 'Cancelar' : 'Nova atualização'}</span>
+            </button>
+          )}
+        </div>
+
         {errorMsg && (
           <div className="shrink-0 p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs font-mono flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
@@ -279,6 +450,110 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           </div>
         )}
 
+        {activeTab === 'updates' ? (
+          <section className={`flex-1 min-h-0 flex flex-col rounded-2xl border bg-black/50 backdrop-blur-md p-4 gap-3 overflow-y-auto scrollbar-thin ${colors.border}`}>
+            {showNewUpdateForm && (
+              <form
+                onSubmit={(e) => void handleCreateUpdate(e)}
+                className="p-3.5 rounded-xl bg-white/[0.04] border border-cyan-400/30 space-y-2.5 shrink-0"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={newUpdateTitle}
+                    onChange={(e) => setNewUpdateTitle(e.target.value)}
+                    placeholder="Título da atualização"
+                    maxLength={140}
+                    required
+                    className="sm:col-span-2 px-3 py-2 rounded-lg bg-black/60 border border-white/15 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                  />
+                  <select
+                    value={newUpdateCategory}
+                    onChange={(e) => setNewUpdateCategory(e.target.value as AppUpdateCategory)}
+                    className="px-3 py-2 rounded-lg bg-black/60 border border-white/15 text-xs font-mono text-white focus:outline-none focus:border-cyan-400"
+                  >
+                    <option value="feature">Novidade</option>
+                    <option value="improvement">Melhoria</option>
+                    <option value="fix">Correção</option>
+                    <option value="security">Segurança</option>
+                  </select>
+                </div>
+                <textarea
+                  value={newUpdateSummary}
+                  onChange={(e) => setNewUpdateSummary(e.target.value)}
+                  placeholder="Resumo do que foi alterado ou corrigido..."
+                  rows={3}
+                  maxLength={1000}
+                  required
+                  className="w-full px-3 py-2 rounded-lg bg-black/60 border border-white/15 text-xs font-sans text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 resize-none"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-mono text-slate-400">
+                    Data e hora atuais serão gravadas automaticamente.
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={savingUpdate}
+                    className="px-3.5 py-1.5 rounded-lg bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 text-xs font-mono font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {savingUpdate ? 'Salvando...' : 'Registrar'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {loadingUpdates && allUpdates.length === 0 ? (
+              <div className="py-12 flex flex-col items-center justify-center gap-2 text-cyan-200 text-xs font-mono">
+                <Loader2 className="w-5 h-5 animate-spin" />
+                <span>Carregando histórico de atualizações...</span>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {allUpdates.map((upd) => {
+                  const cat = CATEGORY_META[upd.category] || CATEGORY_META.improvement;
+                  return (
+                    <article
+                      key={upd.id}
+                      className="p-3.5 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.05] transition-colors space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap min-w-0">
+                          <span className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold ${cat.badgeClass}`}>
+                            {cat.label}
+                          </span>
+                          <h3 className="text-sm font-semibold text-white break-words">
+                            {upd.title}
+                          </h3>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="inline-flex items-center gap-1 text-[10.5px] font-mono text-slate-400">
+                            <CalendarClock className="w-3.5 h-3.5 text-cyan-300/80" />
+                            <span>{formatFullUpdateTimestamp(upd.createdAt)}</span>
+                          </span>
+                          {upd.isCustom && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteUpdate(upd.id)}
+                              title="Remover registro"
+                              className="p-1 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <p className="text-xs sm:text-[13px] text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
+                        {upd.summary}
+                      </p>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        ) : (
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3">
           {/* Column 1: Accounts & Visitors */}
           <section
@@ -634,6 +909,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             )}
           </section>
         </div>
+        )}
       </main>
     </div>
   );

@@ -1,9 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, PhoneOff, AudioLines, Sparkles, Loader2, Volume2 } from 'lucide-react';
+import {
+  Mic,
+  MicOff,
+  PhoneOff,
+  AudioLines,
+  Sparkles,
+  Loader2,
+  Volume2,
+  RefreshCw,
+  BookmarkCheck,
+} from 'lucide-react';
 import { AiVoiceId, PersonaMode, ThemeMode } from '../types/chat';
 import { getThemeColors } from '../utils/themeStyles';
 import { getVoiceMeta, stopGlobalTts } from '../utils/browserTts';
 import { cyberAudio } from '../utils/audio';
+import { isMemorizeCommand } from '../utils/memory';
 
 export interface LiveTranscriptTurn {
   role: 'user' | 'model';
@@ -12,7 +23,7 @@ export interface LiveTranscriptTurn {
 
 interface LiveVoiceModalProps {
   isOpen: boolean;
-  onClose: (savedTurns?: LiveTranscriptTurn[]) => void;
+  onClose: (savedTurns?: LiveTranscriptTurn[], shouldMemorize?: boolean) => void;
   voiceName?: AiVoiceId;
   userName?: string;
   persona: PersonaMode;
@@ -68,6 +79,15 @@ function decodePcm24kBase64ToFloat32(base64: string): Float32Array<ArrayBuffer> 
   return floats;
 }
 
+function buildCompactPriorTranscript(turns: LiveTranscriptTurn[]): string {
+  if (!turns.length) return '';
+  return turns
+    .slice(-14)
+    .map((t) => `${t.role === 'user' ? 'Usuário' : 'NEXUS'}: ${t.text.slice(0, 220)}`)
+    .join('\n')
+    .slice(-2400);
+}
+
 export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
   isOpen,
   onClose,
@@ -77,13 +97,15 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
   slangTerms = [],
   theme = 'cyber',
 }) => {
-  const [status, setStatus] = useState<'connecting' | 'listening' | 'speaking' | 'error'>('connecting');
+  const [status, setStatus] = useState<'connecting' | 'reconnecting' | 'listening' | 'speaking' | 'error'>('connecting');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [turns, setTurns] = useState<LiveTranscriptTurn[]>([]);
   const [liveUserDraft, setLiveUserDraft] = useState('');
   const [liveAiDraft, setLiveAiDraft] = useState('');
+  const [memorizeRequested, setMemorizeRequested] = useState(false);
+  const [manualReconnectTick, setManualReconnectTick] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -93,18 +115,37 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
   const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const activeOutSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const nextStartTimeRef = useRef(0);
+  const pingTimerRef = useRef<number | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptsRef = useRef(0);
+  const resumptionHandleRef = useRef<string | undefined>(undefined);
+  const intentionalCloseRef = useRef(false);
 
   const isMutedRef = useRef(false);
   const isReadyRef = useRef(false);
   const turnsRef = useRef<LiveTranscriptTurn[]>([]);
   const userDraftRef = useRef('');
   const aiDraftRef = useRef('');
+  const memorizeRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const sessionPropsRef = useRef({ voiceName, userName, persona, slangTerms });
+  sessionPropsRef.current = { voiceName, userName, persona, slangTerms };
 
   isMutedRef.current = isMuted;
 
   const colors = getThemeColors(theme);
   const voiceMeta = getVoiceMeta(voiceName);
+
+  const clearTimers = () => {
+    if (pingTimerRef.current !== null) {
+      window.clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  };
 
   const clearPlaybackQueue = () => {
     activeOutSourcesRef.current.forEach((src) => {
@@ -122,12 +163,42 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
     }
   };
 
+  const commitUserDraft = () => {
+    const uText = userDraftRef.current.trim();
+    if (!uText) return;
+    if (isMemorizeCommand(uText)) {
+      memorizeRef.current = true;
+      setMemorizeRequested(true);
+    }
+    userDraftRef.current = '';
+    setLiveUserDraft('');
+    const next = [...turnsRef.current, { role: 'user' as const, text: uText }];
+    turnsRef.current = next;
+    setTurns(next);
+  };
+
+  const commitAiDraft = () => {
+    const aText = aiDraftRef.current.trim();
+    if (!aText) return;
+    aiDraftRef.current = '';
+    setLiveAiDraft('');
+    const next = [...turnsRef.current, { role: 'model' as const, text: aText }];
+    turnsRef.current = next;
+    setTurns(next);
+  };
+
   const commitDrafts = () => {
     const uText = userDraftRef.current.trim();
     const aText = aiDraftRef.current.trim();
     if (!uText && !aText) return;
     const appended: LiveTranscriptTurn[] = [];
-    if (uText) appended.push({ role: 'user', text: uText });
+    if (uText) {
+      if (isMemorizeCommand(uText)) {
+        memorizeRef.current = true;
+        setMemorizeRequested(true);
+      }
+      appended.push({ role: 'user', text: uText });
+    }
     if (aText) appended.push({ role: 'model', text: aText });
     userDraftRef.current = '';
     aiDraftRef.current = '';
@@ -140,8 +211,30 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
     }
   };
 
-  const cleanupSession = () => {
+  const closeSocketOnly = () => {
     isReadyRef.current = false;
+    if (pingTimerRef.current !== null) {
+      window.clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+    if (wsRef.current) {
+      try {
+        wsRef.current.onopen = null;
+        wsRef.current.onmessage = null;
+        wsRef.current.onerror = null;
+        wsRef.current.onclose = null;
+        if (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING) {
+          wsRef.current.close();
+        }
+      } catch {}
+      wsRef.current = null;
+    }
+  };
+
+  const cleanupSession = () => {
+    intentionalCloseRef.current = true;
+    clearTimers();
+    closeSocketOnly();
     clearPlaybackQueue();
 
     if (processorRef.current) {
@@ -173,196 +266,289 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
       } catch {}
       outputCtxRef.current = null;
     }
-    if (wsRef.current) {
-      try {
-        wsRef.current.onopen = null;
-        wsRef.current.onmessage = null;
-        wsRef.current.onerror = null;
-        wsRef.current.onclose = null;
-        if (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING) {
-          wsRef.current.close();
-        }
-      } catch {}
-      wsRef.current = null;
-    }
   };
+
+  // Reset transcript only when opening a brand-new modal session
+  useEffect(() => {
+    if (!isOpen) return;
+    setTurns([]);
+    setLiveUserDraft('');
+    setLiveAiDraft('');
+    setMemorizeRequested(false);
+    turnsRef.current = [];
+    userDraftRef.current = '';
+    aiDraftRef.current = '';
+    memorizeRef.current = false;
+    resumptionHandleRef.current = undefined;
+    reconnectAttemptsRef.current = 0;
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
 
     stopGlobalTts();
-    setStatus('connecting');
+    intentionalCloseRef.current = false;
     setErrorMsg(null);
     setIsMuted(false);
-    setTurns([]);
-    setLiveUserDraft('');
-    setLiveAiDraft('');
-    turnsRef.current = [];
-    userDraftRef.current = '';
-    aiDraftRef.current = '';
+    if (manualReconnectTick === 0) {
+      setStatus('connecting');
+    } else {
+      setStatus('reconnecting');
+      reconnectAttemptsRef.current = 0;
+    }
 
     let cancelled = false;
 
+    const scheduleReconnect = (handleFromServer?: string | null) => {
+      if (cancelled || intentionalCloseRef.current) return;
+      commitDrafts();
+      closeSocketOnly();
+      if (handleFromServer) {
+        resumptionHandleRef.current = handleFromServer;
+      }
+
+      if (reconnectAttemptsRef.current >= 8) {
+        setErrorMsg('A conexão de voz caiu após várias tentativas. Toque em Reconectar para continuar.');
+        setStatus('error');
+        return;
+      }
+
+      reconnectAttemptsRef.current += 1;
+      const delayMs = Math.min(3500, 450 * Math.pow(1.4, reconnectAttemptsRef.current - 1));
+      setStatus('reconnecting');
+      setErrorMsg(null);
+
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+      }
+      reconnectTimerRef.current = window.setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (!cancelled && !intentionalCloseRef.current) {
+          connectWs(true);
+        }
+      }, delayMs);
+    };
+
+    const connectWs = (isReconnect: boolean) => {
+      if (cancelled || intentionalCloseRef.current) return;
+      closeSocketOnly();
+
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/api/live`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled || intentionalCloseRef.current) return;
+        const sp = sessionPropsRef.current;
+        ws.send(
+          JSON.stringify({
+            type: 'start',
+            voiceName: sp.voiceName,
+            userName: sp.userName,
+            persona: sp.persona,
+            slangTerms: sp.slangTerms,
+            resumptionHandle: isReconnect ? resumptionHandleRef.current : undefined,
+            priorTranscript: isReconnect ? buildCompactPriorTranscript(turnsRef.current) : undefined,
+          })
+        );
+
+        pingTimerRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ type: 'ping' }));
+            } catch {}
+          }
+        }, 15000);
+      };
+
+      ws.onmessage = (ev) => {
+        if (cancelled || intentionalCloseRef.current) return;
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'pong') return;
+
+          if (msg.type === 'ready') {
+            isReadyRef.current = true;
+            reconnectAttemptsRef.current = 0;
+            setErrorMsg(null);
+            setStatus('listening');
+            if (!isReconnect) {
+              cyberAudio.playToggle(true);
+            }
+          } else if (msg.type === 'resumptionUpdate' && typeof msg.handle === 'string') {
+            resumptionHandleRef.current = msg.handle;
+          } else if (msg.type === 'audio' && typeof msg.data === 'string') {
+            setStatus('speaking');
+            const outCtx = outputCtxRef.current;
+            if (!outCtx) return;
+            if (outCtx.state === 'suspended') void outCtx.resume().catch(() => {});
+
+            const floats = decodePcm24kBase64ToFloat32(msg.data);
+            if (floats.length === 0) return;
+
+            const buf = outCtx.createBuffer(1, floats.length, 24000);
+            buf.copyToChannel(floats, 0);
+
+            const src = outCtx.createBufferSource();
+            src.buffer = buf;
+            src.connect(outCtx.destination);
+
+            const startAt = Math.max(outCtx.currentTime + 0.015, nextStartTimeRef.current);
+            src.start(startAt);
+            nextStartTimeRef.current = startAt + buf.duration;
+
+            activeOutSourcesRef.current.add(src);
+            src.onended = () => {
+              activeOutSourcesRef.current.delete(src);
+              if (activeOutSourcesRef.current.size === 0 && !cancelled && isReadyRef.current) {
+                setStatus('listening');
+              }
+            };
+          } else if (msg.type === 'inputTranscript' && typeof msg.text === 'string') {
+            if (aiDraftRef.current.trim()) {
+              commitAiDraft();
+            }
+            userDraftRef.current = `${userDraftRef.current} ${msg.text}`.replace(/\s+/g, ' ').trim();
+            setLiveUserDraft(userDraftRef.current);
+            if (msg.finished) {
+              commitUserDraft();
+            }
+          } else if (msg.type === 'inputTranscriptFinished') {
+            commitUserDraft();
+          } else if (msg.type === 'outputTranscript' && typeof msg.text === 'string') {
+            if (userDraftRef.current.trim()) {
+              commitUserDraft();
+            }
+            aiDraftRef.current = `${aiDraftRef.current}${msg.text}`;
+            setLiveAiDraft(aiDraftRef.current);
+            if (msg.finished) {
+              commitAiDraft();
+            }
+          } else if (msg.type === 'outputTranscriptFinished') {
+            commitAiDraft();
+          } else if (msg.type === 'interrupted') {
+            clearPlaybackQueue();
+            commitDrafts();
+            setStatus('listening');
+          } else if (msg.type === 'turnComplete') {
+            commitDrafts();
+            if (activeOutSourcesRef.current.size === 0 && isReadyRef.current) {
+              setStatus('listening');
+            }
+          } else if (msg.type === 'goAway') {
+            // Proactively rotate the session before server forcibly drops it
+            scheduleReconnect(msg.resumptionHandle || resumptionHandleRef.current);
+          } else if (msg.type === 'closed') {
+            scheduleReconnect(msg.resumptionHandle || resumptionHandleRef.current);
+          } else if (msg.type === 'error') {
+            commitDrafts();
+            if (!isReadyRef.current && reconnectAttemptsRef.current < 2) {
+              scheduleReconnect(null);
+            } else {
+              setErrorMsg(msg.message || 'Falha na conversa em tempo real.');
+              setStatus('error');
+            }
+          }
+        } catch {}
+      };
+
+      ws.onerror = () => {
+        if (cancelled || intentionalCloseRef.current) return;
+        // Let onclose drive automatic reconnect cleanly
+      };
+
+      ws.onclose = () => {
+        if (cancelled || intentionalCloseRef.current) return;
+        scheduleReconnect(resumptionHandleRef.current);
+      };
+    };
+
+    const handleVisibilityResume = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (inputCtxRef.current?.state === 'suspended') void inputCtxRef.current.resume().catch(() => {});
+      if (outputCtxRef.current?.state === 'suspended') void outputCtxRef.current.resume().catch(() => {});
+      const ws = wsRef.current;
+      if (!cancelled && !intentionalCloseRef.current && (!ws || ws.readyState === WebSocket.CLOSED)) {
+        scheduleReconnect(resumptionHandleRef.current);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityResume);
+
     const start = async () => {
       try {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('Seu navegador não oferece suporte a microfone em tempo real.');
+        if (!streamRef.current) {
+          if (!navigator.mediaDevices?.getUserMedia) {
+            throw new Error('Seu navegador não oferece suporte a microfone em tempo real.');
+          }
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          streamRef.current = stream;
         }
-
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        streamRef.current = stream;
 
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        const inputCtx = new AudioCtx({ sampleRate: 16000 });
-        const outputCtx = new AudioCtx({ sampleRate: 24000 });
-        inputCtxRef.current = inputCtx;
-        outputCtxRef.current = outputCtx;
+        if (!inputCtxRef.current || inputCtxRef.current.state === 'closed') {
+          inputCtxRef.current = new AudioCtx({ sampleRate: 16000 });
+        }
+        if (!outputCtxRef.current || outputCtxRef.current.state === 'closed') {
+          outputCtxRef.current = new AudioCtx({ sampleRate: 24000 });
+        }
 
+        const inputCtx = inputCtxRef.current;
+        const outputCtx = outputCtxRef.current;
         if (inputCtx.state === 'suspended') await inputCtx.resume().catch(() => {});
         if (outputCtx.state === 'suspended') await outputCtx.resume().catch(() => {});
         nextStartTimeRef.current = outputCtx.currentTime;
 
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const ws = new WebSocket(`${proto}//${window.location.host}/api/live`);
-        wsRef.current = ws;
+        if (!processorRef.current && streamRef.current) {
+          const srcNode = inputCtx.createMediaStreamSource(streamRef.current);
+          const processor = inputCtx.createScriptProcessor(2048, 1, 1);
+          sourceNodeRef.current = srcNode;
+          processorRef.current = processor;
 
-        ws.onopen = () => {
-          if (cancelled) return;
-          ws.send(
-            JSON.stringify({
-              type: 'start',
-              voiceName,
-              userName,
-              persona,
-              slangTerms,
-            })
-          );
-        };
+          const silentGain = inputCtx.createGain();
+          silentGain.gain.value = 0;
 
-        ws.onmessage = (ev) => {
-          if (cancelled) return;
-          try {
-            const msg = JSON.parse(ev.data);
-            if (msg.type === 'ready') {
-              isReadyRef.current = true;
-              setStatus('listening');
-              cyberAudio.playToggle(true);
-            } else if (msg.type === 'audio' && typeof msg.data === 'string') {
-              setStatus('speaking');
-              const outCtx = outputCtxRef.current;
-              if (!outCtx) return;
-              if (outCtx.state === 'suspended') void outCtx.resume().catch(() => {});
-
-              const floats = decodePcm24kBase64ToFloat32(msg.data);
-              if (floats.length === 0) return;
-
-              const buf = outCtx.createBuffer(1, floats.length, 24000);
-              buf.copyToChannel(floats, 0);
-
-              const src = outCtx.createBufferSource();
-              src.buffer = buf;
-              src.connect(outCtx.destination);
-
-              const startAt = Math.max(outCtx.currentTime + 0.015, nextStartTimeRef.current);
-              src.start(startAt);
-              nextStartTimeRef.current = startAt + buf.duration;
-
-              activeOutSourcesRef.current.add(src);
-              src.onended = () => {
-                activeOutSourcesRef.current.delete(src);
-                if (activeOutSourcesRef.current.size === 0 && !cancelled) {
-                  setStatus('listening');
-                }
-              };
-            } else if (msg.type === 'inputTranscript' && typeof msg.text === 'string') {
-              // If AI was speaking draft, commit it cleanly before user turn continues
-              if (aiDraftRef.current.trim()) {
-                commitDrafts();
-              }
-              userDraftRef.current = `${userDraftRef.current} ${msg.text}`.replace(/\s+/g, ' ').trim();
-              setLiveUserDraft(userDraftRef.current);
-            } else if (msg.type === 'outputTranscript' && typeof msg.text === 'string') {
-              if (userDraftRef.current.trim()) {
-                const u = userDraftRef.current.trim();
-                userDraftRef.current = '';
-                setLiveUserDraft('');
-                const next = [...turnsRef.current, { role: 'user' as const, text: u }];
-                turnsRef.current = next;
-                setTurns(next);
-              }
-              aiDraftRef.current = `${aiDraftRef.current}${msg.text}`;
-              setLiveAiDraft(aiDraftRef.current);
-            } else if (msg.type === 'interrupted') {
-              clearPlaybackQueue();
-              commitDrafts();
-              setStatus('listening');
-            } else if (msg.type === 'turnComplete') {
-              commitDrafts();
-              if (activeOutSourcesRef.current.size === 0) {
-                setStatus('listening');
-              }
-            } else if (msg.type === 'error') {
-              setErrorMsg(msg.message || 'Falha na conversa em tempo real.');
-              setStatus('error');
+          processor.onaudioprocess = (e) => {
+            const ctxNow = inputCtxRef.current;
+            if (ctxNow && ctxNow.state === 'suspended') {
+              void ctxNow.resume().catch(() => {});
             }
-          } catch {}
-        };
+            if (cancelled || !isReadyRef.current || isMutedRef.current) {
+              setAudioLevel(0);
+              return;
+            }
+            const wsCurr = wsRef.current;
+            if (!wsCurr || wsCurr.readyState !== WebSocket.OPEN) return;
 
-        ws.onerror = () => {
-          if (!cancelled) {
-            setErrorMsg('Conexão de voz em tempo real interrompida.');
-            setStatus('error');
-          }
-        };
+            const ch0 = e.inputBuffer.getChannelData(0);
+            let sumSq = 0;
+            for (let i = 0; i < ch0.length; i++) {
+              sumSq += ch0[i] * ch0[i];
+            }
+            const rms = Math.sqrt(sumSq / ch0.length);
+            setAudioLevel(Math.min(1, rms * 6));
 
-        ws.onclose = () => {
-          if (!cancelled && isReadyRef.current) {
-            isReadyRef.current = false;
-          }
-        };
+            const base64Pcm = downsampleTo16kPcmBase64(ch0, ctxNow?.sampleRate || 16000);
+            try {
+              wsCurr.send(JSON.stringify({ type: 'audio', data: base64Pcm }));
+            } catch {}
+          };
 
-        const srcNode = inputCtx.createMediaStreamSource(stream);
-        const processor = inputCtx.createScriptProcessor(2048, 1, 1);
-        sourceNodeRef.current = srcNode;
-        processorRef.current = processor;
+          srcNode.connect(processor);
+          processor.connect(silentGain);
+          silentGain.connect(inputCtx.destination);
+        }
 
-        // Zero-gain sink keeps ScriptProcessor active without mic echo
-        const silentGain = inputCtx.createGain();
-        silentGain.gain.value = 0;
-
-        processor.onaudioprocess = (e) => {
-          if (cancelled || !isReadyRef.current || isMutedRef.current) {
-            setAudioLevel(0);
-            return;
-          }
-          const wsCurr = wsRef.current;
-          if (!wsCurr || wsCurr.readyState !== WebSocket.OPEN) return;
-
-          const ch0 = e.inputBuffer.getChannelData(0);
-          let sumSq = 0;
-          for (let i = 0; i < ch0.length; i++) {
-            sumSq += ch0[i] * ch0[i];
-          }
-          const rms = Math.sqrt(sumSq / ch0.length);
-          setAudioLevel(Math.min(1, rms * 6));
-
-          const base64Pcm = downsampleTo16kPcmBase64(ch0, inputCtx.sampleRate);
-          wsCurr.send(JSON.stringify({ type: 'audio', data: base64Pcm }));
-        };
-
-        srcNode.connect(processor);
-        processor.connect(silentGain);
-        silentGain.connect(inputCtx.destination);
+        connectWs(manualReconnectTick > 0 || turnsRef.current.length > 0);
       } catch (err: any) {
         if (!cancelled) {
           setErrorMsg(
@@ -379,12 +565,29 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
 
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityResume);
+      clearTimers();
+      closeSocketOnly();
+      if (!isOpen) {
+        cleanupSession();
+      }
+    };
+  }, [isOpen, manualReconnectTick]);
+
+  // Ensure mic/audio contexts are always released when modal closes or unmounts
+  useEffect(() => {
+    if (!isOpen) {
+      cleanupSession();
+    }
+    return () => {
       cleanupSession();
     };
   }, [isOpen]);
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'auto' });
   }, [turns, liveUserDraft, liveAiDraft]);
 
   if (!isOpen) return null;
@@ -393,8 +596,17 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
     cyberAudio.playClick();
     commitDrafts();
     const collected = [...turnsRef.current];
+    const shouldMem = memorizeRef.current;
     cleanupSession();
-    onClose(collected);
+    onClose(collected, shouldMem);
+  };
+
+  const handleManualReconnect = () => {
+    cyberAudio.playClick();
+    reconnectAttemptsRef.current = 0;
+    setErrorMsg(null);
+    setStatus('reconnecting');
+    setManualReconnectTick((t) => t + 1);
   };
 
   const orbScale =
@@ -405,7 +617,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
       <div
         className={`w-full max-w-lg rounded-3xl border p-5 sm:p-6 shadow-2xl flex flex-col gap-4 max-h-[90vh] ${colors.panelBg} ${colors.border}`}
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono font-bold border ${colors.badgeBg}`}>
               <AudioLines className="w-3.5 h-3.5 animate-pulse" />
@@ -415,15 +627,26 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
               <Volume2 className="w-3 h-3 text-cyan-300" />
               {voiceMeta.label}
             </span>
+            {memorizeRequested && (
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/15 border border-emerald-400/40 text-emerald-300"
+                title="Esta conversa será memorizada ao encerrar"
+              >
+                <BookmarkCheck className="w-3 h-3" />
+                Memorizada
+              </span>
+            )}
           </div>
 
           <span className="text-[11px] font-mono text-slate-400">
             {status === 'connecting'
               ? 'Conectando...'
+              : status === 'reconnecting'
+              ? 'Reconectando...'
               : status === 'speaking'
               ? 'Respondendo'
               : status === 'error'
-              ? 'Erro'
+              ? 'Desconectado'
               : isMuted
               ? 'Silenciado'
               : 'Ouvindo'}
@@ -437,6 +660,8 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
               className={`absolute inset-0 rounded-full blur-xl opacity-45 transition-transform duration-150 ${
                 status === 'error'
                   ? 'bg-rose-500'
+                  : status === 'reconnecting'
+                  ? 'bg-amber-400'
                   : status === 'speaking'
                   ? 'bg-cyan-400'
                   : isMuted
@@ -449,6 +674,8 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
               className={`relative w-24 h-24 rounded-full border-2 flex items-center justify-center transition-transform duration-150 bg-black/70 ${
                 status === 'error'
                   ? 'border-rose-400 text-rose-300'
+                  : status === 'reconnecting'
+                  ? 'border-amber-400 text-amber-200'
                   : status === 'speaking'
                   ? 'border-cyan-300 text-cyan-200 shadow-[0_0_30px_rgba(34,211,238,0.5)]'
                   : isMuted
@@ -457,7 +684,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
               }`}
               style={{ transform: `scale(${orbScale})` }}
             >
-              {status === 'connecting' ? (
+              {status === 'connecting' || status === 'reconnecting' ? (
                 <Loader2 className="w-9 h-9 animate-spin" />
               ) : status === 'speaking' ? (
                 <Sparkles className="w-9 h-9 animate-pulse" />
@@ -471,6 +698,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
 
           <p className="text-xs sm:text-sm font-mono text-center text-slate-200">
             {status === 'connecting' && 'Estabelecendo canal neural em tempo real...'}
+            {status === 'reconnecting' && 'Reconectando canal de voz mantendo sua conversa...'}
             {status === 'listening' &&
               (isMuted
                 ? 'Microfone pausado — toque no botão para falar'
@@ -483,7 +711,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
         {/* Live Transcript Log */}
         <div
           ref={scrollRef}
-          className="flex-1 min-h-[110px] max-h-48 overflow-y-auto rounded-2xl bg-black/45 border border-white/10 p-3 space-y-2 text-xs scrollbar-thin"
+          className="flex-1 min-h-[110px] max-h-52 overflow-y-auto rounded-2xl bg-black/45 border border-white/10 p-3 space-y-2 text-xs scrollbar-thin"
         >
           {turns.length === 0 && !liveUserDraft && !liveAiDraft ? (
             <p className="text-[11px] font-mono text-slate-500 text-center py-4">
@@ -527,23 +755,34 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
         </div>
 
         {/* Controls */}
-        <div className="flex items-center justify-center gap-3 pt-1">
-          <button
-            type="button"
-            onClick={() => {
-              cyberAudio.playToggle(!isMuted);
-              setIsMuted((prev) => !prev);
-            }}
-            disabled={status === 'connecting' || status === 'error'}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl border text-xs font-mono font-semibold transition-all cursor-pointer disabled:opacity-40 ${
-              isMuted
-                ? 'bg-amber-500/20 border-amber-400/60 text-amber-200 hover:bg-amber-500/30'
-                : 'bg-white/10 border-white/20 text-white hover:bg-white/15'
-            }`}
-          >
-            {isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            <span>{isMuted ? 'Ativar Voz' : 'Silenciar'}</span>
-          </button>
+        <div className="flex items-center justify-center gap-2.5 sm:gap-3 pt-1 flex-wrap">
+          {status === 'error' ? (
+            <button
+              type="button"
+              onClick={handleManualReconnect}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-400/60 text-cyan-100 text-xs font-mono font-semibold transition-all cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Reconectar</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                cyberAudio.playToggle(!isMuted);
+                setIsMuted((prev) => !prev);
+              }}
+              disabled={status === 'connecting' || status === 'reconnecting'}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl border text-xs font-mono font-semibold transition-all cursor-pointer disabled:opacity-40 ${
+                isMuted
+                  ? 'bg-amber-500/20 border-amber-400/60 text-amber-200 hover:bg-amber-500/30'
+                  : 'bg-white/10 border-white/20 text-white hover:bg-white/15'
+              }`}
+            >
+              {isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              <span>{isMuted ? 'Ativar Voz' : 'Silenciar'}</span>
+            </button>
+          )}
 
           <button
             type="button"

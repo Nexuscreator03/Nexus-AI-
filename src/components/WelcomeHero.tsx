@@ -3,8 +3,6 @@ import {
   Sparkles,
   Globe,
   ArrowUpRight,
-  ShieldCheck,
-  Zap,
   CloudSun,
   Compass,
   ChevronDown,
@@ -147,7 +145,7 @@ export const WelcomeHero: React.FC<WelcomeHeroProps> = ({ onSelectPrompt, theme 
         </div>
 
         {/* Main Branding Titles */}
-        <div className="space-y-2 mb-5">
+        <div className="space-y-2.5 mb-2">
           <h1
             className={`text-3xl md:text-5xl font-black font-['Chakra_Petch'] tracking-wide text-transparent bg-clip-text ${titleGradient}`}
           >
@@ -160,34 +158,18 @@ export const WelcomeHero: React.FC<WelcomeHeroProps> = ({ onSelectPrompt, theme 
 
           <div className="pt-2">
             <span
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-mono shadow-sm ${badgeClass}`}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full border text-[11px] font-mono shadow-sm ${badgeClass}`}
             >
               Criada pela <strong className={creatorHighlight}>NexusBye</strong>
             </span>
           </div>
         </div>
 
-        {/* Capability tags */}
-        <div className="flex flex-wrap items-center justify-center gap-2 md:gap-3 text-xs font-mono">
-          <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${badgeClass}`}>
-            <Globe className="w-3.5 h-3.5" />
-            Pesquisa Multi-Sites
-          </span>
-          <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${badgeClass}`}>
-            <Zap className="w-3.5 h-3.5" />
-            Memória Global Ativa
-          </span>
-          <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${badgeClass}`}>
-            <ShieldCheck className="w-3.5 h-3.5" />
-            NexusBye Core
-          </span>
-        </div>
-
         {/* Subtle cue indicating ideas are below when scrolled */}
         <button
           type="button"
           onClick={scrollToIdeas}
-          className={`mt-8 inline-flex flex-col items-center gap-1 text-[11px] font-mono transition-colors cursor-pointer ${hintColor}`}
+          className={`mt-10 inline-flex flex-col items-center gap-1 text-[11px] font-mono transition-colors cursor-pointer ${hintColor}`}
         >
           <span>Arraste para baixo para ver ideias</span>
           <ChevronDown className="w-4 h-4 animate-bounce" />

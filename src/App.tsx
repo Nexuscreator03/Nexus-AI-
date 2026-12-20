@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { User } from 'firebase/auth';
-import { ArrowDown, BellOff, BellRing, Check, Maximize2, Volume2, TimerReset, Timer } from 'lucide-react';
+import { ArrowDown, BellOff, BellRing, BookmarkCheck, Check, Maximize2, Volume2, TimerReset, Timer } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { Navbar } from './components/Navbar';
 import { ChatMessage } from './components/ChatMessage';
@@ -29,6 +29,8 @@ import {
   UserProfile,
   ClientLocation,
   ResponseCustomization,
+  MemorizedConversation,
+  VisualSearchItem,
 } from './types/chat';
 import { cyberAudio } from './utils/audio';
 import { prefetchVoicePreviews, unlockAudioContextSync } from './utils/browserTts';
@@ -42,6 +44,8 @@ import {
   extractUserKnowledge,
   buildCrossConversationMemory,
   learnFromFeedback,
+  isMemorizeCommand,
+  buildMemorizedConversationSnapshot,
 } from './utils/memory';
 import {
   computeNextReminderDue,
@@ -160,6 +164,36 @@ function mergeStringArrays(a: string[] = [], b: string[] = [], limit = 30): stri
   return result;
 }
 
+function mergeMemorizedConversations(
+  a: MemorizedConversation[] = [],
+  b: MemorizedConversation[] = [],
+  limit = 40
+): MemorizedConversation[] {
+  const byKey = new Map<string, MemorizedConversation>();
+  for (const item of [...a, ...b]) {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || typeof item.title !== 'string') {
+      continue;
+    }
+    const key = item.sourceConvId || item.id;
+    const prev = byKey.get(key);
+    if (!prev || (item.memorizedAt || 0) >= (prev.memorizedAt || 0)) {
+      byKey.set(key, {
+        ...item,
+        title: item.title.slice(0, 120),
+        summary: String(item.summary || '').slice(0, 560),
+        keyPoints: Array.isArray(item.keyPoints)
+          ? item.keyPoints.filter((k): k is string => typeof k === 'string').slice(0, 6)
+          : [],
+        messageCount: typeof item.messageCount === 'number' ? item.messageCount : 0,
+        memorizedAt: typeof item.memorizedAt === 'number' ? item.memorizedAt : Date.now(),
+      });
+    }
+  }
+  return Array.from(byKey.values())
+    .sort((x, y) => (y.memorizedAt || 0) - (x.memorizedAt || 0))
+    .slice(0, limit);
+}
+
 function safeParseConversations(raw: string | null): Conversation[] {
   if (!raw) return [];
   try {
@@ -218,6 +252,9 @@ function safeParseProfile(raw: string | null): UserProfile {
         parsed.slangCounts && typeof parsed.slangCounts === 'object' && !Array.isArray(parsed.slangCounts)
           ? parsed.slangCounts
           : {},
+      memorizedConversations: Array.isArray(parsed.memorizedConversations)
+        ? mergeMemorizedConversations(parsed.memorizedConversations, [], 40)
+        : [],
       totalLikes: typeof parsed.totalLikes === 'number' ? parsed.totalLikes : 0,
       totalDislikes: typeof parsed.totalDislikes === 'number' ? parsed.totalDislikes : 0,
     };
@@ -408,6 +445,8 @@ export default function App() {
   const [alarmQueue, setAlarmQueue] = useState<Reminder[]>([]);
   const [alarmSpeaking, setAlarmSpeaking] = useState(false);
   const [alarmMuted, setAlarmMuted] = useState(false);
+  const [memorizeToast, setMemorizeToast] = useState<string | null>(null);
+  const memorizeToastTimerRef = useRef<number | null>(null);
   const [studySourceContent, setStudySourceContent] = useState<string>('');
   const [isStudyOpen, setIsStudyOpen] = useState(false);
   const [focusSession, setFocusSession] = useState<FocusSessionState>({
@@ -700,9 +739,7 @@ export default function App() {
     if (!scroller) return;
     if (!hasActiveChatContentRef.current) {
       scroller.scrollTop = 0;
-      return;
     }
-    scroller.scrollTop = scroller.scrollHeight;
   }, [viewportBox.height]);
 
   const navigateToView = (nextView: 'site' | 'chat' | 'admin') => {
@@ -786,6 +823,11 @@ export default function App() {
           dislikedTopics: mergeStringArrays(cloudProfileFields?.dislikedTopics, local.dislikedTopics, 30),
           notes: mergeStringArrays(cloudProfileFields?.notes, local.notes, 50),
           slangTerms: mergeStringArrays(cloudProfileFields?.slangTerms, local.slangTerms, 25),
+          memorizedConversations: mergeMemorizedConversations(
+            cloudProfileFields?.memorizedConversations,
+            local.memorizedConversations,
+            40
+          ),
           totalLikes: Math.max(cloudProfileFields?.totalLikes || 0, local.totalLikes || 0),
           totalDislikes: Math.max(cloudProfileFields?.totalDislikes || 0, local.totalDislikes || 0),
         }));
@@ -1396,9 +1438,23 @@ export default function App() {
   const isLastMsgStreaming = Boolean(activeLastMessage && streamingMsgIds.has(activeLastMessage.id));
   hasActiveChatContentRef.current = activeMessageCount > 0 || isThinking;
 
+  const prevActiveIdRef = useRef<string | null>(activeId);
   useEffect(() => {
+    const switchedConversation = prevActiveIdRef.current !== activeId;
+    prevActiveIdRef.current = activeId;
+
     if (activeMessageCount > 0 || isThinking) {
-      scrollToBottom('smooth');
+      // Only update the manual scroll-down indicator; never yank the viewport down during AI replies
+      const el = scrollContainerRef.current;
+      if (el) {
+        const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        isNearBottomRef.current = distanceFromBottom < 180;
+        setShowScrollBottom(distanceFromBottom > 160);
+      }
+      if (switchedConversation) {
+        // Keep viewport steady at top/current position when changing chat
+        pendingScrollToBottomRef.current = false;
+      }
     } else {
       pendingScrollToBottomRef.current = false;
       isNearBottomRef.current = false;
@@ -1414,12 +1470,13 @@ export default function App() {
     }
   }, [activeId, activeMessageCount, isThinking]);
 
+  // Keep viewport completely still while assistant text streams; only toggle the manual scroll-down arrow
   useEffect(() => {
-    if (!isLastMsgStreaming || !isNearBottomRef.current) return;
+    if (!isLastMsgStreaming) return;
     const el = scrollContainerRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollBottom(distanceFromBottom > 160);
   }, [activeLastContentLength, isLastMsgStreaming]);
 
   const handleSignInAccount = async () => {
@@ -1635,16 +1692,50 @@ export default function App() {
     }
   };
 
-  const handleCloseLiveVoice = (savedTurns?: LiveTranscriptTurn[]) => {
+  const showMemorizeToast = (message: string) => {
+    setMemorizeToast(message);
+    if (memorizeToastTimerRef.current) {
+      window.clearTimeout(memorizeToastTimerRef.current);
+    }
+    memorizeToastTimerRef.current = window.setTimeout(() => {
+      setMemorizeToast(null);
+      memorizeToastTimerRef.current = null;
+    }, 3400);
+  };
+
+  const upsertMemorizedSnapshot = (conv: Conversation, baseProfile?: UserProfile): UserProfile => {
+    const existing = (baseProfile?.memorizedConversations || userProfile.memorizedConversations || []).find(
+      (m) => m.sourceConvId === conv.id
+    );
+    const snapshot = buildMemorizedConversationSnapshot(conv, existing?.id);
+    const nextList = mergeMemorizedConversations(
+      [snapshot],
+      baseProfile?.memorizedConversations || userProfile.memorizedConversations || [],
+      40
+    );
+    if (baseProfile) {
+      return { ...baseProfile, memorizedConversations: nextList };
+    }
+    setUserProfile((prev) => ({
+      ...prev,
+      memorizedConversations: mergeMemorizedConversations([snapshot], prev.memorizedConversations || [], 40),
+    }));
+    return { ...userProfile, memorizedConversations: nextList };
+  };
+
+  const handleCloseLiveVoice = (savedTurns?: LiveTranscriptTurn[], shouldMemorize = false) => {
     setIsLiveVoiceOpen(false);
     if (!savedTurns || savedTurns.length === 0) return;
 
+    const autoMemorize =
+      shouldMemorize || savedTurns.some((t) => t.role === 'user' && isMemorizeCommand(t.text));
     const now = Date.now();
     const newMsgs: Message[] = savedTurns.map((t, idx) => ({
       id: `live-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
       role: t.role,
       content: t.text,
       timestamp: now + idx,
+      ...(autoMemorize ? { memorized: true } : {}),
     }));
 
     const existingConv = activeId
@@ -1657,11 +1748,16 @@ export default function App() {
         ...existingConv,
         messages: updatedMessages,
         updatedAt: now,
+        ...(autoMemorize ? { isMemorized: true, memorizedAt: now } : {}),
       };
       setConversations((prev) =>
         prev.map((c) => (c.id === existingConv.id ? updatedConv : c))
       );
       syncConvToCloud(updatedConv);
+      if (autoMemorize) {
+        upsertMemorizedSnapshot(updatedConv);
+        showMemorizeToast('Informação memorizada');
+      }
 
       if (!existingConv.isCustomTitle) {
         void fetch('/api/chat/title', {
@@ -1696,10 +1792,15 @@ export default function App() {
         messages: newMsgs,
         createdAt: now,
         updatedAt: now,
+        ...(autoMemorize ? { isMemorized: true, memorizedAt: now } : {}),
       };
       setConversations((prev) => [newConv, ...prev]);
       setActiveId(newId);
       syncConvToCloud(newConv);
+      if (autoMemorize) {
+        upsertMemorizedSnapshot(newConv);
+        showMemorizeToast('Informação memorizada');
+      }
 
       void fetch('/api/chat/title', {
         method: 'POST',
@@ -1728,6 +1829,11 @@ export default function App() {
   };
 
   const handleDeleteConversation = (id: string) => {
+    const targetConv = latestConversationsRef.current.find((c) => c.id === id);
+    if (targetConv?.isMemorized && targetConv.messages?.length > 0) {
+      // Preserve the latest snapshot permanently even after deleting the chat
+      upsertMemorizedSnapshot(targetConv);
+    }
     const controller = abortControllersRef.current.get(id);
     if (controller) {
       controller.abort();
@@ -2005,6 +2111,19 @@ export default function App() {
   const handleClearAll = (type: 'all' | 'archived' = 'all') => {
     if (type === 'archived') {
       const toDelete = conversations.filter((c) => c.isArchived);
+      const memorizedSnapshots = toDelete
+        .filter((c) => c.isMemorized && c.messages?.length > 0)
+        .map((c) => buildMemorizedConversationSnapshot(c));
+      if (memorizedSnapshots.length > 0) {
+        setUserProfile((prev) => ({
+          ...prev,
+          memorizedConversations: mergeMemorizedConversations(
+            memorizedSnapshots,
+            prev.memorizedConversations || [],
+            40
+          ),
+        }));
+      }
       toDelete.forEach((c) => {
         abortControllersRef.current.get(c.id)?.abort();
         abortControllersRef.current.delete(c.id);
@@ -2030,6 +2149,19 @@ export default function App() {
       }
     } else {
       const toDelete = [...conversations];
+      const memorizedSnapshots = toDelete
+        .filter((c) => c.isMemorized && c.messages?.length > 0)
+        .map((c) => buildMemorizedConversationSnapshot(c));
+      if (memorizedSnapshots.length > 0) {
+        setUserProfile((prev) => ({
+          ...prev,
+          memorizedConversations: mergeMemorizedConversations(
+            memorizedSnapshots,
+            prev.memorizedConversations || [],
+            40
+          ),
+        }));
+      }
       abortControllersRef.current.forEach((ctrl) => ctrl.abort());
       abortControllersRef.current.clear();
       setThinkingConvIds(new Set());
@@ -2152,12 +2284,16 @@ export default function App() {
       setUserProfile(updatedProfile);
     }
 
+    const requestedMemorize = isMemorizeCommand(finalContent);
+    const memorizeNow = Date.now();
+
     const userMsg: Message = {
-      id: 'msg-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
+      id: 'msg-' + memorizeNow + '-' + Math.random().toString(36).slice(2, 7),
       role: 'user',
       content: finalContent,
-      timestamp: Date.now(),
+      timestamp: memorizeNow,
       attachments: hasAttachments ? attachments : undefined,
+      ...(requestedMemorize ? { memorized: true } : {}),
     };
 
     userInteractedWithConvRef.current = true;
@@ -2175,6 +2311,7 @@ export default function App() {
         messages: [userMsg],
         createdAt: Date.now(),
         updatedAt: Date.now(),
+        ...(requestedMemorize ? { isMemorized: true, memorizedAt: memorizeNow } : {}),
       };
 
       setConversations((prev) => [newConv, ...prev]);
@@ -2191,6 +2328,7 @@ export default function App() {
           ...existingConv,
           messages: currentMessages,
           updatedAt: Date.now(),
+          ...(requestedMemorize ? { isMemorized: true, memorizedAt: memorizeNow } : {}),
         };
       }
       setConversations((prev) =>
@@ -2200,6 +2338,7 @@ export default function App() {
             ...c,
             messages: currentMessages,
             updatedAt: Date.now(),
+            ...(requestedMemorize ? { isMemorized: true, memorizedAt: memorizeNow } : {}),
           };
         })
       );
@@ -2328,6 +2467,35 @@ export default function App() {
       });
     };
 
+    const upsertStreamingVisuals = (items: VisualSearchItem[]) => {
+      if (!Array.isArray(items) || items.length === 0) return;
+      placeholderInserted = true;
+      const capped = items.slice(0, 8);
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== activeConvKey) return c;
+          const exists = c.messages.some((m) => m.id === streamingMsgId);
+          const nextMessages = exists
+            ? c.messages.map((m) => (m.id === streamingMsgId ? { ...m, visualResults: capped } : m))
+            : [
+                ...c.messages,
+                {
+                  id: streamingMsgId,
+                  role: 'model' as const,
+                  content: '',
+                  visualResults: capped,
+                  timestamp: Date.now(),
+                },
+              ];
+          return {
+            ...c,
+            messages: nextMessages,
+            updatedAt: Date.now(),
+          };
+        })
+      );
+    };
+
     const upsertStreamingMessage = (textValue: string) => {
       if (!textValue) return;
       placeholderInserted = true;
@@ -2441,22 +2609,25 @@ export default function App() {
         dayOfWeek: days[now.getDay()],
       };
 
-      const hasPastConversations = latestConversationsRef.current.some(
-        (c) => c.id !== activeConvKey && c.messages && c.messages.length > 0
-      );
+      const memorizedList = updatedProfile.memorizedConversations || [];
+      const hasPastConversations =
+        latestConversationsRef.current.some(
+          (c) => c.id !== activeConvKey && c.messages && c.messages.length > 0
+        ) || memorizedList.length > 0;
       const isTrivialAckClient =
         finalContent.trim().length <= 16 &&
         /^(?:oi+|ol[aá]+|e\s*a[ií]|eae|opa|salve|ok+|okay|blz|beleza|valeu|vlw|obrigad[oa]|brigado|brigada|sim|n[aã]o|entendi|show|top|legal|perfeito|tudo\s+bem|tchau|flw|tmj)[!?.,\s]*$/i.test(
           finalContent.trim()
         );
 
-      // Build global cross-conversation memory only when other conversations exist and query isn't a tiny ack
+      // Build global cross-conversation memory (includes explicitly memorized snapshots even if deleted)
       const globalMemoryContext =
         hasPastConversations && !isTrivialAckClient
           ? buildCrossConversationMemory(
               finalContent,
               latestConversationsRef.current,
-              activeConvKey
+              activeConvKey,
+              memorizedList
             )
           : '';
 
@@ -2533,6 +2704,7 @@ export default function App() {
 
       let finalText = '';
       let finalSources: any[] = [];
+      let finalVisualResults: VisualSearchItem[] = [];
       let finalQueries: string[] = [];
       let finalDurationMs: number | undefined;
       let streamAccumulated = '';
@@ -2566,6 +2738,7 @@ export default function App() {
             }
             finalText = data.text || '';
             finalSources = data.groundingSources || [];
+            finalVisualResults = Array.isArray(data.visualResults) ? data.visualResults : [];
             finalQueries = data.webSearchQueries || [];
             finalDurationMs = data.durationMs;
             if (!finalText.trim()) {
@@ -2597,6 +2770,9 @@ export default function App() {
                     }));
                   } else if (parsed.type === 'audio_transcripts' && Array.isArray(parsed.items)) {
                     applyAudioTranscriptUpdates(parsed.items);
+                  } else if (parsed.type === 'visual_results' && Array.isArray(parsed.items) && parsed.items.length > 0) {
+                    finalVisualResults = parsed.items;
+                    upsertStreamingVisuals(parsed.items);
                   } else if (parsed.type === 'reset') {
                     streamAccumulated = '';
                     targetBuffer = '';
@@ -2638,6 +2814,9 @@ export default function App() {
             } else {
               finalText = (finalMeta?.text && finalMeta.text.trim()) || streamAccumulated;
               finalSources = finalMeta?.groundingSources || [];
+              if (Array.isArray(finalMeta?.visualResults) && finalMeta.visualResults.length > 0) {
+                finalVisualResults = finalMeta.visualResults;
+              }
               finalQueries = finalMeta?.webSearchQueries || [];
               finalDurationMs = finalMeta?.durationMs;
             }
@@ -2663,6 +2842,7 @@ export default function App() {
           }
           finalText = data.text || '';
           finalSources = data.groundingSources || [];
+          finalVisualResults = Array.isArray(data.visualResults) ? data.visualResults : [];
           finalQueries = data.webSearchQueries || [];
           finalDurationMs = data.durationMs;
         } catch (fallbackErr: any) {
@@ -2687,6 +2867,8 @@ export default function App() {
         content: finalText,
         timestamp: Date.now(),
         groundingSources: finalSources,
+        ...(finalVisualResults.length > 0 ? { visualResults: finalVisualResults.slice(0, 8) } : {}),
+        ...(requestedMemorize ? { memorized: true } : {}),
         searchQueries: finalQueries,
         durationMs: finalDurationMs,
       };
@@ -2725,6 +2907,7 @@ export default function App() {
         { role: modelMsg.role, content: modelMsg.content },
       ].slice(-10);
 
+      let savedConvForMemory: Conversation | null = null;
       setConversations((prev) =>
         prev.map((c) => {
           if (c.id !== activeConvKey) return c;
@@ -2732,15 +2915,40 @@ export default function App() {
           const nextMessages = exists
             ? c.messages.map((m) => (m.id === streamingMsgId ? modelMsg : m))
             : [...c.messages, modelMsg];
-          const updated = {
+          const shouldBeMemorized = Boolean(c.isMemorized || requestedMemorize);
+          const updated: Conversation = {
             ...c,
             messages: nextMessages,
             updatedAt: Date.now(),
+            ...(shouldBeMemorized ? { isMemorized: true, memorizedAt: c.memorizedAt || Date.now() } : {}),
           };
+          if (shouldBeMemorized) {
+            savedConvForMemory = updated;
+          }
           syncConvToCloud(updated);
           return updated;
         })
       );
+
+      if (savedConvForMemory || requestedMemorize) {
+        const snapshotTarget =
+          savedConvForMemory ||
+          ({
+            ...(latestConvBeforeModel || convSnapshot || {
+              id: activeConvKey,
+              title: currentTitleForSummary || 'Conversa memorizada',
+              createdAt: Date.now(),
+            }),
+            messages: [...currentMessages, modelMsg],
+            updatedAt: Date.now(),
+            isMemorized: true,
+            memorizedAt: Date.now(),
+          } as Conversation);
+        upsertMemorizedSnapshot(snapshotTarget);
+        if (requestedMemorize) {
+          showMemorizeToast('Informação memorizada');
+        }
+      }
 
       const trimmedCurrTitle = currentTitleForSummary.trim();
       const hasMeaningfulTitle =
@@ -3362,6 +3570,17 @@ export default function App() {
         </div>
       )}
 
+      {memorizeToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[120] flex items-center gap-2 px-3.5 py-2 rounded-full bg-emerald-950/95 border border-emerald-400/50 text-emerald-100 text-xs font-medium shadow-lg backdrop-blur-md pointer-events-none"
+        >
+          <BookmarkCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{memorizeToast}</span>
+        </div>
+      )}
+
       <LiveVoiceModal
         isOpen={isLiveVoiceOpen}
         onClose={handleCloseLiveVoice}
@@ -3446,6 +3665,7 @@ export default function App() {
           theme={theme}
           onThemeChange={handleThemeChange}
           onOpenSite={hasRegisteredEmail ? undefined : () => navigateToView('site')}
+          isActiveMemorized={Boolean(activeConversation?.isMemorized)}
         />
 
         <div className="relative flex-1 min-h-0 flex flex-col min-w-0 overflow-clip">

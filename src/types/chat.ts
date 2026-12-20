@@ -3,6 +3,24 @@ export interface GroundingSource {
   uri: string;
 }
 
+export interface VisualSearchItem {
+  title: string;
+  price?: string;
+  imageUrl: string;
+  pageUrl: string;
+  source?: string;
+}
+
+export interface MemorizedConversation {
+  id: string;
+  sourceConvId?: string;
+  title: string;
+  summary: string;
+  keyPoints: string[];
+  messageCount: number;
+  memorizedAt: number;
+}
+
 export interface Attachment {
   id: string;
   name: string;
@@ -23,10 +41,12 @@ export interface Message {
   timestamp: number;
   attachments?: Attachment[];
   groundingSources?: GroundingSource[];
+  visualResults?: VisualSearchItem[];
   searchQueries?: string[];
   durationMs?: number;
   error?: boolean;
   feedback?: 'like' | 'dislike' | null;
+  memorized?: boolean;
 }
 
 export interface Project {
@@ -46,6 +66,8 @@ export interface Conversation {
   updatedAt: number;
   isFavorite?: boolean;
   isArchived?: boolean;
+  isMemorized?: boolean;
+  memorizedAt?: number;
   projectId?: string;
   tags?: string[];
 }
@@ -63,6 +85,7 @@ export interface UserProfile {
   totalLikes: number;
   totalDislikes: number;
   notes: string[];
+  memorizedConversations?: MemorizedConversation[];
   slangTerms?: string[];
   slangCounts?: Record<string, number>;
 }

@@ -10,6 +10,7 @@ import {
   Check,
   Palette,
   FileText,
+  BookmarkCheck,
 } from 'lucide-react';
 import { cyberAudio } from '../utils/audio';
 import { copyTextToClipboard } from '../utils/clipboard';
@@ -24,6 +25,7 @@ interface NavbarProps {
   onNewConversation: () => void;
   onExportChat?: () => void;
   onExportPdf?: () => void;
+  isActiveMemorized?: boolean;
   hasActiveMessages: boolean;
   useSearch: boolean;
   onToggleSearch: () => void;
@@ -46,6 +48,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onNewConversation,
   onExportChat,
   onExportPdf,
+  isActiveMemorized = false,
   hasActiveMessages,
   useSearch,
   onToggleSearch,
@@ -207,6 +210,16 @@ export const Navbar: React.FC<NavbarProps> = ({
         </button>
 
         <PWAInstallButton theme={theme} variant="navbar" compact />
+
+        {hasActiveMessages && isActiveMemorized && (
+          <span
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-mono bg-emerald-950/60 border-emerald-400/70 text-emerald-300 shadow-[0_0_12px_rgba(52,211,153,0.25)] select-none"
+            title="Informação memorizada"
+          >
+            <BookmarkCheck className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline text-[11px]">Memorizada</span>
+          </span>
+        )}
 
         {hasActiveMessages && onExportChat && (
           <button

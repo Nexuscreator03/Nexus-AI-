@@ -23,6 +23,7 @@ import {
   Download,
   FileText,
   Bell,
+  BookmarkCheck,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { Conversation, PersonaMode, ThemeMode, Project, UserProfile } from '../types/chat';
@@ -672,6 +673,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           </span>
                           {conv.isFavorite && (
                             <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
+                          )}
+                          {conv.isMemorized && (
+                            <span title="Informação memorizada" className="inline-flex shrink-0">
+                              <BookmarkCheck className="w-3 h-3 text-emerald-400" />
+                            </span>
                           )}
                         </div>
                         <div className="flex items-center gap-2 text-[10px] text-slate-500 font-mono">

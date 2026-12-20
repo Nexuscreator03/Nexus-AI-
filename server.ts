@@ -756,7 +756,8 @@ function decodeBasicEntities(input: string): string {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/&#0?39;|&apos;|&#x27;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -767,8 +768,9 @@ function isSimpleCasualMessage(query: string): boolean {
   if (!trimmed || trimmed.length > 72) return false;
   if (/https?:\/\/\S+/i.test(trimmed)) return false;
 
-  // Reject if it contains explicit factual/search/action/code/time/weather/location/memory-lookup intent
+  // Reject if it contains explicit factual/search/visual/product/action/code/time/weather/location/memory-lookup intent
   if (
+    isVisualLookupQuery(trimmed) ||
     /\b(pesquis[ae]|busqu[ae]|procur[ae]|explique|como\s+(?:fazer|funciona|criar|usar|resolver|instalar|calcular|saber|[eé]\s+(?:o|a|que))|por\s*qu[eê]|qual|quais|quem|quando|onde|quanto\s+(?:custa|vale|[eé])|clima|tempo|previs[aã]o|not[ií]cias?|c[oó]digo|erro|bug|tabela|resumo|compare|analise|d[oó]lar|bitcoin|horas?|data|que dia|me ajude com|fa[çc]a|crie|escreva|traduza|calcule|lembr[aeo]|conversa|falamos|conversamos|assunto)\b/i.test(
       trimmed
     )
@@ -934,8 +936,88 @@ function selectTopImportantSources(
   return selected;
 }
 
-type SearchSweepResult = { context: string; sources: Array<{ title: string; uri: string }> };
+type VisualSearchItem = {
+  title: string;
+  price?: string;
+  imageUrl: string;
+  pageUrl: string;
+  source?: string;
+};
+
+type SearchSweepResult = {
+  context: string;
+  sources: Array<{ title: string; uri: string }>;
+  visualItems?: VisualSearchItem[];
+};
 type SearchLookupResult = SearchSweepResult & { cacheHit: boolean; dedupHit: boolean };
+
+function isPriceOrProductQuery(q: string): boolean {
+  return /\b(quanto\s+custa|pre[cç]o|valor|valores|quanto\s+t[aá]|quanto\s+sai|quanto\s+vale|onde\s+comprar|comprar|barato|caro|custo|or[cç]amento|faixa\s+de\s+pre[cç]o|m[eé]dia\s+de\s+pre[cç]o|promo[cç][aã]o|oferta)\b/i.test(
+    q
+  );
+}
+
+function isVisualLookupQuery(q: string): boolean {
+  if (isPriceOrProductQuery(q)) return true;
+  return /\b(foto|fotos|imagem|imagens|mostr[ae]\s+(?:exemplos?|fotos?|imagens?)|exemplos?\s+d[aeo]|como\s+[eé]\s+(?:um|uma|o|a)|apar[eê]ncia|visual|not[ií]cias?|acontecendo|ao\s+vivo|ultimas|últimas|lan[cç]amento|t[eê]nis|tenis|nike|adidas|puma|vans|new\s+balance|jordan|dunk|air\s+force|sapato|chuteira|jaqueta|camiseta|moletom|blusa|cal[cç]a|short|vestido|bon[eé]|mochila|bolsa|rel[oó]gio|smartwatch|[oó]culos|perfume|carro|moto|bicicleta|bike|celular|smartphone|iphone|samsung|galaxy|xiaomi|motorola|notebook|laptop|macbook|pc|monitor|tv|televis[aã]o|fone|airpods|headset|teclado|mouse|cadeira|console|ps5|playstation|xbox|nintendo|switch|placa\s+de\s+v[ií]deo|gpu|rtx|rx|camera|c[aâ]mera|airfryer|geladeira|fog[aã]o|aspirador)\b/i.test(
+    q
+  );
+}
+
+function isBadImageUrl(url: string): boolean {
+  if (!url || !/^https:\/\//i.test(url)) return true;
+  const lower = url.toLowerCase();
+  if (
+    lower.startsWith('data:') ||
+    /\.(?:svg|ico|gif)(?:\?|$)/i.test(lower) ||
+    /(?:favicon|sprite|pixel|tracking|logo[_-]?small|avatar[_-]?default|blank\.|spacer|1x1|doubleclick|googlesyndication)/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function normalizeImageUrl(raw: string, baseUrl?: string): string {
+  const cleaned = decodeBasicEntities(raw || '').trim();
+  if (!cleaned) return '';
+  try {
+    const resolved = baseUrl ? new URL(cleaned, baseUrl).toString() : new URL(cleaned).toString();
+    return resolved.startsWith('https://') && !isBadImageUrl(resolved) ? resolved : '';
+  } catch {
+    return '';
+  }
+}
+
+function extractBrlPriceFromText(text: string): string | undefined {
+  const matches = String(text || '').matchAll(/R\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2})?|\d{2,5}(?:,\d{2})?)/g);
+  for (const m of matches) {
+    const rawNum = m[1].replace(/\./g, '').replace(',', '.');
+    const val = parseFloat(rawNum);
+    if (Number.isFinite(val) && val >= 20 && val < 500_000) {
+      return `R$ ${val.toLocaleString('pt-BR', {
+        minimumFractionDigits: m[1].includes(',') ? 2 : 0,
+        maximumFractionDigits: 2,
+      })}`;
+    }
+  }
+  return undefined;
+}
+
+function extractSourceLabel(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+function isLiveEventsOrNewsQuery(q: string): boolean {
+  return /\b(hoje|agora|ao\s+vivo|acontecendo|not[ií]cias?|manchetes?|brasil|mundo|ultimas|últimas|novidades|tempo\s+real|atualmente|semana|trending|em\s+alta|economia|pol[ií]tica|esporte|futebol)\b/i.test(
+    q
+  );
+}
 
 const searchContextCache = new Map<
   string,
@@ -957,12 +1039,12 @@ function pruneSearchContextCache(maxEntries = 60) {
   }
 }
 
-// Adaptive Multi-Site Research Engine: cached + in-flight deduplicated, fast light lookup for standard queries, deep multi-source sweep only for complex topics
+// Adaptive Multi-Site Research Engine: cached + in-flight deduplicated, broad live feeds + finance/FX/crypto + RSS thumbnails
 async function fetchMultiSiteSearchContext(
   query: string,
   depth: ResearchDepth
 ): Promise<SearchLookupResult> {
-  if (depth === 'fast') return { context: '', sources: [], cacheHit: false, dedupHit: false };
+  if (depth === 'fast') return { context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false };
 
   const rawWithoutUrls = query.replace(/https?:\/\/\S+/gi, ' ').trim();
   const extracted = extractSearchTerms(rawWithoutUrls || query) || (rawWithoutUrls || query).replace(/[?!]/g, '').trim();
@@ -970,20 +1052,18 @@ async function fetchMultiSiteSearchContext(
     ? 'principais noticias brasil mundo hoje'
     : extracted;
   const searchTerms = extracted && extracted.length >= 2 ? extracted : fallbackTopic;
-  if (!searchTerms || searchTerms.length < 2) return { context: '', sources: [], cacheHit: false, dedupHit: false };
+  if (!searchTerms || searchTerms.length < 2) return { context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false };
 
   const isDeep = depth === 'deep';
   const cacheKey = `${depth}:${searchTerms.toLowerCase()}`;
   const cached = searchContextCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    // Refresh LRU order on hit
     searchContextCache.delete(cacheKey);
     searchContextCache.set(cacheKey, cached);
     recordSearchCacheEvent('hit');
     return { ...cached.result, cacheHit: true, dedupHit: false };
   }
 
-  // Share a single outbound search sweep when identical requests arrive concurrently
   const inFlight = searchInFlight.get(cacheKey);
   if (inFlight) {
     recordSearchCacheEvent('dedup');
@@ -992,9 +1072,41 @@ async function fetchMultiSiteSearchContext(
   }
 
   recordSearchCacheEvent('miss');
-  const timeoutMs = isDeep ? 900 : 420;
+  const timeoutMs = isDeep ? 1100 : 720;
   const snippets: string[] = [];
   const sources: Array<{ title: string; uri: string }> = [];
+  const visualItems: VisualSearchItem[] = [];
+  const wantsNews = isLiveEventsOrNewsQuery(query);
+  const wantsFx = /\b(d[oó]lar|usd|euro|eur|libra|gbp|iene|jpy|peso|c[aâ]mbio|cota[cç][aã]o|moeda)\b/i.test(query);
+  const wantsCrypto = /\b(bitcoin|btc|ethereum|eth|solana|sol|cripto|crypto|bnb|xrp|doge)\b/i.test(query);
+  const wantsStocks = /\b(ibovespa|bvsp|b3|a[cç][oõ]es?|petr4|vale3|itub4|nvda|aapl|tsla|msft|nasdaq|s&p)\b/i.test(query);
+  const termWords = searchTerms
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+
+  const rssStopWords = new Set([
+    'para', 'como', 'qual', 'quais', 'quem', 'onde', 'quando', 'porque', 'sobre',
+    'esta', 'este', 'esse', 'essa', 'isso', 'aqui', 'hoje', 'agora', 'ontem',
+    'quanto', 'custa', 'valor', 'valores', 'preco', 'precos', 'mais', 'menos',
+    'muito', 'muita', 'tudo', 'nada', 'algo', 'coisa', 'uma', 'uns', 'umas',
+    'com', 'sem', 'por', 'que', 'dos', 'das', 'nos', 'nas', 'pelo', 'pela',
+    'brasil', 'mundo', 'noticia', 'noticias', 'ultimas', 'acontecendo', 'novidades',
+  ]);
+  const meaningfulTermWords = termWords.filter((w) => w.length >= 4 && !rssStopWords.has(w));
+  const matchesQueryLoose = (text: string) => {
+    if (!meaningfulTermWords.length) return false;
+    const norm = String(text || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    return meaningfulTermWords.some((w) => {
+      const escaped = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`\\b${escaped}`, 'i').test(norm);
+    });
+  };
 
   const sweepPromise = (async (): Promise<SearchSweepResult> => {
 
@@ -1371,9 +1483,169 @@ async function fetchMultiSiteSearchContext(
     }
   }
 
+  // 8. Live Brazilian & World News RSS (G1, BBC Brasil, UOL) — fast & reliable with real thumbnails
+  if (wantsNews || isDeep) {
+    const rssFeeds = [
+      { name: 'G1', url: 'https://g1.globo.com/rss/g1/' },
+      { name: 'BBC Brasil', url: 'https://feeds.bbci.co.uk/portuguese/rss.xml' },
+      { name: 'UOL Notícias', url: 'https://rss.uol.com.br/feed/noticias.xml' },
+    ];
+    for (const feed of rssFeeds) {
+      tasks.push(
+        (async () => {
+          try {
+            const res = await fetch(feed.url, {
+              headers: { 'User-Agent': 'NexusAI-LiveNews/1.0' },
+              signal: AbortSignal.timeout(Math.max(timeoutMs, 1100)),
+            });
+            if (!res.ok) return;
+            const buf = await res.arrayBuffer();
+            const ctype = res.headers.get('content-type') || '';
+            const prolog = new TextDecoder('ascii').decode(buf.slice(0, 220));
+            const charsetMatch =
+              ctype.match(/charset=([^;\s]+)/i)?.[1] ||
+              prolog.match(/encoding=["']([^"']+)["']/i)?.[1] ||
+              'utf-8';
+            const normalizedCharset = /iso-?8859-1|latin-?1|windows-?1252|cp1252/i.test(charsetMatch)
+              ? 'iso-8859-1'
+              : 'utf-8';
+            let xml = '';
+            try {
+              xml = new TextDecoder(normalizedCharset).decode(buf);
+            } catch {
+              xml = new TextDecoder('utf-8').decode(buf);
+            }
+            const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
+            const specificWords = termWords.filter(
+              (w) =>
+                w.length >= 4 &&
+                !['hoje', 'agora', 'brasil', 'mundo', 'noticias', 'noticia', 'ultimas', 'acontecendo', 'novidades', 'quanto', 'esta', 'custa', 'preco', 'valor'].includes(w)
+            );
+            const isGeneralNewsQuery = wantsNews && specificWords.length === 0;
+            const matched = items.filter((itemXml) => {
+              const title = decodeBasicEntities(itemXml.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/)?.[1] || '');
+              return isGeneralNewsQuery ? true : matchesQueryLoose(title);
+            });
+            const picked = (matched.length > 0 ? matched : isGeneralNewsQuery ? items : []).slice(0, isDeep ? 3 : 2);
+            for (const itemXml of picked) {
+              const title = decodeBasicEntities(itemXml.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/)?.[1] || '').trim();
+              const link = decodeBasicEntities(itemXml.match(/<link>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/link>/)?.[1] || '').trim();
+              const pubDate = itemXml.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1]?.trim() || '';
+              const thumbRaw =
+                itemXml.match(/<media:(?:content|thumbnail)[^>]+url=["']([^"']+)["']/i)?.[1] ||
+                itemXml.match(/<img[^>]+src=["']([^"']+)["']/i)?.[1] ||
+                '';
+              if (!title || !/^https?:\/\//i.test(link)) continue;
+              snippets.push(`[${feed.name} Ao Vivo${pubDate ? ` (${pubDate.slice(0, 16)})` : ''}]: ${title}`);
+              sources.push({ title: `${feed.name}: ${title.slice(0, 68)}`, uri: link });
+              const safeImg = normalizeImageUrl(thumbRaw, link);
+              if (safeImg && visualItems.length < 6 && (matched.length > 0 || isGeneralNewsQuery)) {
+                visualItems.push({
+                  title: title.slice(0, 90),
+                  imageUrl: safeImg,
+                  pageUrl: link,
+                  source: feed.name,
+                });
+              }
+            }
+          } catch {}
+        })()
+      );
+    }
+  }
+
+  // 9. Live Currency FX Rates (Open ExchangeRate API)
+  if (wantsFx) {
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch('https://open.er-api.com/v6/latest/USD', {
+            signal: AbortSignal.timeout(1200),
+          });
+          if (!res.ok) return;
+          const data: any = await res.json();
+          const rates = data?.rates;
+          if (!rates?.BRL) return;
+          const usdBrl = Number(rates.BRL);
+          const eurBrl = rates.EUR ? usdBrl / Number(rates.EUR) : null;
+          const gbpBrl = rates.GBP ? usdBrl / Number(rates.GBP) : null;
+          const parts = [`1 USD = R$ ${usdBrl.toFixed(2)}`];
+          if (eurBrl) parts.push(`1 EUR = R$ ${eurBrl.toFixed(2)}`);
+          if (gbpBrl) parts.push(`1 GBP = R$ ${gbpBrl.toFixed(2)}`);
+          snippets.push(`[Câmbio em Tempo Real — ExchangeRate-API]: ${parts.join(' | ')}`);
+          sources.push({ title: 'ExchangeRate-API (Câmbio ao vivo)', uri: 'https://www.exchangerate-api.com/' });
+        } catch {}
+      })()
+    );
+  }
+
+  // 10. Live Crypto Prices (CoinGecko)
+  if (wantsCrypto) {
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch(
+            'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana&vs_currencies=brl,usd',
+            { signal: AbortSignal.timeout(1200) }
+          );
+          if (!res.ok) return;
+          const data: any = await res.json();
+          const rows: string[] = [];
+          if (data?.bitcoin?.brl) rows.push(`Bitcoin (BTC): R$ ${Number(data.bitcoin.brl).toLocaleString('pt-BR')} (US$ ${Number(data.bitcoin.usd).toLocaleString('en-US')})`);
+          if (data?.ethereum?.brl) rows.push(`Ethereum (ETH): R$ ${Number(data.ethereum.brl).toLocaleString('pt-BR')} (US$ ${Number(data.ethereum.usd).toLocaleString('en-US')})`);
+          if (data?.solana?.brl) rows.push(`Solana (SOL): R$ ${Number(data.solana.brl).toLocaleString('pt-BR')} (US$ ${Number(data.solana.usd).toLocaleString('en-US')})`);
+          if (rows.length > 0) {
+            snippets.push(`[Criptomoedas ao Vivo — CoinGecko]: ${rows.join(' | ')}`);
+            sources.push({ title: 'CoinGecko (Preços ao vivo)', uri: 'https://www.coingecko.com/pt' });
+          }
+        } catch {}
+      })()
+    );
+  }
+
+  // 11. Live Stock / Index Quotes (Yahoo Finance)
+  if (wantsStocks) {
+    const tickerMap: Array<[RegExp, string, string]> = [
+      [/ibovespa|bvsp|\bb3\b/i, '^BVSP', 'Ibovespa'],
+      [/petr4/i, 'PETR4.SA', 'Petrobras (PETR4)'],
+      [/vale3/i, 'VALE3.SA', 'Vale (VALE3)'],
+      [/itub4/i, 'ITUB4.SA', 'Itaú (ITUB4)'],
+      [/nvda|nvidia/i, 'NVDA', 'NVIDIA (NVDA)'],
+      [/aapl|apple/i, 'AAPL', 'Apple (AAPL)'],
+      [/tsla|tesla/i, 'TSLA', 'Tesla (TSLA)'],
+      [/msft|microsoft/i, 'MSFT', 'Microsoft (MSFT)'],
+    ];
+    const matchedTickers = tickerMap.filter(([re]) => re.test(query)).slice(0, 3);
+    if (matchedTickers.length === 0) matchedTickers.push([/./, '^BVSP', 'Ibovespa']);
+    for (const [, sym, label] of matchedTickers) {
+      tasks.push(
+        (async () => {
+          try {
+            const res = await fetch(
+              `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=1d&interval=1d`,
+              { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(1200) }
+            );
+            if (!res.ok) return;
+            const data: any = await res.json();
+            const meta = data?.chart?.result?.[0]?.meta;
+            if (typeof meta?.regularMarketPrice === 'number') {
+              snippets.push(
+                `[Bolsa ao Vivo — Yahoo Finance]: ${label}: ${meta.regularMarketPrice.toLocaleString('pt-BR')} ${meta.currency || ''}`
+              );
+              sources.push({
+                title: `Yahoo Finance: ${label}`,
+                uri: `https://finance.yahoo.com/quote/${encodeURIComponent(sym)}`,
+              });
+            }
+          } catch {}
+        })()
+      );
+    }
+  }
+
   await Promise.race([
     Promise.allSettled(tasks),
-    sleepMs(isDeep ? 980 : 440),
+    sleepMs(isDeep ? 1250 : 760),
   ]);
 
   const result: SearchSweepResult = {
@@ -1382,12 +1654,13 @@ async function fetchMultiSiteSearchContext(
         ? `[${isDeep ? 'PESQUISA AVANÇADA MULTI-FONTES (MODO PROFUNDO)' : 'PESQUISA RÁPIDA EM TEMPO REAL'}]\n${snippets.join('\n')}`
         : '',
     sources,
+    visualItems: visualItems.slice(0, 6),
   };
 
   if (snippets.length > 0) {
     pruneSearchContextCache(60);
     const isVolatileNewsQuery =
-      /\b(not[ií]cias?|hoje|agora|ontem|cota[çc][aã]o|d[oó]lar|bitcoin|placar|jogo|trending|em\s+alta|tempo\s+real)\b/i.test(
+      /\b(not[ií]cias?|hoje|agora|ontem|cota[çc][aã]o|d[oó]lar|bitcoin|placar|jogo|trending|em\s+alta|tempo\s+real|pre[cç]o|quanto\s+custa)\b/i.test(
         query
       );
     const ttlMs = isVolatileNewsQuery ? 120_000 : 300_000;
@@ -1407,6 +1680,846 @@ async function fetchMultiSiteSearchContext(
   } finally {
     searchInFlight.delete(cacheKey);
   }
+}
+
+// Extract specific real product/visual cards via DuckDuckGo Images (br-pt) + real store price extraction
+function cleanVisualProductQuery(raw: string): string {
+  return String(raw || '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(
+      /\b(?:quanto\s+(?:custa|t[aá]|esta|está|sai|vale|custa\s+um|custa\s+uma)|qual\s+[eé]?\s*(?:o|a)?\s*(?:pre[cç]o|valor)|m[eé]dia\s+de\s+pre[cç]o|faixa\s+de\s+pre[cç]o|pre[cç]os?|valores?|valor|onde\s+comprar|quero\s+(?:ver|comprar|saber)|me\s+(?:mostr[ae]|fal[ae]|diz|diga|pass[ae])|mostr[ae]|exemplos?|fotos?|imagens?|imagem|por\s+favor|pfv|hoje|agora|no\s+brasil|em\s+m[eé]dia|uma|uns|umas|um|de|do|da|dos|das|o|a|os|as|para|pra|pro|com|sobre)\b/gi,
+      ' '
+    )
+    .replace(/[?!.,;:()\[\]"']+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getSpecificTokens(cleanQuery: string): string[] {
+  const norm = cleanQuery
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  const stop = new Set([
+    'para', 'como', 'qual', 'quais', 'quem', 'onde', 'quando', 'tipo', 'modelo',
+    'original', 'novo', 'nova', 'usado', 'usada', 'barato', 'caro', 'melhor',
+    'comprar', 'loja', 'site', 'internet', 'aqui', 'esse', 'essa', 'isso', 'este',
+  ]);
+  const modelLetters = new Set(['s', 'x', 'z', 'a', 'm', 'g', 'c', 'e', 'r']);
+  return Array.from(
+    new Set(
+      norm
+        .split(/\s+/)
+        .filter((t, idx, arr) => {
+          if (/^\d+$/.test(t)) return t.length >= 1;
+          if (t.length >= 2) return !stop.has(t);
+          // Keep single-letter model suffixes like "Series S" / "Series X" / "One S" / "One X"
+          return t.length === 1 && modelLetters.has(t) && idx > 0 && /^(series|one|model|galaxy|pixel|iphone|ipad|tab|flip|fold|watch|rog|ally|edge|moto|ryzen|core)$/.test(arr[idx - 1]);
+        })
+    )
+  ).slice(0, 7);
+}
+
+function matchesSpecificSubject(candidateText: string, tokens: string[]): { ok: boolean; score: number } {
+  if (tokens.length === 0) return { ok: true, score: 1 };
+  const norm = String(candidateText || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[-_/+]+/g, ' ');
+  const digitTokens = tokens.filter((t) => /\d/.test(t));
+  for (const dt of digitTokens) {
+    const esc = dt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!new RegExp(`(?:^|[^0-9a-z])${esc}(?:$|[^0-9a-z])`, 'i').test(norm)) {
+      return { ok: false, score: 0 };
+    }
+  }
+  let hits = 0;
+  for (const t of tokens) {
+    const esc = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?:^|[^a-z0-9])${esc}(?:[^a-z0-9]|$)`, 'i').test(norm) || (t.length >= 4 && norm.includes(t))) {
+      hits += 1;
+    }
+  }
+  const ratio = hits / tokens.length;
+  const required = tokens.length <= 2 ? tokens.length : Math.ceil(tokens.length * 0.7);
+  return { ok: hits >= required, score: ratio + hits * 0.1 };
+}
+
+function formatCurrencyPrice(amount: number, currency = 'BRL'): string | undefined {
+  if (!Number.isFinite(amount) || amount < 5 || amount >= 500_000) return undefined;
+  const cur = currency.toUpperCase();
+  const prefix = cur === 'USD' ? 'US$ ' : cur === 'EUR' ? '€ ' : 'R$ ';
+  return `${prefix}${amount.toLocaleString('pt-BR', {
+    minimumFractionDigits: amount % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function parseLocalizedNumber(raw: string): number {
+  const cleaned = String(raw || '').trim().replace(/[^\d.,]/g, '');
+  if (!cleaned) return NaN;
+  const normalized =
+    cleaned.includes(',') && cleaned.includes('.')
+      ? cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')
+        ? cleaned.replace(/\./g, '').replace(',', '.')
+        : cleaned.replace(/,/g, '')
+      : cleaned.includes(',')
+      ? cleaned.replace(',', '.')
+      : cleaned;
+  return parseFloat(normalized);
+}
+
+function isPlausiblePriceForQuery(query: string, amount: number, currency = 'BRL'): boolean {
+  if (!Number.isFinite(amount) || amount < 10 || amount >= 500_000) return false;
+  if (currency.toUpperCase() !== 'BRL') return true;
+  const q = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (
+    /\b(ps5|playstation\s*5|xbox(?:\s+series(?:\s+[sx])?)?)\b/.test(q) &&
+    !/\b(jogo|game|controle|cabo|capa|suporte|headset|fone|gift\s*card|assinatura|fonte|bateria)\b/.test(q)
+  ) {
+    return amount >= 1200 && amount <= 11500;
+  }
+  if (/\b(geladeira|refrigerador)\b/.test(q) && !/\b(borracha|prateleira|gaveta|filtro|peca|tampa|im[aã]|miniatura)\b/.test(q)) {
+    return amount >= 900 && amount <= 40000;
+  }
+  if (/\b(fog[aã]o|cooktop|maquina\s+de\s+lavar|lavadora)\b/.test(q)) {
+    return amount >= 450 && amount <= 25000;
+  }
+  if (/\b(iphone)\b/.test(q) && !/\b(capa|capinha|pelicula|cabo|carregador|fone|airpods|case)\b/.test(q)) {
+    return amount >= 900 && amount <= 25000;
+  }
+  if (/\b(celular|smartphone|galaxy|xiaomi|motorola)\b/.test(q) && !/\b(capa|capinha|pelicula|cabo|carregador|fone|case)\b/.test(q)) {
+    return amount >= 300 && amount <= 25000;
+  }
+  if (/\b(notebook|laptop|macbook)\b/.test(q) && !/\b(bolsa|capa|mochila|carregador|fonte|base|suporte|teclado|mouse)\b/.test(q)) {
+    return amount >= 900 && amount <= 45000;
+  }
+  if (/\b(tv|televisao|smart\s+tv)\b/.test(q) && !/\b(suporte|controle|cabo|antena|rack|painel)\b/.test(q)) {
+    return amount >= 500 && amount <= 50000;
+  }
+  if (/\b(tenis|sneaker|chuteira|bota)\b/.test(q) && !/\b(cadarco|palmilha|meia|limpeza|spray|protetor)\b/.test(q)) {
+    return amount >= 70 && amount <= 15000;
+  }
+  return true;
+}
+
+function isAccessoryOrWrongCategory(title: string, categoryName: string, query: string): boolean {
+  const qNorm = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const tNorm = `${title} ${categoryName}`.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+  const wantsGameOrAccessory = /\b(jogo|games?|controle|dualsense|capa|capinha|pelicula|cabo|carregador|fonte|suporte|adesivo|skin|case|cadarco|palmilha|meia|borracha|prateleira|gaveta|filtro|peca|miniatura|boneco|chaveiro|camiseta|caneca|poster|bolsa|mochila|headset|fone|cooler|base|adaptador|manual)\b/.test(
+    qNorm
+  );
+  if (wantsGameOrAccessory) return false;
+
+  // Reject used / refurbished listings unless explicitly requested
+  const wantsUsed = /\b(usado|usada|seminovo|seminova|recondicionado|recondicionada|vitrine|mostruario|trocafone)\b/.test(qNorm);
+  if (!wantsUsed && /\b(usado|usada|seminovo|seminova|recondicionado|recondicionada|vitrine|mostruario|refurbished)\b/.test(tNorm)) {
+    return true;
+  }
+
+  const catNorm = categoryName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const isConsoleCategory = /\bconsole\s+de\s+video\s+game\b/.test(catNorm) || /\bconsoles?\b/.test(catNorm);
+
+  // Reject explicit game/accessory categories from marketplaces (never reject "Console de Video Game")
+  if (
+    !isConsoleCategory &&
+    /\b(jogos?\b|games?\b|acessorios|capas|peliculas|cabos|carregadores|controles|pecas|brinquedos|livros|roupas|calcados\s+infantis)\b/.test(
+      catNorm
+    ) &&
+    !/\b(tenis|sapato|chuteira|bota|sandalia|chinelo|camisa|camiseta|jaqueta|moletom)\b/.test(qNorm)
+  ) {
+    return true;
+  }
+
+  // Always block parts/power supplies/cables/controllers/standalone games even if mis-tagged as Console
+  if (
+    /\b(fonte\s+(?:xbox|ps\d|playstation|nintendo)|cabo\s+(?:hdmi|usb|forca|energia)|carregador\s+de\s+controle|suporte\s+(?:vertical|horizontal|parede)|cooler\s+para|capa\s+silicone|pelicula|adesivo|skin\s+para|controle\s+sem\s+fio\s+(?:xbox|ps\d|dualsense)\s*$)\b/.test(
+      tNorm
+    )
+  ) {
+    return true;
+  }
+
+  // Inside Console category, still reject standalone game listings like "Sonic Superstars - Xbox Series X"
+  if (
+    isConsoleCategory &&
+    !/\b(bundle|console|825\s*gb|512\s*gb|1\s*tb|2\s*tb|slim|digital|all[\s-]?digital|oled|lite|ally|deck)\b/.test(tNorm) &&
+    /\b(sonic|superstars|spider[\s-]*man|marvel|forza|horizon|gran\s+turismo|mario|zelda|minecraft|ea\s*fc|fifa|god\s+of\s+war|gta|last\s+of\s+us|call\s+of\s+duty|elden\s+ring|resident\s+evil|cyberpunk|red\s+dead|hogwarts|mortal\s+kombat|street\s+fighter|assassins?\s+creed)\b/.test(
+      tNorm
+    )
+  ) {
+    return true;
+  }
+
+  // Reject "para PS5 / para iPhone / jogo / capa / película" etc. when user asked for the main product
+  if (
+    !isConsoleCategory &&
+    /\b(?:para\s+(?:ps\d|playstation|xbox|nintendo|switch|iphone|samsung|galaxy|xiaomi|motorola|geladeira|tv|notebook)|jogo\b|dlc\b|spider[\s-]*man|marvel(?:'s)?|forza\b|horizon\b|gran\s+turismo|need\s+for\s+speed|mario\s+kart|ea\s*fc|fifa\b|god\s+of\s+war|gta\b|last\s+of\s+us|ghost\s+of\s+tsushima|call\s+of\s+duty|elden\s+ring|resident\s+evil|cyberpunk|capa\b|capinha\b|pelicula\b|case\b|cover\b|skin\b|adesivo\b|suporte\b|base\s+de\s+carregamento|carregador\b|cabo\b|adaptador\b|controle\s+(?:sem\s+fio|dualsense|xbox)|cadarco\b|palmilha\b|borracha\s+da\s+porta|prateleira\b|gaveta\b|peca\s+de\s+reposicao|filtro\s+de\s+agua|caixa\s+vazia|miniatura\b|chaveiro\b|poster\b|caneca\b|im[aã]\s+de\s+geladeira)\b/.test(
+      tNorm
+    )
+  ) {
+    return true;
+  }
+
+  // Reject kids/baby shoes unless user asked for infantil/kid/kids/criança/bebê
+  if (
+    /\b(tenis|nike|adidas|puma|vans|jordan|dunk|new\s+balance|air\s+force)\b/.test(qNorm) &&
+    !/\b(infantil|crianca|bebe|kid|kids|little\s+kid|youth|junior|jr|unissex\s+infantil)\b/.test(qNorm) &&
+    /\b(infantil|little\s+kid|toddler|infant|crianca|bebe|kids\b|junior\b|\(td\)|\(ps\)|\(gs\))\b/.test(tNorm)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function isEditorialOrNonStoreUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    if (
+      /(?:noticias?|news|jornal|diario|gazeta|revista|techtudo\.com\.br|tekimobile\.com|canaltech\.com\.br|tudocelular\.com|tecnoblog\.net|g1\.globo\.com|globo\.com|uol\.com\.br|bbc\.com|terra\.com\.br|estadao\.com\.br|folha\.uol\.com\.br|r7\.com|cnnbrasil\.com\.br|ign\.com|eurogamer|kotaku|gamerant|gamespot|polygon|pushsquare|purexbox|pcgamer|techradar|engadget|cnet|tomsguide|digitaltrends|zdnet|theenemy\.com\.br|voxel\.com\.br|omelete\.com\.br|olhardigital\.com\.br|exame\.com|infomoney\.com\.br|forbes\.com\.br|metropoles\.com|reddit\.com|quora\.com|medium\.com|gizmodo|theverge|gsmarena|notebookcheck|tomshardware|androidauthority|macrumors|9to5)/.test(
+        host
+      )
+    ) {
+      return true;
+    }
+    if (
+      /(?:\/noticias?\/|\/noticia\/|\/artigos?\/|\/guia\/|\/review|\/analise\/|\/comparativo\/|\/blog\/|\/promocoes\/|\/dicas\/|\/mais-car[oa]-do-mundo|\/wiki\/|precos?-|expansao|lancamento|chega-a-)/.test(
+        path
+      )
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function extractStructuredPriceFromHtml(
+  html: string,
+  pageUrl: string,
+  query: string,
+  subjectTokens: string[]
+): string | undefined {
+  const isBrDomain = /\.(?:com\.br|net\.br)(?:\/|$)/i.test(pageUrl);
+
+  // 1. Strict JSON-LD Product/Offer parsing (never regex-scan arbitrary HTML)
+  const ldBlocks = html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+  for (const m of ldBlocks) {
+    try {
+      const parsed = JSON.parse(m[1].trim());
+      const nodes: any[] = [];
+      const collect = (node: any, depth = 0) => {
+        if (!node || typeof node !== 'object' || depth > 4) return;
+        if (Array.isArray(node)) {
+          node.forEach((n) => collect(n, depth + 1));
+          return;
+        }
+        nodes.push(node);
+        if (Array.isArray(node['@graph'])) collect(node['@graph'], depth + 1);
+      };
+      collect(parsed);
+
+      for (const node of nodes) {
+        const typeStr = Array.isArray(node['@type']) ? node['@type'].join(' ') : String(node['@type'] || '');
+        if (!/\bProduct\b/i.test(typeStr)) continue;
+        const prodName = String(node.name || '');
+        if (subjectTokens.length > 0 && prodName && !matchesSpecificSubject(prodName, subjectTokens).ok) {
+          continue;
+        }
+        if (isAccessoryOrWrongCategory(prodName, String(node.category || ''), query)) {
+          continue;
+        }
+        const offers = Array.isArray(node.offers) ? node.offers[0] : node.offers;
+        if (!offers || typeof offers !== 'object') continue;
+        const currency = String(offers.priceCurrency || (isBrDomain ? 'BRL' : '')).toUpperCase();
+        if (!currency) continue;
+        const rawVal = offers.lowPrice ?? offers.price;
+        const amount = typeof rawVal === 'number' ? rawVal : parseLocalizedNumber(String(rawVal || ''));
+        if (isPlausiblePriceForQuery(query, amount, currency)) {
+          return formatCurrencyPrice(amount, currency);
+        }
+      }
+    } catch {}
+  }
+
+  // 2. Explicit product:price:amount / og:price:amount meta tags (only on non-editorial pages)
+  if (!isEditorialOrNonStoreUrl(pageUrl)) {
+    const metaVal =
+      html.match(/<meta[^>]+(?:property|name)=["'](?:product:price:amount|og:price:amount)["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:product:price:amount|og:price:amount)["']/i)?.[1] ||
+      '';
+    if (metaVal) {
+      const metaCur =
+        html.match(/<meta[^>]+(?:property|name)=["'](?:product:price:currency|og:price:currency)["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+        html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:product:price:currency|og:price:currency)["']/i)?.[1] ||
+        (isBrDomain ? 'BRL' : '');
+      if (metaCur) {
+        const amount = parseLocalizedNumber(metaVal);
+        if (isPlausiblePriceForQuery(query, amount, metaCur)) {
+          return formatCurrencyPrice(amount, metaCur);
+        }
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function isEncyclopediaOrGenericDomain(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+    return (
+      host.includes('wikipedia.org') ||
+      host.includes('wikimedia.org') ||
+      host.includes('pinterest.') ||
+      host.includes('youtube.com') ||
+      host.includes('youtu.be') ||
+      host.includes('tiktok.com') ||
+      host.includes('instagram.com') ||
+      host.includes('facebook.com') ||
+      host.includes('twitter.com') ||
+      host.includes('x.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+interface MarketplaceProductCandidate {
+  title: string;
+  price?: string;
+  numericPrice?: number;
+  imageUrl: string;
+  pageUrl: string;
+  source: string;
+  categoryName: string;
+}
+
+async function fetchBrazilianMarketplaceProducts(
+  searchQuery: string,
+  originalQuery: string,
+  subjectTokens: string[]
+): Promise<MarketplaceProductCandidate[]> {
+  const sites = [
+    { name: 'Buscapé', base: 'https://www.buscape.com.br' },
+    { name: 'Zoom', base: 'https://www.zoom.com.br' },
+  ];
+  const headers = {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8',
+    Accept: 'text/html,application/xhtml+xml',
+  };
+
+  const aliasQuery = searchQuery
+    .replace(/\bps5\b/gi, 'PlayStation 5')
+    .replace(/\bps4\b/gi, 'PlayStation 4');
+  const aliasTokens = getSpecificTokens(aliasQuery);
+
+  for (const site of sites) {
+    try {
+      const res = await fetch(`${site.base}/search?q=${encodeURIComponent(aliasQuery)}`, {
+        headers,
+        signal: AbortSignal.timeout(3800),
+      });
+      if (!res.ok) continue;
+      const html = await res.text();
+      const ndMatch = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+      if (!ndMatch?.[1]) continue;
+      const json = JSON.parse(ndMatch[1]);
+      const hits: any[] =
+        json?.props?.initialReduxState?.hits?.hits ||
+        json?.props?.pageProps?.initialReduxState?.hits?.hits ||
+        [];
+      if (!Array.isArray(hits) || hits.length === 0) continue;
+
+      const parsed: Array<
+        MarketplaceProductCandidate & { score: number; storeCount: number; popularity: number }
+      > = [];
+      for (const h of hits) {
+        if (!h || typeof h !== 'object') continue;
+        const name = String(h.name || h.shortName || '').replace(/\s+/g, ' ').trim();
+        const categoryName = String(h.categoryName || '').trim();
+        const imageRaw = String(h.image || '').trim();
+        const relUrl = String(h.url || (h.categorySeoUrl && h.seoUrl ? `/${h.categorySeoUrl}/${h.seoUrl}` : '')).trim();
+        const pageUrl = relUrl.startsWith('http') ? relUrl : relUrl ? `${site.base}${relUrl.startsWith('/') ? '' : '/'}${relUrl}` : '';
+        if (!name || !imageRaw || !pageUrl) continue;
+        if (isAccessoryOrWrongCategory(name, categoryName, originalQuery)) continue;
+
+        const match = matchesSpecificSubject(`${name} ${categoryName}`, aliasTokens.length > 0 ? aliasTokens : subjectTokens);
+        if (!match.ok) continue;
+
+        const rawPrice = Number(h.price);
+        if (!isPlausiblePriceForQuery(originalQuery, rawPrice, 'BRL')) continue;
+        const formattedPrice = formatCurrencyPrice(rawPrice, 'BRL');
+        const merchant = String(h.bestOffer?.merchantName || '').trim();
+        const safeImg = normalizeImageUrl(imageRaw, site.base);
+        if (!safeImg) continue;
+
+        const storeCount = Number(h.storeCount) || 0;
+        const popularity = Number(h.popularityScore) || 0;
+
+        // Slight bonus for exact full-phrase match & multi-store verified listings
+        const qNorm = aliasQuery.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const nNorm = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const phraseBonus = nNorm.includes(qNorm) ? 0.8 : 0;
+        const storeBonus = storeCount >= 3 ? 0.7 : storeCount >= 2 ? 0.4 : 0;
+
+        parsed.push({
+          title: name,
+          price: formattedPrice,
+          numericPrice: rawPrice,
+          imageUrl: safeImg,
+          pageUrl,
+          source: merchant ? `${merchant} · ${site.name}` : site.name,
+          categoryName,
+          storeCount,
+          popularity,
+          score: match.score + phraseBonus + storeBonus,
+        });
+      }
+
+      if (parsed.length > 0) {
+        // When exact all-token matches exist (e.g., real "Nike Dunk Low" or "Xbox Series S"), keep ONLY those
+        const activeTokens = aliasTokens.length > 0 ? aliasTokens : subjectTokens;
+        const exactOnly =
+          activeTokens.length >= 2
+            ? parsed.filter((item) => {
+                const normItem = `${item.title} ${item.categoryName}`
+                  .toLowerCase()
+                  .normalize('NFD')
+                  .replace(/[\u0300-\u036f]/g, '')
+                  .replace(/[-_/+]+/g, ' ');
+                return activeTokens.every((tok) => {
+                  const esc = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                  return (
+                    new RegExp(`(?:^|[^a-z0-9])${esc}(?:[^a-z0-9]|$)`, 'i').test(normItem) ||
+                    (tok.length >= 4 && normItem.includes(tok))
+                  );
+                });
+              })
+            : [];
+        const basePool = exactOnly.length > 0 ? exactOnly : parsed;
+
+        // When querying consoles without asking for bundles, prefer standalone consoles so game box art doesn't appear
+        const wantsBundle = /\b(bundle|pacote|kit|com\s+jogo)\b/i.test(originalQuery);
+        const standaloneOnly = !wantsBundle
+          ? basePool.filter((item) => !/\bbundle\b/i.test(item.title))
+          : [];
+        let pool = standaloneOnly.length > 0 ? standaloneOnly : basePool;
+
+        // Anti-scalper outlier filter: drop single-store rare/inflated listings well above the median price
+        const multiStore = pool.filter((p) => p.storeCount >= 2 && (p.numericPrice || 0) > 0);
+        const refPrices = (multiStore.length >= 2 ? multiStore : pool)
+          .map((p) => p.numericPrice || 0)
+          .filter((n) => n > 0)
+          .sort((a, b) => a - b);
+        if (refPrices.length >= 2) {
+          const median = refPrices[Math.floor(refPrices.length / 2)];
+          const pruned = pool.filter((item) => {
+            const p = item.numericPrice || 0;
+            if (!p) return true;
+            const isRareOrLimited = /\b(limited|edition|edi[cç][aã]o\s+especial|galaxy\s+black|colecionador)\b/i.test(item.title);
+            if (item.storeCount <= 1 && isRareOrLimited && p > median * 1.35) return false;
+            if (item.storeCount <= 1 && p > median * 1.65 && item.popularity < 20000) return false;
+            return true;
+          });
+          if (pruned.length > 0) pool = pruned;
+        }
+
+        // Rank by match/store reliability, then popularity (ties favor more affordable realistic models)
+        pool.sort((a, b) => {
+          if (Math.abs(b.score - a.score) > 0.25) return b.score - a.score;
+          if (b.storeCount !== a.storeCount && (b.storeCount >= 2 || a.storeCount >= 2)) {
+            return b.storeCount - a.storeCount;
+          }
+          if (b.popularity !== a.popularity) return b.popularity - a.popularity;
+          return (a.numericPrice || 0) - (b.numericPrice || 0);
+        });
+        return pool.slice(0, 8);
+      }
+    } catch {}
+  }
+
+  return [];
+}
+
+async function fetchDuckDuckGoImages(
+  searchQuery: string
+): Promise<Array<{ title: string; image: string; thumbnail: string; url: string }>> {
+  const headers = {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8',
+  };
+  const pageRes = await fetch(
+    `https://duckduckgo.com/?q=${encodeURIComponent(searchQuery)}&iax=images&ia=images`,
+    { headers, signal: AbortSignal.timeout(1800) }
+  );
+  if (!pageRes.ok) return [];
+  const pageHtml = await pageRes.text();
+  const vqdMatch = pageHtml.match(/vqd=(["']?)([0-9-]+)\1/);
+  if (!vqdMatch?.[2]) return [];
+
+  const apiRes = await fetch(
+    `https://duckduckgo.com/i.js?l=br-pt&o=json&q=${encodeURIComponent(searchQuery)}&vqd=${encodeURIComponent(vqdMatch[2])}&f=,,,&p=1`,
+    {
+      headers: { ...headers, Referer: 'https://duckduckgo.com/' },
+      signal: AbortSignal.timeout(2000),
+    }
+  );
+  if (apiRes.status !== 200) return [];
+  const data: any = await apiRes.json();
+  if (!Array.isArray(data?.results)) return [];
+  return data.results
+    .filter((r: any) => r && typeof r.image === 'string' && typeof r.url === 'string')
+    .slice(0, 18)
+    .map((r: any) => ({
+      title: String(r.title || '').trim(),
+      image: String(r.image || '').trim(),
+      thumbnail: String(r.thumbnail || '').trim(),
+      url: String(r.url || '').trim(),
+    }));
+}
+
+const visualResultsCache = new Map<string, { expiresAt: number; items: VisualSearchItem[] }>();
+
+function pruneVisualResultsCache(maxEntries = 60) {
+  const now = Date.now();
+  for (const [k, v] of visualResultsCache.entries()) {
+    if (v.expiresAt <= now) visualResultsCache.delete(k);
+  }
+  while (visualResultsCache.size >= maxEntries) {
+    const oldest = visualResultsCache.keys().next().value;
+    if (!oldest) break;
+    visualResultsCache.delete(oldest);
+  }
+}
+
+async function fetchVisualSearchItems(
+  query: string,
+  groundingSources: Array<{ title: string; uri: string }>,
+  rssVisualItems: VisualSearchItem[] = [],
+  _responseText = ''
+): Promise<VisualSearchItem[]> {
+  if (!query || (!isVisualLookupQuery(query) && rssVisualItems.length === 0)) {
+    return [];
+  }
+
+  const wantsProduct = isPriceOrProductQuery(query) || isVisualLookupQuery(query);
+  const cleanSubject = cleanVisualProductQuery(query);
+  const subjectTokens = getSpecificTokens(cleanSubject || query);
+  const isNewsQuery = isLiveEventsOrNewsQuery(query) && !isPriceOrProductQuery(query);
+  const visualCacheKey = `${isNewsQuery ? 'news' : 'prod'}:${(cleanSubject || query).toLowerCase()}`;
+  const cachedVisual = visualResultsCache.get(visualCacheKey);
+  if (cachedVisual && cachedVisual.expiresAt > Date.now() && cachedVisual.items.length > 0) {
+    return cachedVisual.items;
+  }
+
+  const collected: VisualSearchItem[] = [];
+  const seenImages = new Set<string>();
+  const seenPages = new Set<string>();
+  const canonicalPageKey = (rawUrl: string): string => {
+    try {
+      const u = new URL(rawUrl);
+      return `${u.hostname.replace(/^www\./, '').toLowerCase()}${u.pathname.replace(/\/+$/, '')}`;
+    } catch {
+      return rawUrl.split('?')[0].toLowerCase();
+    }
+  };
+  const simplifyProductTitle = (raw: string): string => {
+    let t = sanitizeExternalText(raw || '', 160)
+      .replace(/^File:\s*/i, '')
+      .replace(/\.[a-z0-9]{2,4}$/i, '')
+      .replace(/\s*\(\d+\)\s*$/g, '')
+      .replace(/\b(Men|Women|Kid|Kids)\?s\b/gi, "$1's")
+      .replace(/\s*(?:\||–|—|\s-\s)\s*(?:nike\.com(?:\.br)?|amazon\.com\.br|mercado\s*livre|netshoes|centauro|casas\s*bahia|magazine\s*luiza|magalu|kabum|buscap[eé]|zoom|apple|frete\s+gr[aá]tis|wikip[eé]dia.*|bbc.*|g1.*|uol.*)$/i, '')
+      .replace(/\s*(?:\||–|—)\s*(?:preto|branco|azul|amarelo|verde|vermelho|rosa|cinza|marrom|bege|roxo|dourado|prata|black|white|blue|red|green)(?:\/[a-zà-ú]+)?\s*$/i, '')
+      .replace(/\s*\+\s*1\s+controle\s+sem\s+fio.*$/i, '')
+      .replace(/\s*-\s*resolu[cç][aã]o.*$/i, '')
+      .replace(/\b(?:em\s+promo[cç][aã]o|com\s+desconto|frete\s+gr[aá]tis|melhor\s+pre[cç]o|no\s+brasil|para\s+(?:hombre|mujer)|tenis\s+para\s+(?:hombre|mujer)|console\s+de\s+jogos)\b/gi, ' ')
+      .replace(/\b(tv)\s+\1\b/gi, '$1')
+      .replace(/\b([a-zà-ú]{3,})\s+\1\b/gi, '$1')
+      .replace(/^(Nike|Adidas|Puma|Samsung|Apple|Sony|LG|JBL)\s+(T[eê]nis\s+(?:masculino|feminino|unissex)\s+)\1\b/i, '$2$1')
+      .replace(/(\bfritadeira\s+el[eé]trica\s+air\s+fryer\b)([\s\S]*)\1/gi, '$1$2')
+      .replace(/^20\d{2}\s+(?=[A-Z])/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/[\s|–—,+/-]+$/g, '')
+      .trim();
+
+    if (t.length > 56) {
+      t = t.slice(0, 56).replace(/\s+\S*$/, '').replace(/[\s|–—,+/-]+$/g, '').trim();
+    }
+    // Strip unmatched trailing ")" or opening "(" left behind by truncation
+    const opens = (t.match(/\(/g) || []).length;
+    const closes = (t.match(/\)/g) || []).length;
+    if (closes > opens) t = t.replace(/\)+$/g, '').trim();
+    if (opens > closes) t = t.replace(/\s*\([^)]*$/g, '').trim();
+    return t || sanitizeExternalText(cleanSubject || 'Referência da web', 56);
+  };
+
+  const seenCommonsTitles = new Set<string>();
+  const pushUnique = (item: VisualSearchItem) => {
+    const img = normalizeImageUrl(item.imageUrl, item.pageUrl);
+    if (!img || seenImages.has(img)) return;
+    if (!/^https?:\/\//i.test(item.pageUrl || '')) return;
+    const pKey = canonicalPageKey(item.pageUrl);
+    if (seenPages.has(pKey)) return;
+    const finalTitle = isNewsQuery
+      ? sanitizeExternalText(item.title || 'Notícia', 85)
+      : simplifyProductTitle(item.title || cleanSubject || 'Referência da web');
+    if (item.source === 'Wikimedia Commons') {
+      const tKey = finalTitle.toLowerCase();
+      if (seenCommonsTitles.has(tKey)) return;
+      seenCommonsTitles.add(tKey);
+    }
+    seenImages.add(img);
+    seenPages.add(pKey);
+    collected.push({
+      title: finalTitle,
+      ...(item.price ? { price: sanitizeExternalText(item.price, 40) } : {}),
+      imageUrl: img,
+      pageUrl: item.pageUrl,
+      source: sanitizeExternalText(item.source || extractSourceLabel(item.pageUrl), 36),
+    });
+  };
+
+  // Only keep RSS visual items for news queries, or if they specifically match the subject
+  if (rssVisualItems.length > 0 && isNewsQuery) {
+    for (const r of rssVisualItems) {
+      if (collected.length >= 6) break;
+      pushUnique(r);
+    }
+  }
+
+  // 1. PRIMARY (PRODUCTS): Real Brazilian Marketplaces (Buscapé / Zoom) — exact product photo, category & real BRL price
+  if (wantsProduct && !isNewsQuery && cleanSubject.length >= 2) {
+    const marketItems = await fetchBrazilianMarketplaceProducts(cleanSubject, query, subjectTokens);
+    for (const m of marketItems) {
+      if (collected.length >= 6) break;
+      pushUnique({
+        title: m.title,
+        price: m.price,
+        imageUrl: m.imageUrl,
+        pageUrl: m.pageUrl,
+        source: m.source,
+      });
+    }
+  }
+
+  // 2. SECONDARY (NON-MARKETPLACE OR TOP-UP WHEN < 3): Strict Grounded Product Pages (no editorial/news/accessories/loose prices)
+  if (collected.length < 3 && wantsProduct && !isNewsQuery) {
+    const candidateSources = groundingSources
+      .filter((s) => s?.uri && /^https?:\/\//i.test(s.uri))
+      .filter(
+        (s) =>
+          !isEncyclopediaOrGenericDomain(s.uri) &&
+          !isEditorialOrNonStoreUrl(s.uri) &&
+          !isAccessoryOrWrongCategory(s.title, '', query) &&
+          matchesSpecificSubject(`${s.title} ${s.uri}`, subjectTokens).ok
+      )
+      .slice(0, 5);
+
+    if (candidateSources.length > 0) {
+      const ogTasks = candidateSources.map(async (src) => {
+        try {
+          const res = await fetch(src.uri, {
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              Accept: 'text/html,application/xhtml+xml',
+            },
+            redirect: 'follow',
+            signal: AbortSignal.timeout(1500),
+          });
+          if (!res.ok) return;
+          const finalUrl = res.url || src.uri;
+          if (isEditorialOrNonStoreUrl(finalUrl) || isEncyclopediaOrGenericDomain(finalUrl)) return;
+          const ctype = (res.headers.get('content-type') || '').toLowerCase();
+          if (!ctype.includes('text/html')) return;
+          const html = (await res.text()).slice(0, 120000);
+          const ogTitle = decodeBasicEntities(
+            html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+              src.title ||
+              ''
+          ).trim();
+          if (!ogTitle || isAccessoryOrWrongCategory(ogTitle, '', query)) return;
+          if (!matchesSpecificSubject(`${ogTitle} ${finalUrl}`, subjectTokens).ok) return;
+          const ogImg =
+            html.match(/<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image|og:image:url)["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+            html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image|og:image:url)["']/i)?.[1] ||
+            '';
+          const safeImg = normalizeImageUrl(ogImg, finalUrl);
+          if (!safeImg) return;
+          const strictPrice = extractStructuredPriceFromHtml(html, finalUrl, query, subjectTokens);
+          // For product/price queries, require confirmed structured product price metadata so random news articles never slip in
+          if (isPriceOrProductQuery(query) && !strictPrice) return;
+          pushUnique({
+            title: ogTitle,
+            price: strictPrice,
+            imageUrl: safeImg,
+            pageUrl: finalUrl,
+            source: extractSourceLabel(finalUrl),
+          });
+        } catch {}
+      });
+      await Promise.race([Promise.allSettled(ogTasks), sleepMs(1800)]);
+    }
+  }
+
+  // 3. TERTIARY (TOP-UP WHEN < 3): DuckDuckGo Images (strictly rejecting news/blogs/accessories and using ONLY structured prices)
+  if (collected.length < 3 && wantsProduct && !isNewsQuery && cleanSubject.length >= 2) {
+    try {
+      const ddgRaw = await fetchDuckDuckGoImages(cleanSubject);
+      const scored = ddgRaw
+        .map((r) => {
+          const check = matchesSpecificSubject(`${r.title} ${r.url}`, subjectTokens);
+          const blocked =
+            isEncyclopediaOrGenericDomain(r.url) ||
+            isEditorialOrNonStoreUrl(r.url) ||
+            isAccessoryOrWrongCategory(r.title, '', query) ||
+            /\b(?:specs?|questions\s+and\s+answers|breaking\s+down|how\s+powerful|puissance|toutes\s+les)\b/i.test(
+              r.title
+            );
+          const isBrStore = /\.(?:com\.br|net\.br)(?:\/|$)/i.test(r.url);
+          const isForeignLang = /\/(?:de|fr|es|jp|cn|ru)\//i.test(r.url);
+          const img = normalizeImageUrl(r.image, r.url) || normalizeImageUrl(r.thumbnail, r.url);
+          return {
+            ...r,
+            img,
+            host: extractSourceLabel(r.url).toLowerCase(),
+            ok: check.ok && !blocked && Boolean(img),
+            rank: check.score + (isBrStore ? 0.6 : 0) - (isForeignLang ? 0.25 : 0),
+          };
+        })
+        .filter((r) => r.ok)
+        .sort((a, b) => b.rank - a.rank)
+        .slice(0, 6);
+
+      if (scored.length > 0) {
+        const enriched = await Promise.all(
+          scored.map(async (pick) => {
+            let price: string | undefined;
+            let pageTitle = pick.title;
+            try {
+              const pRes = await fetch(pick.url, {
+                headers: {
+                  'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+                  Accept: 'text/html,application/xhtml+xml',
+                  'Accept-Language': 'pt-BR,pt;q=0.9',
+                },
+                redirect: 'follow',
+                signal: AbortSignal.timeout(1500),
+              });
+              if (pRes.ok && (pRes.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
+                const finalUrl = pRes.url || pick.url;
+                if (!isEditorialOrNonStoreUrl(finalUrl)) {
+                  const html = (await pRes.text()).slice(0, 120000);
+                  price = extractStructuredPriceFromHtml(html, finalUrl, query, subjectTokens);
+                  const ogTitle = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1];
+                  if (ogTitle) {
+                    const decoded = decodeBasicEntities(ogTitle).trim();
+                    if (
+                      decoded &&
+                      !isAccessoryOrWrongCategory(decoded, '', query) &&
+                      matchesSpecificSubject(`${decoded} ${finalUrl}`, subjectTokens).ok
+                    ) {
+                      pageTitle = decoded;
+                    }
+                  }
+                }
+              }
+            } catch {}
+
+            return {
+              title: pageTitle || cleanSubject,
+              price,
+              imageUrl: pick.img,
+              pageUrl: pick.url,
+              source: extractSourceLabel(pick.url),
+            };
+          })
+        );
+
+        enriched.sort((a, b) => (b.price ? 1 : 0) - (a.price ? 1 : 0));
+        for (const item of enriched) {
+          if (collected.length >= 6) break;
+          pushUnique(item);
+        }
+      }
+    } catch {}
+  }
+
+  // 4. STRICT PHOTO-ONLY TOP-UP WHEN < 3 (NO guessed prices!): Wikimedia Commons real photo files with exact token matching
+  if (collected.length < 3 && cleanSubject.length >= 3 && !isNewsQuery) {
+    try {
+      const normalizedCommons = cleanSubject
+        .replace(/\bps5\b/gi, 'PlayStation 5')
+        .replace(/\bps4\b/gi, 'PlayStation 4')
+        .replace(/\b(t[eê]nis|tenis|sapato|chuteira|celular|smartphone|notebook|laptop|rel[oó]gio|camisa|camiseta|jaqueta|moletom|cal[cç]a|bon[eé]|mochila|bolsa|fone|headset|teclado|mouse|monitor|console|carro|moto|bicicleta|bike|placa\s+de\s+v[ií]deo|tv|televis[aã]o|perfume|[oó]culos|camera|c[aâ]mera|geladeira|refrigerador)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const commonsSearch = normalizedCommons.length >= 3 ? normalizedCommons : cleanSubject;
+      const commonsTokens = getSpecificTokens(commonsSearch);
+      const commonsUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(commonsSearch)}&gsrlimit=10&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=480&format=json`;
+      const cRes = await fetch(commonsUrl, {
+        headers: { 'User-Agent': 'NexusByeApp/1.0 (https://nexusbye.app; support@nexusbye.app)' },
+        signal: AbortSignal.timeout(1800),
+      });
+      if (cRes.ok) {
+        const cData: any = await cRes.json();
+        const pages = Object.values(cData?.query?.pages || {}) as any[];
+        for (const pg of pages.sort((a, b) => (a.index || 99) - (b.index || 99))) {
+          const info = pg?.imageinfo?.[0];
+          const titleClean = String(pg?.title || '').replace(/^File:/i, '').replace(/\.[a-z0-9]+$/i, '').replace(/_/g, ' ').trim();
+          const mime = String(info?.mime || '').toLowerCase();
+          if (!/^image\/(?:jpeg|png|webp)$/.test(mime)) continue;
+          if (/[\u3040-\u30ff\u4e00-\u9faf\uac00-\ud7af]|chart|diagram|graph|logo|icon|map|screenshot|table|spec|box|packaging|store|shop|queue|line\s+up|crowd|patent|drawing/i.test(titleClean)) continue;
+          if (isAccessoryOrWrongCategory(titleClean, '', query)) continue;
+          // Require ALL model tokens so Series S never mixes with Series X and Nike Dunk Low stays exact
+          const normTitle = titleClean
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[-_/+]+/g, ' ');
+          const allMatch = commonsTokens.every((tok) => {
+            const esc = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            return (
+              new RegExp(`(?:^|[^a-z0-9])${esc}(?:[^a-z0-9]|$)`, 'i').test(normTitle) ||
+              (tok.length >= 4 && normTitle.includes(tok))
+            );
+          });
+          if (!allMatch) continue;
+          const img = normalizeImageUrl(info?.thumburl || info?.url || '');
+          if (!img) continue;
+          pushUnique({
+            title: titleClean || commonsSearch,
+            imageUrl: img,
+            pageUrl: info?.descriptionurl || `https://commons.wikimedia.org/wiki/${encodeURIComponent(String(pg?.title || ''))}`,
+            source: 'Wikimedia Commons',
+          });
+          if (collected.length >= 4) break;
+        }
+      }
+    } catch {}
+  }
+
+  const finalItems = collected.slice(0, 6);
+  if (finalItems.length > 0) {
+    pruneVisualResultsCache(60);
+    visualResultsCache.set(visualCacheKey, {
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      items: finalItems,
+    });
+  }
+  return finalItems;
 }
 
 // Helper: Clean markdown into natural spoken Brazilian Portuguese text
@@ -2063,11 +3176,21 @@ async function prepareGeminiChatRequest(
     );
   }
 
+  const forceLiveSearch = Boolean(
+    lastText &&
+      (isPriceOrProductQuery(lastText) ||
+        isVisualLookupQuery(lastText) ||
+        isLiveEventsOrNewsQuery(lastText))
+  );
   const rawResearchDepth: ResearchDepth =
-    isCasualSimple || intelligenceCls.shouldAvoidSearch
+    isCasualSimple || (intelligenceCls.shouldAvoidSearch && !forceLiveSearch)
       ? 'fast'
       : lastText
-      ? classifyQueryDepth(lastText, Boolean(useSearch))
+      ? forceLiveSearch
+        ? classifyQueryDepth(lastText, true) === 'deep'
+          ? 'deep'
+          : 'standard_search'
+        : classifyQueryDepth(lastText, Boolean(useSearch))
       : 'fast';
   const researchDepth: ResearchDepth = rawResearchDepth;
 
@@ -2106,11 +3229,11 @@ async function prepareGeminiChatRequest(
   const searchStart = Date.now();
   const [weatherResult, geoResult, multiSearchResult] =
     researchDepth === 'fast' || isCasualSimple
-      ? [null, null, { context: '', sources: [], cacheHit: false, dedupHit: false }]
+      ? [null, null, { context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false }]
       : await Promise.all([
           hasWeatherIntent ? withSoftTimeout(getLiveWeatherContext(lastText, clientLocation), 900, null) : Promise.resolve(null),
           hasGeoIntent ? withSoftTimeout(getLiveGeoContext(lastText, clientLocation), 900, null) : Promise.resolve(null),
-          lastText ? fetchMultiSiteSearchContext(lastText, researchDepth) : Promise.resolve({ context: '', sources: [], cacheHit: false, dedupHit: false }),
+          lastText ? fetchMultiSiteSearchContext(lastText, researchDepth) : Promise.resolve({ context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false }),
         ]);
   const searchMs = researchDepth === 'fast' || isCasualSimple ? 0 : Date.now() - searchStart;
 
@@ -2322,6 +3445,9 @@ async function prepareGeminiChatRequest(
     : `\n[LINGUAGEM NATURAL — SEM GÍRIAS]: Você entende normalmente qualquer gíria ou abreviação caso o usuário use, porém NÃO fale gírias nesta resposta (não use "mano", "véi", "suave", "brabo", "tmj", "blz", "firmeza", etc.). Responda em português claro, natural e amigável.`;
 
   const reminderCapabilityRule = `\n[SISTEMA DE LEMBRETES]: Se o usuário pedir para lembrar de algo, criar um lembrete, agendar uma tarefa ou montar checklist de pendências, inclua um bloco \`\`\`reminder com 1 item por linha no formato \`Título da tarefa | YYYY-MM-DD HH:mm | Nota opcional\` (omita data se não especificada). Isso gera um cartão interativo e salva automaticamente nos Lembretes da conta.`;
+  const priceResearchRule = isPriceOrProductQuery(lastText)
+    ? `\n[PESQUISA DE PREÇOS & EXEMPLOS]: O usuário está perguntando preço/custo. Informe de forma clara a **média e faixa de preços** encontradas na internet (em R$ salvo pedido diferente), citando lojas/fontes reais pesquisadas e explicando variações de modelo/versão. NÃO invente links de imagem nem URLs falsas — o app exibe automaticamente miniaturas clicáveis dos sites encontrados quando disponíveis.`
+    : '';
 
   const adaptiveIntelligenceDirective = buildAdaptiveIntelligenceDirective(
     intelligenceCls,
@@ -2346,7 +3472,7 @@ ${exactTimeInfo}
 ${greetingRuleDirective}
 ${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraContexts.length > 0 ? `${extraContexts.join('\n\n')}\n` : ''}${adaptiveIntelligenceDirective}${adaptationDirectives}${remindersSection}${globalMemorySection}
 ${personaInstruction}
-${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${customStyleDirectives}`;
+${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${customStyleDirectives}`;
 
   const audioTranscriptUpdates: Array<{
     attachmentId?: string;
@@ -2673,6 +3799,7 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${cu
     isCasualSimple,
     hasAudioInConversation,
     audioTranscriptUpdates,
+    rssVisualItems: (multiSearchResult as SearchLookupResult).visualItems || [],
     useSearch: researchDepth !== 'fast',
     intelligence: {
       level: intelligenceCls.level,
@@ -2981,6 +4108,16 @@ app.post('/api/chat', async (req, res) => {
         ? []
         : selectTopImportantSources(groundingChunks, prepared.aggregatedSources, maxSources);
 
+    const visualResults =
+      prepared.researchDepth === 'fast'
+        ? []
+        : await fetchVisualSearchItems(
+            prepared.lastText || '',
+            groundingSources,
+            (prepared as any).rssVisualItems || [],
+            text
+          );
+
     if (groundingSources.length > 0 && webSearchQueries.length === 0 && prepared.lastText) {
       webSearchQueries.push(prepared.lastText.slice(0, 60));
     }
@@ -3019,6 +4156,7 @@ app.post('/api/chat', async (req, res) => {
     return res.json({
       text,
       groundingSources,
+      visualResults,
       webSearchQueries,
       durationMs: totalMs,
       model: usedModel,
@@ -3094,6 +4232,35 @@ app.post('/api/chat/stream', async (req, res) => {
     if (prepared.audioTranscriptUpdates.length > 0) {
       sendEvent({ type: 'audio_transcripts', items: prepared.audioTranscriptUpdates });
     }
+
+    // Start visual product/reference lookup IN PARALLEL with Gemini,
+    // but hold emission until the first text chunk so photos and answer appear TOGETHER
+    let earlyVisualItems: VisualSearchItem[] = [];
+    let earlyVisualDone = false;
+    let emittedVisuals = false;
+    const earlyVisualPromise: Promise<VisualSearchItem[]> =
+      prepared.researchDepth === 'fast'
+        ? Promise.resolve([]).then((r) => {
+            earlyVisualDone = true;
+            return r;
+          })
+        : fetchVisualSearchItems(
+            prepared.lastText || '',
+            prepared.aggregatedSources || [],
+            (prepared as any).rssVisualItems || [],
+            ''
+          )
+            .then((items) => {
+              earlyVisualDone = true;
+              if (Array.isArray(items) && items.length > 0) {
+                earlyVisualItems = items;
+              }
+              return items;
+            })
+            .catch(() => {
+              earlyVisualDone = true;
+              return [] as VisualSearchItem[];
+            });
 
     const startTime = Date.now();
     let ttftMs: number | null = null;
@@ -3175,6 +4342,18 @@ app.post('/api/chat/stream', async (req, res) => {
           if (chunkText) {
             if (!hasEmittedChunk && ttftMs === null) {
               ttftMs = Date.now() - requestStart;
+              if (!emittedVisuals && prepared.researchDepth !== 'fast') {
+                if (!earlyVisualDone) {
+                  await Promise.race([earlyVisualPromise, sleepMs(1400)]);
+                }
+                if (earlyVisualItems.length > 0 && !emittedVisuals) {
+                  emittedVisuals = true;
+                  sendEvent({ type: 'visual_results', items: earlyVisualItems });
+                }
+              }
+            } else if (!emittedVisuals && earlyVisualItems.length > 0) {
+              emittedVisuals = true;
+              sendEvent({ type: 'visual_results', items: earlyVisualItems });
             }
             hasEmittedChunk = true;
             fullText += chunkText;
@@ -3329,6 +4508,21 @@ app.post('/api/chat/stream', async (req, res) => {
         ? []
         : selectTopImportantSources(groundingChunksAll, prepared.aggregatedSources, maxSources);
 
+    let visualResults: VisualSearchItem[] = [];
+    if (prepared.researchDepth !== 'fast') {
+      const earlyResolved = await Promise.race([earlyVisualPromise, sleepMs(400).then(() => earlyVisualItems)]);
+      if (earlyResolved.length > 0) {
+        visualResults = earlyResolved;
+      } else {
+        visualResults = await fetchVisualSearchItems(
+          prepared.lastText || '',
+          groundingSources,
+          (prepared as any).rssVisualItems || [],
+          fullText
+        );
+      }
+    }
+
     const webSearchQueries = Array.from(webSearchQueriesSet);
     if (groundingSources.length > 0 && webSearchQueries.length === 0 && prepared.lastText) {
       webSearchQueries.push(prepared.lastText.slice(0, 60));
@@ -3369,6 +4563,7 @@ app.post('/api/chat/stream', async (req, res) => {
       type: 'done',
       text: fullText,
       groundingSources,
+      visualResults,
       webSearchQueries,
       durationMs: totalMs,
       model: usedModel,
@@ -4122,6 +5317,11 @@ async function startServer() {
   liveWss.on('connection', (clientWs: WebSocket) => {
     let session: any = null;
     let closed = false;
+    let isAlive = true;
+    let readySent = false;
+    let connectingWithResumption = false;
+    let activeInitPayload: any = null;
+    let latestResumptionHandle: string | undefined;
 
     const safeSend = (payload: Record<string, any>) => {
       if (!closed && clientWs.readyState === WebSocket.OPEN) {
@@ -4131,13 +5331,33 @@ async function startServer() {
       }
     };
 
-    const closeAll = () => {
+    // Keep proxy / mobile connections alive so transcripts never freeze silently
+    clientWs.on('pong', () => {
+      isAlive = true;
+    });
+    const heartbeatTimer = setInterval(() => {
+      if (closed || clientWs.readyState !== WebSocket.OPEN) return;
+      if (!isAlive) {
+        closeAll('heartbeat_timeout');
+        return;
+      }
+      isAlive = false;
+      try {
+        clientWs.ping();
+      } catch {}
+    }, 20000);
+
+    const closeAll = (reason?: string) => {
       if (closed) return;
       closed = true;
+      clearInterval(heartbeatTimer);
       try {
         session?.close?.();
       } catch {}
       session = null;
+      if (reason && reason !== 'client_close') {
+        console.log(`[NEXUS LIVE] Sessão encerrada (${reason})`);
+      }
       try {
         if (clientWs.readyState === WebSocket.OPEN || clientWs.readyState === WebSocket.CONNECTING) {
           clientWs.close();
@@ -4145,8 +5365,12 @@ async function startServer() {
       } catch {}
     };
 
-    const startLiveSession = async (initPayload: any) => {
+    const startLiveSession = async (initPayload: any, useAdvancedSessionConfig = true) => {
       try {
+        activeInitPayload = initPayload;
+        readySent = false;
+        connectingWithResumption = useAdvancedSessionConfig;
+
         const liveAi = getLiveAiClient();
         const rawVoice = String(initPayload?.voiceName || 'Kore');
         const safeVoice = ALLOWED_TTS_VOICES.has(rawVoice) ? rawVoice : 'Kore';
@@ -4156,6 +5380,14 @@ async function startServer() {
         const slangList = Array.isArray(initPayload?.slangTerms)
           ? initPayload.slangTerms.filter((s: any) => typeof s === 'string').slice(0, 8)
           : [];
+        const requestedHandle =
+          typeof initPayload?.resumptionHandle === 'string' && initPayload.resumptionHandle.trim()
+            ? initPayload.resumptionHandle.trim()
+            : latestResumptionHandle;
+        const priorTranscript =
+          typeof initPayload?.priorTranscript === 'string'
+            ? initPayload.priorTranscript.trim().slice(0, 2600)
+            : '';
 
         const personaLine =
           persona === 'concise'
@@ -4166,36 +5398,62 @@ async function startServer() {
             ? 'Adote um tom futurista leve de inteligência artificial avançada sem exagero.'
             : 'Fale de forma natural, amigável, fluida e conversacional.';
 
+        const continuityBlock = priorTranscript
+          ? `\n\n[CONTINUIDADE DA CONVERSA DE VOZ]\nVocês já estavam conversando agora mesmo. Continue naturalmente de onde pararam sem repetir saudações:\n${priorTranscript}`
+          : '';
+
         const systemInstruction = `Você é o NEXUS AI da NexusBye em uma conversa de voz em tempo real em português do Brasil.
 ${userName ? `O usuário se chama ${userName}.` : ''}
 Você entende perfeitamente gírias brasileiras${slangList.length > 0 ? ` (incluindo expressões como ${slangList.join(', ')})` : ''}, mas SÓ use gírias se o usuário falar gírias com você na conversa — e mesmo assim fale apenas de vez em quando, com bastante moderação, nunca em todas as falas. Se o usuário falar sem gírias, responda também sem gírias.
 ${personaLine}
-Responda sempre em português do Brasil (a menos que o usuário peça outro idioma), com frases naturais e ritmo de fala agradável, sem ler marcações visuais ou asteriscos.`;
+Responda sempre em português do Brasil (a menos que o usuário peça outro idioma), com frases naturais e ritmo de fala agradável, sem ler marcações visuais ou asteriscos.${continuityBlock}`;
+
+        const liveConfig: any = {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: profile.prebuiltVoice },
+            },
+          },
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          systemInstruction,
+        };
+
+        if (useAdvancedSessionConfig) {
+          liveConfig.contextWindowCompression = { slidingWindow: {} };
+          liveConfig.sessionResumption = requestedHandle ? { handle: requestedHandle } : {};
+        }
 
         const connectedSession = await liveAi.live.connect({
           model: 'gemini-4-live',
-          config: {
-            responseModalities: [Modality.AUDIO],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: profile.prebuiltVoice },
-              },
-            },
-            inputAudioTranscription: {},
-            outputAudioTranscription: {},
-            systemInstruction,
-          },
+          config: liveConfig,
           callbacks: {
             onopen: () => {
-              safeSend({ type: 'ready', voiceName: safeVoice });
+              if (!readySent) {
+                readySent = true;
+                safeSend({ type: 'ready', voiceName: safeVoice, resumed: Boolean(requestedHandle || priorTranscript) });
+              }
             },
             onmessage: (message: LiveServerMessage) => {
               const content = message.serverContent;
               if (content?.inputTranscription?.text) {
-                safeSend({ type: 'inputTranscript', text: content.inputTranscription.text });
+                safeSend({
+                  type: 'inputTranscript',
+                  text: content.inputTranscription.text,
+                  finished: Boolean((content.inputTranscription as any)?.finished),
+                });
+              } else if ((content?.inputTranscription as any)?.finished) {
+                safeSend({ type: 'inputTranscriptFinished' });
               }
               if (content?.outputTranscription?.text) {
-                safeSend({ type: 'outputTranscript', text: content.outputTranscription.text });
+                safeSend({
+                  type: 'outputTranscript',
+                  text: content.outputTranscription.text,
+                  finished: Boolean((content.outputTranscription as any)?.finished),
+                });
+              } else if ((content?.outputTranscription as any)?.finished) {
+                safeSend({ type: 'outputTranscriptFinished' });
               }
               for (const part of content?.modelTurn?.parts ?? []) {
                 if (part.inlineData?.data) {
@@ -4208,16 +5466,49 @@ Responda sempre em português do Brasil (a menos que o usuário peça outro idio
               if (content?.turnComplete) {
                 safeSend({ type: 'turnComplete' });
               }
+              if (message.goAway) {
+                safeSend({
+                  type: 'goAway',
+                  timeLeft: (message.goAway as any)?.timeLeft || null,
+                  resumptionHandle: latestResumptionHandle || null,
+                });
+              }
+              const sru = message.sessionResumptionUpdate as any;
+              if (sru?.newHandle) {
+                latestResumptionHandle = String(sru.newHandle);
+                safeSend({
+                  type: 'resumptionUpdate',
+                  handle: latestResumptionHandle,
+                  resumable: Boolean(sru.resumable !== false),
+                });
+              }
             },
             onerror: (err: any) => {
+              console.warn('[NEXUS LIVE] erro na sessão:', err?.message || err);
               safeSend({
                 type: 'error',
                 message: err?.message || 'Erro na conexão de voz em tempo real.',
               });
             },
-            onclose: () => {
-              safeSend({ type: 'closed' });
-              closeAll();
+            onclose: (ev: any) => {
+              const code = ev?.code;
+              const reason = ev?.reason || '';
+              if (code && code !== 1000) {
+                console.log(`[NEXUS LIVE] upstream onclose code=${code} reason=${reason}`);
+              }
+              // Retry once without advanced resumption/compression config if upstream rejected it immediately
+              if (connectingWithResumption && !readySent && (code === 1007 || /invalid/i.test(String(reason)))) {
+                latestResumptionHandle = undefined;
+                void startLiveSession({ ...activeInitPayload, resumptionHandle: undefined }, false);
+                return;
+              }
+              safeSend({
+                type: 'closed',
+                code: code || 1000,
+                reason: String(reason || ''),
+                resumptionHandle: latestResumptionHandle || null,
+              });
+              closeAll(`upstream_close_${code || 'unknown'}`);
             },
           },
         });
@@ -4229,21 +5520,35 @@ Responda sempre em português do Brasil (a menos que o usuário peça outro idio
           return;
         }
         session = connectedSession;
-        safeSend({ type: 'ready', voiceName: safeVoice });
+        if (!readySent) {
+          readySent = true;
+          safeSend({ type: 'ready', voiceName: safeVoice, resumed: Boolean(requestedHandle || priorTranscript) });
+        }
       } catch (err: any) {
+        if (useAdvancedSessionConfig && activeInitPayload) {
+          console.warn('[NEXUS LIVE] Fallback sem sessionResumption/compression:', err?.message || err);
+          latestResumptionHandle = undefined;
+          await startLiveSession({ ...activeInitPayload, resumptionHandle: undefined }, false);
+          return;
+        }
         safeSend({
           type: 'error',
           message: formatFriendlyGeminiError(err),
         });
-        closeAll();
+        closeAll('start_failed');
       }
     };
 
     clientWs.on('message', (rawData) => {
       try {
         const msg = JSON.parse(rawData.toString());
+        if (msg?.type === 'ping') {
+          isAlive = true;
+          safeSend({ type: 'pong', ts: Date.now() });
+          return;
+        }
         if (msg?.type === 'start' && !session) {
-          void startLiveSession(msg);
+          void startLiveSession(msg, true);
           return;
         }
         if (!session) return;
@@ -4257,8 +5562,8 @@ Responda sempre em português do Brasil (a menos que o usuário peça outro idio
       } catch {}
     });
 
-    clientWs.on('close', closeAll);
-    clientWs.on('error', closeAll);
+    clientWs.on('close', () => closeAll('client_close'));
+    clientWs.on('error', () => closeAll('client_error'));
   });
 }
 

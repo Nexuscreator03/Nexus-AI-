@@ -18,6 +18,7 @@ import {
   Sparkles,
   Shield,
   ArrowUpRight,
+  BookmarkCheck,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -612,6 +613,52 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                     }}
                     className="text-slate-500 hover:text-rose-400 shrink-0"
                     title="Remover memória"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Explicitly Memorized Conversations (survive deletion!) */}
+        <div className="space-y-2 p-3 rounded-xl bg-black/30 border border-emerald-500/25">
+          <div className="flex items-center gap-1.5 text-xs font-mono text-emerald-300 font-semibold">
+            <BookmarkCheck className="w-3.5 h-3.5" />
+            <span>Conversas memorizadas ({userProfile.memorizedConversations?.length ?? 0})</span>
+          </div>
+
+          {!userProfile.memorizedConversations || userProfile.memorizedConversations.length === 0 ? (
+            <p className="text-[11px] font-mono text-slate-500">
+              Diga &ldquo;memorize essa conversa&rdquo; no chat ou no modo de voz para salvar uma informação aqui.
+            </p>
+          ) : (
+            <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1 scrollbar-thin">
+              {userProfile.memorizedConversations.map((mc) => (
+                <div
+                  key={mc.id}
+                  className="flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-950/20 border border-emerald-500/20 text-[11px] font-mono text-slate-200"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-emerald-200 truncate">{mc.title}</p>
+                    <p className="text-[10px] text-slate-400 line-clamp-2 leading-snug mt-0.5">
+                      {mc.summary}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cyberAudio.playDelete();
+                      onUpdateProfile((prev) => ({
+                        ...prev,
+                        memorizedConversations: (prev.memorizedConversations || []).filter(
+                          (item) => item.id !== mc.id
+                        ),
+                      }));
+                    }}
+                    className="text-slate-500 hover:text-rose-400 shrink-0 mt-0.5 cursor-pointer"
+                    title="Apagar esta memória permanente"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>

@@ -173,6 +173,17 @@ export async function saveCloudUserProfile(
     totalLikes: Math.max(0, Number(profile.totalLikes) || 0),
     totalDislikes: Math.max(0, Number(profile.totalDislikes) || 0),
     notes: (profile.notes || []).filter(Boolean).map((s) => s.slice(0, 200)).slice(0, 50),
+    memorizedConversations: (profile.memorizedConversations || []).slice(0, 40).map((mc) => ({
+      id: String(mc.id || '').slice(0, 80),
+      sourceConvId: mc.sourceConvId ? String(mc.sourceConvId).slice(0, 128) : '',
+      title: String(mc.title || 'Conversa memorizada').slice(0, 120),
+      summary: String(mc.summary || '').slice(0, 600),
+      keyPoints: Array.isArray(mc.keyPoints)
+        ? mc.keyPoints.filter((k) => typeof k === 'string' && k.trim()).map((k) => k.slice(0, 220)).slice(0, 6)
+        : [],
+      messageCount: Math.max(0, Number(mc.messageCount) || 0),
+      memorizedAt: Number(mc.memorizedAt) || Date.now(),
+    })),
     slangTerms: (profile.slangTerms || []).filter(Boolean).map((s) => s.slice(0, 40)).slice(0, 25),
     updatedAt: serverTimestamp(),
   };
@@ -317,6 +328,20 @@ export async function loadCloudUserProfile(
       totalLikes: typeof data.totalLikes === 'number' ? data.totalLikes : 0,
       totalDislikes: typeof data.totalDislikes === 'number' ? data.totalDislikes : 0,
       notes: Array.isArray(data.notes) ? data.notes : [],
+      memorizedConversations: Array.isArray(data.memorizedConversations)
+        ? data.memorizedConversations
+            .filter((mc: any) => mc && typeof mc.id === 'string' && typeof mc.summary === 'string')
+            .slice(0, 40)
+            .map((mc: any) => ({
+              id: mc.id,
+              sourceConvId: typeof mc.sourceConvId === 'string' && mc.sourceConvId ? mc.sourceConvId : undefined,
+              title: typeof mc.title === 'string' ? mc.title : 'Conversa memorizada',
+              summary: mc.summary,
+              keyPoints: Array.isArray(mc.keyPoints) ? mc.keyPoints.filter((k: any) => typeof k === 'string') : [],
+              messageCount: Number(mc.messageCount) || 0,
+              memorizedAt: Number(mc.memorizedAt) || Date.now(),
+            }))
+        : [],
       slangTerms: Array.isArray(data.slangTerms) ? data.slangTerms.filter((s: any) => typeof s === 'string') : [],
       accountSettings: Object.keys(accountSettings).length > 0 ? accountSettings : undefined,
     };
@@ -335,9 +360,19 @@ function sanitizeMessagesForCloud(messages: Conversation['messages']) {
     };
     if (m.error) cleanMsg.error = true;
     if (m.feedback) cleanMsg.feedback = m.feedback;
+    if (m.memorized) cleanMsg.memorized = true;
     if (m.durationMs) cleanMsg.durationMs = m.durationMs;
     if (m.groundingSources && m.groundingSources.length > 0) {
       cleanMsg.groundingSources = m.groundingSources.slice(0, 12);
+    }
+    if (m.visualResults && m.visualResults.length > 0) {
+      cleanMsg.visualResults = m.visualResults.slice(0, 8).map((v) => ({
+        title: String(v.title || '').slice(0, 120),
+        imageUrl: String(v.imageUrl || '').slice(0, 500),
+        pageUrl: String(v.pageUrl || '').slice(0, 500),
+        ...(v.price ? { price: String(v.price).slice(0, 60) } : {}),
+        ...(v.source ? { source: String(v.source).slice(0, 60) } : {}),
+      }));
     }
     if (m.attachments && m.attachments.length > 0) {
       cleanMsg.attachments = m.attachments.slice(0, 5).map((a) => ({
@@ -368,6 +403,8 @@ export async function saveCloudConversation(uid: string, conv: Conversation): Pr
   };
   if (typeof conv.isFavorite === 'boolean') payload.isFavorite = conv.isFavorite;
   if (typeof conv.isArchived === 'boolean') payload.isArchived = conv.isArchived;
+  if (typeof conv.isMemorized === 'boolean') payload.isMemorized = conv.isMemorized;
+  if (typeof conv.memorizedAt === 'number' && conv.memorizedAt >= 0) payload.memorizedAt = conv.memorizedAt;
   if (conv.projectId) payload.projectId = conv.projectId.slice(0, 128);
 
   try {
@@ -402,6 +439,8 @@ export async function loadCloudConversations(uid: string): Promise<Conversation[
         updatedAt: Number(data.updatedAt) || Date.now(),
         isFavorite: Boolean(data.isFavorite),
         isArchived: Boolean(data.isArchived),
+        isMemorized: Boolean(data.isMemorized),
+        memorizedAt: typeof data.memorizedAt === 'number' ? data.memorizedAt : undefined,
         projectId: data.projectId || undefined,
       };
     });
@@ -851,5 +890,80 @@ export async function fetchAdminUserConversations(
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export interface CloudAdminUpdate {
+  id: string;
+  title: string;
+  summary: string;
+  category: 'feature' | 'fix' | 'improvement' | 'security';
+  createdAt: number;
+}
+
+export async function fetchAdminUpdates(currentUser: User | null): Promise<CloudAdminUpdate[]> {
+  if (!isNexusAdminUser(currentUser)) return [];
+  const path = 'appUpdates';
+  try {
+    const q = query(collection(db, 'appUpdates'), limit(80));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const cat = ['feature', 'fix', 'improvement', 'security'].includes(data.category)
+          ? data.category
+          : 'improvement';
+        return {
+          id: data.id || d.id,
+          title: String(data.title || '').slice(0, 140),
+          summary: String(data.summary || '').slice(0, 1000),
+          category: cat as CloudAdminUpdate['category'],
+          createdAt: Number(data.createdAt) || Date.now(),
+        };
+      })
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveAdminUpdate(
+  currentUser: User | null,
+  entry: CloudAdminUpdate
+): Promise<void> {
+  if (!isNexusAdminUser(currentUser)) {
+    throw new Error('Acesso restrito ao administrador.');
+  }
+  const safeId = entry.id.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  const path = `appUpdates/${safeId}`;
+  const payload = {
+    id: safeId,
+    title: entry.title.trim().slice(0, 140),
+    summary: entry.summary.trim().slice(0, 1000),
+    category: ['feature', 'fix', 'improvement', 'security'].includes(entry.category)
+      ? entry.category
+      : 'improvement',
+    createdAt: Number(entry.createdAt) || Date.now(),
+  };
+  try {
+    await setDoc(doc(db, 'appUpdates', safeId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAdminUpdate(
+  currentUser: User | null,
+  updateId: string
+): Promise<void> {
+  if (!isNexusAdminUser(currentUser)) {
+    throw new Error('Acesso restrito ao administrador.');
+  }
+  const safeId = updateId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  const path = `appUpdates/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'appUpdates', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
