@@ -1,14 +1,15 @@
 import React, { useState } from 'react';
-import { Globe, ChevronDown, ChevronUp, ExternalLink, Search, Compass, Newspaper } from 'lucide-react';
-import { GroundingSource } from '../types/chat';
+import { Globe, ChevronDown, ChevronUp, ExternalLink, Search, Compass, Newspaper, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { GroundingSource, VerificationSummary } from '../types/chat';
 import { cyberAudio } from '../utils/audio';
 
 interface GroundingSourcesProps {
   sources: GroundingSource[];
   queries?: string[];
+  verification?: VerificationSummary;
 }
 
-export const GroundingSources: React.FC<GroundingSourcesProps> = ({ sources, queries }) => {
+export const GroundingSources: React.FC<GroundingSourcesProps> = ({ sources, queries, verification }) => {
   // Open by default showing only the top most important sources
   const [expanded, setExpanded] = useState(true);
 
@@ -37,6 +38,35 @@ export const GroundingSources: React.FC<GroundingSourcesProps> = ({ sources, que
           <span className="font-mono font-semibold tracking-wide text-xs">
             Fontes Principais ({uniqueSources.length})
           </span>
+          {verification && verification.ran && verification.verdict !== 'skipped' && (
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border ${
+                verification.verdict === 'verified'
+                  ? 'bg-emerald-950/70 border-emerald-500/35 text-emerald-300'
+                  : verification.verdict === 'revised'
+                  ? 'bg-cyan-950/70 border-cyan-500/35 text-cyan-200'
+                  : 'bg-amber-950/70 border-amber-500/35 text-amber-200'
+              }`}
+              title={
+                verification.issuesFound?.length
+                  ? verification.issuesFound.join(' | ')
+                  : `${verification.claimsChecked} afirmações conferidas`
+              }
+            >
+              {verification.verdict === 'verified' || verification.verdict === 'revised' ? (
+                <ShieldCheck className="w-3 h-3 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+              )}
+              {verification.verdict === 'verified'
+                ? 'Verificado'
+                : verification.verdict === 'revised'
+                ? 'Revisado'
+                : verification.verdict === 'false_premise'
+                ? 'Premissa corrigida'
+                : 'Incerteza sinalizada'}
+            </span>
+          )}
           {queries && queries.length > 0 && (
             <span className="hidden sm:inline-block px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-950/80 border border-cyan-500/30 text-cyan-300">
               {queries.length} {queries.length === 1 ? 'consulta' : 'consultas'}
@@ -167,7 +197,31 @@ export const GroundingSources: React.FC<GroundingSourcesProps> = ({ sources, que
                         <p className="font-semibold text-xs truncate group-hover/item:text-cyan-300 leading-snug">
                           {source.title || domain}
                         </p>
-                        <p className="text-[11px] text-cyan-400/70 font-mono truncate">{domain}</p>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="text-[11px] text-cyan-400/70 font-mono truncate">{domain}</p>
+                          {source.trustTier && source.trustTier !== 'general' && (
+                            <span
+                              className={`text-[9px] font-mono px-1 rounded shrink-0 ${
+                                source.trustTier === 'official'
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : source.trustTier === 'academic'
+                                  ? 'bg-violet-500/15 text-violet-300'
+                                  : 'bg-sky-500/15 text-sky-300'
+                              }`}
+                            >
+                              {source.trustTier === 'official'
+                                ? 'Oficial'
+                                : source.trustTier === 'academic'
+                                ? 'Científica'
+                                : 'Independente'}
+                            </span>
+                          )}
+                          {source.publishedDate && (
+                            <span className="text-[9px] font-mono text-slate-400 shrink-0">
+                              {source.publishedDate}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
                     <ExternalLink className="w-3.5 h-3.5 text-cyan-400/60 group-hover/item:text-cyan-300 shrink-0 group-hover/item:translate-x-0.5 group-hover/item:-translate-y-0.5 transition-transform" />

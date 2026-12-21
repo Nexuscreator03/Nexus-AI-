@@ -20,59 +20,75 @@ export const ThinkingIndicator: React.FC<ThinkingIndicatorProps> = ({
   const [subStepIndex, setSubStepIndex] = useState(0);
 
   const serverText = statusText?.trim() || '';
-  const isSpecificQueryStatus = /^(Varrendo rede:|Rastreando:|Buscando:|Pesquisando:|Sondando clima:|Vendo clima:|Decodificando|Triangulando)/i.test(
+  const isSpecificQueryStatus = /^(Pesquisando|Buscando|Consultando|Analisando|Interpretando|Comparando|Verificando|Preparando|Executando|Lendo|Criando|Convertendo|Escrevendo)/i.test(
     serverText
   );
 
   const stageSequence = useMemo(() => {
-    if (useSearch || isSpecificQueryStatus) {
-      const first = serverText || 'Abrindo varredura neural';
+    if (useSearch || /^Pesquisando|^Buscando|^Comparando|^Verificando/i.test(serverText)) {
+      const first = serverText || 'Pesquisando na internet';
       return Array.from(
         new Set([
           first,
-          'Cruzando dados em tempo real',
-          'Validando fontes da rede',
-          'Sintetizando resposta neural',
+          'Comparando fontes recentes',
+          'Verificando datas e dados',
+          'Preparando resposta',
+        ])
+      );
+    }
+    if (/^Analisando|^Lendo|^Interpretando/i.test(serverText)) {
+      return Array.from(
+        new Set([
+          serverText,
+          'Extraindo informações principais',
+          'Organizando a análise',
+          'Preparando resposta',
+        ])
+      );
+    }
+    if (/^Executando|^Criando|^Preparando/i.test(serverText)) {
+      return Array.from(
+        new Set([
+          serverText,
+          'Organizando etapas',
+          'Revisando resultado',
         ])
       );
     }
     if (persona === 'code') {
-      const first = serverText || 'Mapeando arquitetura lógica';
+      const first = serverText || 'Analisando o código';
       return Array.from(
         new Set([
           first,
-          'Analisando padrões técnicos',
-          'Estruturando solução neural',
-          'Calibrando resposta técnica',
+          'Revisando lógica e solução',
+          'Escrevendo resposta',
         ])
       );
     }
     if (persona === 'concise') {
-      const first = serverText || 'Filtrando dados essenciais';
+      const first = serverText || 'Organizando resposta';
       return Array.from(
         new Set([
           first,
-          'Comprimindo núcleo de resposta',
-          'Calibrando síntese direta',
+          'Resumindo pontos principais',
         ])
       );
     }
-    const first = serverText || 'Ativando núcleo neural';
+    const first = serverText || 'Pensando na melhor resposta';
     return Array.from(
       new Set([
         first,
-        'Sincronizando memória e contexto',
-        'Estruturando sinapses lógicas',
-        'Calibrando transmissão neural',
+        'Revisando contexto da conversa',
+        'Escrevendo resposta',
       ])
     );
-  }, [serverText, useSearch, isSpecificQueryStatus, persona]);
+  }, [serverText, useSearch, persona]);
 
   useEffect(() => {
     setSubStepIndex(0);
     if (stageSequence.length <= 1) return;
 
-    const delayMs = isSpecificQueryStatus ? 2100 : 1200;
+    const delayMs = isSpecificQueryStatus ? 2000 : 1400;
     const timer = window.setInterval(() => {
       setSubStepIndex((prev) => (prev + 1) % stageSequence.length);
     }, delayMs);
@@ -80,7 +96,7 @@ export const ThinkingIndicator: React.FC<ThinkingIndicatorProps> = ({
     return () => window.clearInterval(timer);
   }, [stageSequence, isSpecificQueryStatus]);
 
-  const displayStatus = stageSequence[subStepIndex] || stageSequence[0] || 'Ativando núcleo neural';
+  const displayStatus = stageSequence[subStepIndex] || stageSequence[0] || 'Pensando na melhor resposta';
   const baseProgress = progressPct ?? (useSearch ? 42 : 48);
   const dynamicBoost = Math.min(28, subStepIndex * 9);
   const safeProgress = Math.max(20, Math.min(94, baseProgress + dynamicBoost));
@@ -185,7 +201,10 @@ export const ThinkingIndicator: React.FC<ThinkingIndicatorProps> = ({
             ))}
           </div>
 
-          <div className="flex-1 min-w-0 font-mono text-[11px] sm:text-xs leading-[1.25] opacity-95 tracking-wide whitespace-normal break-words">
+          <div
+            className="flex-1 min-w-0 font-mono text-[11px] sm:text-xs leading-[1.3] opacity-95 tracking-wide truncate"
+            title={displayStatus}
+          >
             {displayStatus}
           </div>
         </div>

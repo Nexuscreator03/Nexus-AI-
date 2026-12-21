@@ -8,6 +8,8 @@ import { WebSocketServer, WebSocket } from 'ws';
 import * as webpush from 'web-push';
 import {
   classifyIntelligenceLevel,
+  analyzeFreshnessAndTemporalIntent,
+  getSearchCacheTtlMs,
   evaluateMathTool,
   buildAdaptiveIntelligenceDirective,
   isGroundingOnCooldown,
@@ -19,6 +21,36 @@ import {
   getPerfDiagnosticsSummary,
   EvalRunSummary,
 } from './nexus-engine.ts';
+import {
+  parseAttachmentPayload,
+  extractDocumentSearchKeywords,
+} from './file-parser.ts';
+import {
+  analyzeVerificationIntent,
+  buildVerificationDirective,
+  validateSourceUrls,
+  verifyAndRefineDraft,
+} from './verification-engine.ts';
+import {
+  ProviderId,
+  ProviderErrorKind,
+  NormalizedMessage,
+  classifyProviderError,
+  buildProviderBackoffMs,
+  canDispatchModel,
+  acquireDispatchSlot,
+  recordModelSuccess,
+  recordModelFailure,
+  recordFailoverEvent,
+  detectTaskRouteType,
+  selectExternalFallbackModels,
+  invokeExternalProvider,
+  getConfiguredProviders,
+  getProviderLabel,
+  getMultiModelStatusSummary,
+  formatAllProvidersUnavailableMessage,
+  isProviderConfigured,
+} from './multi-model-engine.ts';
 
 dotenv.config();
 
@@ -117,13 +149,19 @@ function getLiveAiClient(): GoogleGenAI {
 
 // Health check endpoint
 app.get('/api/health', (_req, res) => {
-  const hasKey = Boolean(process.env.GEMINI_API_KEY);
+  const configuredProviders = getConfiguredProviders();
   res.json({
     status: 'online',
-    system: 'NEXUS AI Neural Core v5.0 Adaptive',
-    hasApiKey: hasKey,
-    model: 'adaptive (gemini-3.5-flash-lite / gemini-helium)',
+    system: 'NEXUS AI Neural Core v6.0 Multi-Model',
+    hasApiKey: configuredProviders.length > 0,
+    configuredProviders,
+    model: 'adaptive multi-model (gemini / openai / anthropic / deepseek)',
   });
+});
+
+// Read-only aggregate status of multi-provider AI routing & circuit breakers (no secrets, no user data)
+app.get('/api/providers/status', (_req, res) => {
+  res.json(getMultiModelStatusSummary());
 });
 
 // Read-only aggregate status of adaptive intelligence & real evaluation history (no secrets, no user data)
@@ -803,11 +841,12 @@ function isSimpleCasualMessage(query: string): boolean {
   return false;
 }
 
-function classifyQueryDepth(query: string, useSearch: boolean): ResearchDepth {
+function classifyQueryDepth(query: string, useSearch: boolean, referenceDate?: Date): ResearchDepth {
   const trimmed = query.trim();
+  const freshness = analyzeFreshnessAndTemporalIntent(trimmed, { referenceDate, useSearch });
 
-  // Simple greetings, reactions & casual chitchat NEVER trigger search
-  if (isSimpleCasualMessage(trimmed)) {
+  // Simple greetings, reactions & casual chitchat NEVER trigger search unless they ask for live facts
+  if (isSimpleCasualMessage(trimmed) && !freshness.needsSearch) {
     return 'fast';
   }
 
@@ -844,38 +883,52 @@ function classifyQueryDepth(query: string, useSearch: boolean): ResearchDepth {
     /\b(pesquis[ae]r?|busqu[ae]r?|procur[ae]r?|encontr[ae]r?|investigu[ae]|varr[ae])\b|\b(na internet|no google|nas redes sociais|fontes|refer[êe]ncias|links)\b/i.test(
       trimmed
     );
-  const liveTemporalNewsFinanceSports =
-    /\b(not[ií]cias?|manchetes?|[uú]ltimas\s+novidades|ultimas\s+noticias|acontecimentos?|em\s+tempo\s+real|atualmente|ultimamente|recentemente|hoje\s+em\s+dia|nesta\s+semana|nesse\s+m[eê]s|ontem|previs[aã]o\s+do\s+tempo|como\s+est[aá]\s+o\s+tempo|clima|temperatura|vai\s+chover|umidade|coordenadas|onde\s+fica|dist[aâ]ncia\s+entre|rota\s+para|minha\s+localiza[çc][aã]o|onde\s+estou|perto\s+de\s+mim|cota[çc][aã]o|d[oó]lar|euro|bitcoin|cripto|bolsa\s+de\s+valores|a[çc][õo]es|ibovespa|placar|resultado|jogo|jogos|partida|gols?|rodada|campe[ãa]o|campeonato|elei[çc][õo]es|quem\s+ganhou|quem\s+venceu|lan[çc]amento|2025|2026|2027)\b|\b(?:not[ií]cias?|acontecendo|aconteceu|novidades|pre[çc]o|valor|tempo|rolando)\s+(?:no\s+mundo|no\s+brasil|de\s+hoje|hoje|agora|ontem|atualmente|recentes?)\b|\b[uú]ltim[oa]\s+(?:jogo|partida|rodada|not[ií]cia|atualiza[çc][aã]o|vers[aã]o|epis[oó]dio|lan[çc]amento)\b/i.test(
-      trimmed
-    );
   const socialPlatforms =
     /\b(instagram|tiktok|youtube|youtu\.be|twitter|x\.com|bluesky|bsky|reddit|linkedin|facebook|threads|twitch|mastodon|lemmy|hacker\s*news|redes?\s+sociais?|rede\s+social|trending|tend[êe]ncias|viral|em\s+alta)\b/i.test(
       trimmed
     );
 
-  // Trigger real-time search for URLs, explicit searches, current events, news, finance, weather, geo, social trends or Search toggle
+  // Trigger real-time search for URLs, explicit searches, centralized freshness signals, social trends, or Search toggle
   const needsLiveLookup =
     hasUrl ||
     explicitWebSearchIntent ||
-    liveTemporalNewsFinanceSports ||
+    freshness.needsSearch ||
     socialPlatforms ||
     (useSearch && /\b(quem\s+(?:[eé]|foi|ganhou|venceu)|o\s+que\s+(?:aconteceu|[eé])|qual\s+(?:foi|o|a)|quais\s+(?:os|as|s[aã]o)|novidades|atualiza[çc][aã]o|vers[aã]o\s+atual|lan[çc]ou|mundo|brasil|tecnologia|filme|s[eé]rie|pre[çc]o|valor)\b/i.test(trimmed));
 
   if (needsLiveLookup) {
-    // Deep research ONLY when the user asks a complex, multi-part analytical query
+    // Deep research for complex multi-part analytical queries or multi-source contradiction checks
     const isComplexAnalytical =
       trimmed.length >= 90 &&
       /\b(compare|compara[çc][aã]o|analise|an[aá]lise|detalhe|relat[oó]rio|aprofunde|impactos?|diferen[çc]as|pr[oó]s\s+e\s+contras|cen[aá]rio|como\s+funciona\s+detalhadamente|arquitetura|tend[êe]ncias\s+e)\b/i.test(
         trimmed
       );
-    if (useSearch && isComplexAnalytical) {
+    if ((useSearch && isComplexAnalytical) || (freshness.contradictionCheck && freshness.temporalScope === 'mixed' && trimmed.length >= 65)) {
       return 'deep';
     }
     return 'standard_search';
   }
 
-  // Simple math, coding, rewriting, concepts, opinions and casual chats answer fast without searching
+  // Simple math, coding, rewriting, timeless concepts, opinions and casual chats answer fast without searching
   return 'fast';
+}
+
+function scoreSourceAuthority(uri: string): number {
+  try {
+    const host = new URL(uri).hostname.replace(/^www\./i, '').toLowerCase();
+    if (/\.gov(\.[a-z]{2})?$|\.edu(\.[a-z]{2})?$|\.mil$/i.test(host)) return 3;
+    if (
+      /(?:^|\.)(?:rottentomatoes\.com|metacritic\.com|imdb\.com|reuters\.com|apnews\.com|bbc\.com|bbc\.co\.uk|g1\.globo\.com|uol\.com\.br|folha\.uol\.com\.br|estadao\.com\.br|sony\.com|playstation\.com|microsoft\.com|xbox\.com|apple\.com|nintendo\.com|rockstargames\.com|openai\.com|anthropic\.com|deepmind\.google|developer\.mozilla\.org|nasa\.gov|who\.int|fifa\.com|cbf\.com\.br|buscape\.com\.br|zoom\.com\.br)$/i.test(
+        host
+      )
+    ) {
+      return 2.5;
+    }
+    if (/(?:^|\.)(?:wikipedia\.org|valor\.globo\.com|cnnbrasil\.com\.br|oglobo\.globo\.com|exame\.com|tecmundo\.com\.br|omelete\.com\.br|ign\.com|variety\.com|hollywoodreporter\.com|deadline\.com|theverge\.com|techcrunch\.com|bloomberg\.com|ft\.com|espn\.com\.br|ge\.globo\.com)$/i.test(host)) {
+      return 2;
+    }
+  } catch {}
+  return 1;
 }
 
 function selectTopImportantSources(
@@ -890,7 +943,7 @@ function selectTopImportantSources(
       candidates.push({
         title: chunk.web.title || chunk.web.uri,
         uri: chunk.web.uri,
-        priority: 2, // Highest priority: verified Google Search grounding chunk
+        priority: 4 + scoreSourceAuthority(chunk.web.uri) * 0.1, // Highest priority: verified Google Search grounding chunk, breaking ties by authority
       });
     }
   }
@@ -900,10 +953,12 @@ function selectTopImportantSources(
       candidates.push({
         title: src.title || src.uri,
         uri: src.uri,
-        priority: 1,
+        priority: scoreSourceAuthority(src.uri),
       });
     }
   }
+
+  candidates.sort((a, b) => b.priority - a.priority);
 
   const seenUris = new Set<string>();
   const seenHosts = new Set<string>();
@@ -1042,20 +1097,48 @@ function pruneSearchContextCache(maxEntries = 60) {
 // Adaptive Multi-Site Research Engine: cached + in-flight deduplicated, broad live feeds + finance/FX/crypto + RSS thumbnails
 async function fetchMultiSiteSearchContext(
   query: string,
-  depth: ResearchDepth
+  depth: ResearchDepth,
+  referenceDate?: Date
 ): Promise<SearchLookupResult> {
   if (depth === 'fast') return { context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false };
 
   const rawWithoutUrls = query.replace(/https?:\/\/\S+/gi, ' ').trim();
-  const extracted = extractSearchTerms(rawWithoutUrls || query) || (rawWithoutUrls || query).replace(/[?!]/g, '').trim();
+  const normalizedQueryWords = (rawWithoutUrls || query)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+  const genericNewsStop = new Set([
+    'hoje', 'agora', 'ontem', 'brasil', 'mundo', 'noticias', 'noticia', 'ultimas', 'ultima',
+    'acontecendo', 'aconteceu', 'novidades', 'novidade', 'principais', 'principal', 'maiores',
+    'destaque', 'destaques', 'resumo', 'manchetes', 'manchete', 'dia', 'semana', 'mes', 'ano',
+    'atualmente', 'recentemente', 'quais', 'qual', 'quem', 'onde', 'quando', 'como', 'sobre',
+    'para', 'esta', 'este', 'esse', 'essa', 'sao', 'tem', 'foi', 'vai', 'ta', 'no', 'na',
+    'nos', 'nas', 'de', 'do', 'da', 'dos', 'das', 'em', 'as', 'os', 'um', 'uma', 'que',
+    'me', 'diga', 'fala', 'fale', 'mostre', 'conte', 'rolando', 'ao', 'vivo',
+  ]);
+  const hasNewsSignal = /\b(not[ií]cias?|manchetes?|acontecendo|novidades|rolando)\b/i.test(query);
+  const isGenericHeadlineQuery =
+    hasNewsSignal &&
+    !isPriceOrProductQuery(query) &&
+    normalizedQueryWords.filter((w) => !genericNewsStop.has(w)).length === 0;
+  const extracted = isGenericHeadlineQuery
+    ? 'principais noticias Brasil mundo hoje'
+    : extractSearchTerms(rawWithoutUrls || query) || (rawWithoutUrls || query).replace(/[?!]/g, '').trim();
   const fallbackTopic = /\b(mundo|brasil|hoje|atualmente|novidades|not[ií]cias?|acontecendo)\b/i.test(query)
     ? 'principais noticias brasil mundo hoje'
     : extracted;
   const searchTerms = extracted && extracted.length >= 2 ? extracted : fallbackTopic;
   if (!searchTerms || searchTerms.length < 2) return { context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false };
 
+  const effectiveDate = referenceDate && !Number.isNaN(referenceDate.getTime()) ? referenceDate : new Date();
+  const dateBucket = effectiveDate.toISOString().slice(0, 10);
+  const freshness = analyzeFreshnessAndTemporalIntent(query, { referenceDate: effectiveDate });
+
   const isDeep = depth === 'deep';
-  const cacheKey = `${depth}:${searchTerms.toLowerCase()}`;
+  const cacheKey = `${depth}:${dateBucket}:${freshness.volatility}:${searchTerms.toLowerCase()}`;
   const cached = searchContextCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     searchContextCache.delete(cacheKey);
@@ -1072,11 +1155,13 @@ async function fetchMultiSiteSearchContext(
   }
 
   recordSearchCacheEvent('miss');
-  const timeoutMs = isDeep ? 1100 : 720;
+  const timeoutMs = isDeep ? 1400 : 1000;
   const snippets: string[] = [];
   const sources: Array<{ title: string; uri: string }> = [];
   const visualItems: VisualSearchItem[] = [];
-  const wantsNews = isLiveEventsOrNewsQuery(query);
+  const wantsNews =
+    isLiveEventsOrNewsQuery(query) &&
+    (!isPriceOrProductQuery(query) || /\b(not[ií]cias?|manchetes?)\b/i.test(query));
   const wantsFx = /\b(d[oó]lar|usd|euro|eur|libra|gbp|iene|jpy|peso|c[aâ]mbio|cota[cç][aã]o|moeda)\b/i.test(query);
   const wantsCrypto = /\b(bitcoin|btc|ethereum|eth|solana|sol|cripto|crypto|bnb|xrp|doge)\b/i.test(query);
   const wantsStocks = /\b(ibovespa|bvsp|b3|a[cç][oõ]es?|petr4|vale3|itub4|nvda|aapl|tsla|msft|nasdaq|s&p)\b/i.test(query);
@@ -1117,10 +1202,12 @@ async function fetchMultiSiteSearchContext(
     );
 
   const tasks: Array<Promise<void>> = [
-    // 1. Wikipedia PT Search (+ full intro extract in Deep Mode)
-    (async () => {
-      try {
-        const limit = isDeep ? 3 : 2;
+    // 1. Wikipedia PT Search (+ full intro extract in Deep Mode) — skip on generic daily headline requests
+    ...(!isGenericHeadlineQuery
+      ? [
+          (async () => {
+            try {
+              const limit = isDeep ? 4 : 3;
         const url = `https://pt.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(searchTerms)}&utf8=&format=json&srlimit=${limit}`;
         const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
         if (!res.ok) return;
@@ -1150,6 +1237,8 @@ async function fetchMultiSiteSearchContext(
         }
       } catch {}
     })(),
+        ]
+      : []),
 
     // 2. Wikipedia EN Search (only in Deep Mode for extra breadth)
     ...(isDeep
@@ -1166,7 +1255,7 @@ async function fetchMultiSiteSearchContext(
         if (isDeep && hits.length > 0) {
           try {
             const extractUrl = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&exchars=1400&titles=${encodeURIComponent(hits[0].title)}&format=json`;
-            const extRes = await fetch(extractUrl, { signal: AbortSignal.timeout(2500) });
+            const extRes = await fetch(extractUrl, { signal: AbortSignal.timeout(1100) });
             if (extRes.ok) {
               const extData: any = await extRes.json();
               const pages = extData?.query?.pages || {};
@@ -1223,7 +1312,7 @@ async function fetchMultiSiteSearchContext(
         if (!res.ok) return;
         const xml = await res.text();
         const itemMatches = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
-        const maxItems = isDeep ? 4 : 3;
+        const maxItems = isDeep ? 6 : 4;
         for (const itemXml of itemMatches.slice(0, maxItems)) {
           const rawTitle = itemXml.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '';
           const rawLink = decodeBasicEntities(itemXml.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '');
@@ -1231,7 +1320,7 @@ async function fetchMultiSiteSearchContext(
           const rawPub = itemXml.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '';
           const rawSource = itemXml.match(/<News:Source>([\s\S]*?)<\/News:Source>/i)?.[1] || 'Notícias Web';
           const title = decodeBasicEntities(rawTitle);
-          const desc = decodeBasicEntities(rawDesc).slice(0, 180);
+          const desc = decodeBasicEntities(rawDesc).slice(0, 220);
           const sourceName = decodeBasicEntities(rawSource);
 
           let cleanLink = rawLink.trim();
@@ -1263,7 +1352,7 @@ async function fetchMultiSiteSearchContext(
         if (!res.ok) return;
         const xml = await res.text();
         const itemMatches = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
-        const maxItems = isDeep ? 4 : 3;
+        const maxItems = isDeep ? 6 : 4;
         for (const itemXml of itemMatches.slice(0, maxItems)) {
           const rawTitle = itemXml.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '';
           const rawLink = itemXml.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '';
@@ -1286,7 +1375,7 @@ async function fetchMultiSiteSearchContext(
       ? [
           (async () => {
             try {
-              const limit = isDeep ? 4 : 3;
+              const limit = isDeep ? 5 : 3;
               const url = `https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(searchTerms)}&limit=${limit}&sort=top`;
               const res = await fetch(url, {
                 headers: { 'User-Agent': 'NexusAI-SafeSearch/1.0' },
@@ -1311,7 +1400,7 @@ async function fetchMultiSiteSearchContext(
           })(),
           (async () => {
             try {
-              const limit = isDeep ? 4 : 2;
+              const limit = isDeep ? 5 : 3;
               const url = `https://www.reddit.com/search.json?q=${encodeURIComponent(searchTerms)}&sort=relevance&t=month&limit=${limit}&raw_json=1`;
               const res = await fetch(url, {
                 headers: { 'User-Agent': 'web:NexusAI-ResearchEngine:v1.0' },
@@ -1424,8 +1513,13 @@ async function fetchMultiSiteSearchContext(
       : []),
   ];
 
-  // 7. Deep Mode Extra Source: CrossRef Academic Papers
-  if (isDeep) {
+  // 7. Academic / Scientific Papers (CrossRef) — runs on deep mode OR scientific/paper queries
+  const wantsAcademicPapers =
+    isDeep ||
+    /\b(artigo\s+cient[ií]fico|estudo\s+cient[ií]fico|paper|publica[çc][aã]o\s+cient[ií]fica|doi|meta-?an[aá]lise|revis[aã]o\s+sistem[aá]tica|pesquisa\s+acad[êe]mica|evid[êe]ncia\s+cient[ií]fica)\b/i.test(
+      query
+    );
+  if (wantsAcademicPapers) {
     tasks.push(
       (async () => {
         try {
@@ -1489,6 +1583,14 @@ async function fetchMultiSiteSearchContext(
       { name: 'G1', url: 'https://g1.globo.com/rss/g1/' },
       { name: 'BBC Brasil', url: 'https://feeds.bbci.co.uk/portuguese/rss.xml' },
       { name: 'UOL Notícias', url: 'https://rss.uol.com.br/feed/noticias.xml' },
+      ...(wantsNews
+        ? [{ name: 'Agência Brasil', url: 'https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.xml' }]
+        : []),
+      ...(/\b(tech|tecnologia|ia\b|intelig[eê]ncia\s+artificial|celular|iphone|android|galaxy|pc|gpu|processador|app|software|jogo|games?|ps5|xbox|nintendo)\b/i.test(
+        query
+      )
+        ? [{ name: 'Tecnoblog', url: 'https://tecnoblog.net/feed/' }]
+        : []),
     ];
     for (const feed of rssFeeds) {
       tasks.push(
@@ -1518,15 +1620,28 @@ async function fetchMultiSiteSearchContext(
             const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
             const specificWords = termWords.filter(
               (w) =>
-                w.length >= 4 &&
-                !['hoje', 'agora', 'brasil', 'mundo', 'noticias', 'noticia', 'ultimas', 'acontecendo', 'novidades', 'quanto', 'esta', 'custa', 'preco', 'valor'].includes(w)
+                w.length >= 2 &&
+                ![
+                  'hoje', 'agora', 'ontem', 'brasil', 'mundo', 'noticias', 'noticia',
+                  'ultimas', 'ultima', 'acontecendo', 'novidades', 'principais',
+                  'quanto', 'esta', 'custa', 'preco', 'precos', 'valor', 'valores',
+                  'sobre', 'para', 'este', 'esse', 'essa', 'qual', 'quais', 'quem',
+                  'onde', 'quando', 'como', 'uma', 'uns', 'umas', 'dos', 'das',
+                  'nos', 'nas', 'com', 'sem', 'por', 'que', 'de', 'do', 'da', 'em',
+                  'no', 'na', 'um', 'os', 'as',
+                ].includes(w)
             );
-            const isGeneralNewsQuery = wantsNews && specificWords.length === 0;
+            const isGeneralNewsQuery =
+              isGenericHeadlineQuery ||
+              (wantsNews &&
+                specificWords.filter((w) => !genericNewsStop.has(w)).length === 0 &&
+                !isPriceOrProductQuery(query) &&
+                !isVisualLookupQuery(query));
             const matched = items.filter((itemXml) => {
               const title = decodeBasicEntities(itemXml.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/)?.[1] || '');
               return isGeneralNewsQuery ? true : matchesQueryLoose(title);
             });
-            const picked = (matched.length > 0 ? matched : isGeneralNewsQuery ? items : []).slice(0, isDeep ? 3 : 2);
+            const picked = (matched.length > 0 ? matched : isGeneralNewsQuery ? items : []).slice(0, isDeep ? 4 : 3);
             for (const itemXml of picked) {
               const title = decodeBasicEntities(itemXml.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/)?.[1] || '').trim();
               const link = decodeBasicEntities(itemXml.match(/<link>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/link>/)?.[1] || '').trim();
@@ -1643,27 +1758,63 @@ async function fetchMultiSiteSearchContext(
     }
   }
 
-  await Promise.race([
-    Promise.allSettled(tasks),
-    sleepMs(isDeep ? 1250 : 760),
-  ]);
+  // Adaptive two-speed parallel race:
+  // - finishes ASAP once enough rich sources arrive (faster!)
+  // - still waits up to hardCapMs on tougher queries for broader coverage (bigger!)
+  const softStartMs = isDeep ? 720 : 480;
+  const hardCapMs = isDeep ? 1360 : 920;
+  const enoughSnippets = isDeep ? 12 : 6;
+  const enoughSources = isDeep ? 7 : 4;
+
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      clearInterval(checkTimer);
+      resolve();
+    };
+    const hardTimer = setTimeout(finish, hardCapMs);
+    const raceStart = Date.now();
+    const checkTimer = setInterval(() => {
+      if (Date.now() - raceStart >= softStartMs && snippets.length >= enoughSnippets && sources.length >= enoughSources) {
+        finish();
+      }
+    }, 60);
+    Promise.allSettled(tasks).then(finish);
+  });
+
+  // Deduplicate snippets & sources to pack more unique facts into fewer tokens
+  const seenSnippets = new Set<string>();
+  const uniqueSnippets: string[] = [];
+  for (const s of snippets) {
+    const key = s.toLowerCase().replace(/\s+/g, ' ').slice(0, 95);
+    if (seenSnippets.has(key)) continue;
+    seenSnippets.add(key);
+    uniqueSnippets.push(s);
+  }
+  const seenSourceUris = new Set<string>();
+  const uniqueSources: Array<{ title: string; uri: string }> = [];
+  for (const src of sources) {
+    const uriKey = String(src.uri || '').trim().toLowerCase().replace(/\/+$/, '');
+    if (!uriKey || seenSourceUris.has(uriKey)) continue;
+    seenSourceUris.add(uriKey);
+    uniqueSources.push(src);
+  }
 
   const result: SearchSweepResult = {
     context:
-      snippets.length > 0
-        ? `[${isDeep ? 'PESQUISA AVANÇADA MULTI-FONTES (MODO PROFUNDO)' : 'PESQUISA RÁPIDA EM TEMPO REAL'}]\n${snippets.join('\n')}`
+      uniqueSnippets.length > 0
+        ? `[${isDeep ? 'PESQUISA AVANÇADA MULTI-FONTES (MODO PROFUNDO)' : 'PESQUISA RÁPIDA EM TEMPO REAL'} — Referência: ${dateBucket} — ${uniqueSources.length} fontes]\n${uniqueSnippets.join('\n')}`
         : '',
-    sources,
-    visualItems: visualItems.slice(0, 6),
+    sources: uniqueSources,
+    visualItems: visualItems.slice(0, isDeep ? 8 : 6),
   };
 
-  if (snippets.length > 0) {
-    pruneSearchContextCache(60);
-    const isVolatileNewsQuery =
-      /\b(not[ií]cias?|hoje|agora|ontem|cota[çc][aã]o|d[oó]lar|bitcoin|placar|jogo|trending|em\s+alta|tempo\s+real|pre[cç]o|quanto\s+custa)\b/i.test(
-        query
-      );
-    const ttlMs = isVolatileNewsQuery ? 120_000 : 300_000;
+  if (uniqueSnippets.length > 0) {
+    pruneSearchContextCache(160);
+    const ttlMs = getSearchCacheTtlMs(freshness);
     searchContextCache.set(cacheKey, {
       expiresAt: Date.now() + ttlMs,
       result,
@@ -2531,19 +2682,19 @@ function cleanTextForNaturalSpeech(text: string): string {
     })
     // Narrate copyable answer/text blocks naturally
     .replace(
-      /```(?:copiar|copy|bloco|resposta|texto|text|txt|plain|mensagem|email|prompt|resumo|legenda|bio|formula)\r?\n([\s\S]*?)```/gi,
+      /```(?:copiar|copy|bloco|poema|poem|verso|versos|carta|letra|musica|redacao|discurso|frase|frases|roteiro|post|tweet|whatsapp|zap|resposta|texto|text|txt|plain|mensagem|email|e-mail|prompt|resumo|legenda|bio|formula|lista)\r?\n([\s\S]*?)```/gi,
       (_m, inner) => ` ${inner} `
     )
     // Summarize regular code blocks
     .replace(/```[\s\S]*?```/g, ' Código exibido na tela. ')
     // Remove only bracketed tag badges like [IMPORTANTE], [DICA]
-    .replace(/\[(DESTAQUE|IMPORTANTE|ATENÇÃO|DICA|NOTA|CRÍTICO|RESULTADO|ESSENCIAL|EXEMPLO|RESUMO)\]/gi, '')
+    .replace(/\[(DESTAQUE|IMPORTANTE|ATENÇÃO|DICA|NOTA|CRÍTICO|RESULTADO|ESSENCIAL|EXEMPLO|RESUMO|SUCESSO|NOVO|ATUAL)\]/gi, '')
     // Convert markdown links [text](url) -> text
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     // Remove raw URLs
     .replace(/https?:\/\/[^\s)]+/g, '')
     // Remove markdown formatting tokens & highlight color prefixes
-    .replace(/==(?:(?:amarelo|amber|yellow|verde|emerald|roxo|purple|rosa|rose|azul|cyan|laranja|orange):\s*)?([^=]+)==/gi, '$1')
+    .replace(/==(?:(?:amarelo|amber|yellow|dourado|gold|ouro|verde|green|emerald|lima|lime|vermelho|red|roxo|purple|violeta|violet|indigo|anil|rosa|pink|rose|magenta|azul|blue|ciano|cyan|turquesa|teal|laranja|orange|cinza|gray|grey|prata|silver|branco|white)\s*:\s*)?([^=]+)==/gi, '$1')
     .replace(/<\/?u>/gi, '')
     .replace(/__([^_]+)__/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
@@ -3065,9 +3216,15 @@ async function prepareGeminiChatRequest(
   } = body;
 
   const prepareStart = Date.now();
+  const parsedClientDate = clientTime?.iso ? new Date(clientTime.iso) : null;
+  const referenceDate =
+    parsedClientDate && !Number.isNaN(parsedClientDate.getTime()) ? parsedClientDate : new Date();
+  const referenceDateLabel = clientTime
+    ? `${clientTime.formatted || clientTime.iso} (${clientTime.dayOfWeek || 'Hoje'}, ${clientTime.timeZone || 'Automático'})`
+    : `${referenceDate.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })} (Horário de Brasília)`;
   const exactTimeInfo = clientTime
-    ? `Data/Hora atual do usuário: ${clientTime.formatted || clientTime.iso} (${clientTime.dayOfWeek || 'Hoje'}, ${clientTime.timeZone || 'Automático'}).`
-    : `Data/Hora do sistema: ${new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })} (Horário de Brasília).`;
+    ? `Data/Hora atual do usuário: ${referenceDateLabel}.`
+    : `Data/Hora do sistema: ${referenceDateLabel}.`;
 
   // Always convert audio attachments to text first so NEXUS AI receives clean text (never raw audio errors)
   const audioTranscripts = new Map<any, AudioTranscriptionResult>();
@@ -3135,8 +3292,14 @@ async function prepareGeminiChatRequest(
       (a: any) => (a?.base64Data || a?.textContent) && a?.type !== 'audio' && !String(a?.mimeType || '').startsWith('audio/')
     )
   );
+  const quickFreshness = lastText
+    ? analyzeFreshnessAndTemporalIntent(lastText, { referenceDate, useSearch: Boolean(useSearch) })
+    : null;
   const isCasualSimple =
-    !hasNonAudioMediaAttachment && !hasAnyAudioInLastMsg && isSimpleCasualMessage(lastText);
+    !hasNonAudioMediaAttachment &&
+    !hasAnyAudioInLastMsg &&
+    !quickFreshness?.needsSearch &&
+    isSimpleCasualMessage(lastText);
 
   const hasGlobalMemory = typeof globalMemoryContext === 'string' && globalMemoryContext.trim().length > 0;
   const isReturningUser =
@@ -3156,6 +3319,7 @@ async function prepareGeminiChatRequest(
     persona: systemPersona,
     hasNonAudioMedia: hasNonAudioMediaAttachment,
     useSearch: Boolean(useSearch),
+    referenceDate,
   });
   const classifyMs = Date.now() - classifyStart;
 
@@ -3176,9 +3340,87 @@ async function prepareGeminiChatRequest(
     );
   }
 
+  // Auto-parse binary Office documents (.docx, .xlsx, .xls, .pptx) or CSVs lacking textContent
+  const parsedDocSummaries: string[] = [];
+  const docSearchKeywords: string[] = [];
+  let attachedImageCount = 0;
+  let attachedDocCount = 0;
+  let attachedPdfCount = 0;
+
+  if (Array.isArray(messages)) {
+    for (const m of messages.slice(-3)) {
+      if (!Array.isArray(m?.attachments)) continue;
+      for (const att of m.attachments) {
+        const isAudio = att?.type === 'audio' || String(att?.mimeType || '').startsWith('audio/');
+        if (isAudio) continue;
+        const lowerName = String(att?.name || '').toLowerCase();
+        const isImage = att?.type === 'image' || String(att?.mimeType || '').startsWith('image/');
+        const isPdf = String(att?.mimeType || '').toLowerCase() === 'application/pdf' || lowerName.endsWith('.pdf');
+        if (isImage) {
+          attachedImageCount++;
+          continue;
+        }
+        attachedDocCount++;
+        if (isPdf) {
+          attachedPdfCount++;
+          continue;
+        }
+        const needsServerParse =
+          !att?.textContent &&
+          Boolean(att?.base64Data) &&
+          /\.(docx|xlsx|xls|pptx|csv|txt|md|json|xml|yaml|yml|log|js|jsx|ts|tsx|py|java|c|cpp|h|cs|go|rs|php|rb|sql|html|css)$/i.test(
+            lowerName
+          );
+        if (needsServerParse) {
+          onStatus?.('Analisando documento', 34);
+          const parsed = await parseAttachmentPayload({
+            name: att.name,
+            mimeType: att.mimeType,
+            base64Data: att.base64Data,
+          });
+          if (parsed.ok && parsed.textContent) {
+            att.textContent = parsed.textContent;
+            att.base64Data = '';
+            att.parsedMeta = {
+              format: parsed.format,
+              summary: parsed.summary,
+              sheets: parsed.sheets,
+              slides: parsed.slides,
+              words: parsed.words,
+            };
+            parsedDocSummaries.push(parsed.summary);
+            docSearchKeywords.push(...parsed.searchKeywords);
+          } else {
+            parsedDocSummaries.push(parsed.summary);
+          }
+        } else if (att?.textContent) {
+          if (att?.parsedMeta?.summary) parsedDocSummaries.push(att.parsedMeta.summary);
+          docSearchKeywords.push(...extractDocumentSearchKeywords(String(att.textContent), 4));
+        }
+      }
+    }
+  }
+
+  const wantsDocWebFusion =
+    attachedDocCount > 0 &&
+    Boolean(lastText) &&
+    (intelligenceCls.freshness.needsSearch ||
+      /\b(atual|atualizad[ao]|desatualizad[ao]|recente|hoje|agora|mudou|novidade|pesquis|internet|verifiqu|confir|compar[ae]\s+com\s+(?:a\s+internet|o\s+mercado|hoje))\b/i.test(
+        lastText
+      ));
+
+  const verificationIntent = analyzeVerificationIntent(lastText, {
+    isCasualSimple,
+    needsSearch: intelligenceCls.freshness.needsSearch || wantsDocWebFusion,
+    referenceDate,
+  });
+
   const forceLiveSearch = Boolean(
     lastText &&
-      (isPriceOrProductQuery(lastText) ||
+      (intelligenceCls.freshness.needsSearch ||
+        verificationIntent.needsVerification ||
+        wantsDocWebFusion ||
+        isPriceOrProductQuery(lastText) ||
         isVisualLookupQuery(lastText) ||
         isLiveEventsOrNewsQuery(lastText))
   );
@@ -3187,14 +3429,18 @@ async function prepareGeminiChatRequest(
       ? 'fast'
       : lastText
       ? forceLiveSearch
-        ? classifyQueryDepth(lastText, true) === 'deep'
+        ? classifyQueryDepth(lastText, true, referenceDate) === 'deep'
           ? 'deep'
           : 'standard_search'
-        : classifyQueryDepth(lastText, Boolean(useSearch))
+        : classifyQueryDepth(lastText, Boolean(useSearch), referenceDate)
       : 'fast';
   const researchDepth: ResearchDepth = rawResearchDepth;
 
-  const conciseTopic = lastText ? buildConciseTopic(lastText, 25) : '';
+  const conciseTopic = lastText ? buildConciseTopic(lastText, 26) : '';
+  const fusedSearchQuery =
+    wantsDocWebFusion && docSearchKeywords.length > 0
+      ? `${lastText} ${Array.from(new Set(docSearchKeywords)).slice(0, 3).join(' ')}`.trim()
+      : lastText;
 
   const withSoftTimeout = <T,>(promise: Promise<T>, ms: number, fallback: T): Promise<T> =>
     Promise.race([promise, sleepMs(ms).then(() => fallback)]);
@@ -3205,41 +3451,74 @@ async function prepareGeminiChatRequest(
   const hasGeoIntent = Boolean(
     lastText && /\b(coordenadas|latitude|longitude|onde fica|localiza[çc][aã]o|posi[çc][aã]o|mapa|dist[aâ]ncia|altitude|eleva[çc][aã]o|fuso|perto de mim|onde estou|aqui|minha cidade|meu local)\b/i.test(lastText)
   );
+  const isAgentTaskIntent = Boolean(
+    lastText &&
+      /\b(crie\s+(?:um|uma)\s+(?:arquivo|documento|relat[oó]rio|planilha|csv|json|html|markdown|resumo\s+para\s+baixar|script|plano)|gere\s+(?:um|uma)\s+(?:arquivo|documento|relat[oó]rio|planilha|csv|json|html|c[oó]digo)|export[ae]|para\s+download|execute\s+(?:uma\s+)?tarefa|automatiz|organize\s+em\s+(?:arquivo|csv|json|tabela)|monte\s+um\s+plano\s+de\s+a[çc][aã]o|salve\s+na\s+mem[oó]ria|agende\s+um\s+lembrete)\b/i.test(
+        lastText
+      )
+  );
 
   if (researchDepth !== 'fast' && !isCasualSimple) {
     if (hasWeatherIntent) {
-      onStatus?.(conciseTopic ? `Sondando clima: ${conciseTopic}` : 'Sintonizando radar climático', 40);
+      onStatus?.('Consultando previsão do tempo', 40);
     } else if (hasGeoIntent) {
-      onStatus?.('Triangulando coordenadas', 40);
+      onStatus?.('Verificando localização', 40);
+    } else if (wantsDocWebFusion) {
+      onStatus?.('Comparando documento com fontes atuais', 42);
+    } else if (isPriceOrProductQuery(lastText)) {
+      onStatus?.('Pesquisando preços nas lojas', 40);
     } else {
-      onStatus?.(conciseTopic ? `Varrendo rede: ${conciseTopic}` : 'Conectando satélites de busca', 40);
+      const cleanTopic =
+        conciseTopic && !/^(principais|not[ií]cias?|hoje|agora|ultimas|últimas|novidades|acontecendo)$/i.test(conciseTopic.trim())
+          ? conciseTopic
+          : '';
+      onStatus?.(cleanTopic ? `Pesquisando na internet: ${cleanTopic}` : 'Pesquisando na internet', 40);
     }
+  } else if (attachedImageCount > 0) {
+    onStatus?.('Interpretando imagem', 42);
+  } else if (attachedDocCount > 0) {
+    onStatus?.(attachedDocCount >= 2 ? 'Comparando documentos enviados' : 'Analisando documento', 42);
+  } else if (isAgentTaskIntent) {
+    onStatus?.('Preparando tarefa', 42);
   } else if (mathToolResult) {
-    onStatus?.('Verificando cálculo determinístico', 42);
+    onStatus?.('Calculando e conferindo resultado', 42);
   } else if (intelligenceCls.level >= 4) {
-    onStatus?.('Raciocínio profundo (Nível 4)', 42);
+    onStatus?.('Analisando em profundidade', 42);
   } else if (intelligenceCls.level === 3) {
-    onStatus?.('Análise estruturada (Nível 3)', 42);
+    onStatus?.('Organizando raciocínio técnico', 42);
   } else if (hasGlobalMemory) {
-    onStatus?.('Sincronizando memória neural', 42);
+    onStatus?.('Consultando memória e contexto', 42);
   } else {
-    onStatus?.('Processando contexto neural', 45);
+    onStatus?.('Pensando na melhor resposta', 45);
   }
 
+  const wantsPreloadedProductPrices = Boolean(
+    lastText && researchDepth !== 'fast' && !isCasualSimple && isPriceOrProductQuery(lastText)
+  );
   const searchStart = Date.now();
-  const [weatherResult, geoResult, multiSearchResult] =
+  const [weatherResult, geoResult, multiSearchResult, preloadedProductItems] =
     researchDepth === 'fast' || isCasualSimple
-      ? [null, null, { context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false }]
+      ? [null, null, { context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false }, [] as VisualSearchItem[]]
       : await Promise.all([
-          hasWeatherIntent ? withSoftTimeout(getLiveWeatherContext(lastText, clientLocation), 900, null) : Promise.resolve(null),
-          hasGeoIntent ? withSoftTimeout(getLiveGeoContext(lastText, clientLocation), 900, null) : Promise.resolve(null),
-          lastText ? fetchMultiSiteSearchContext(lastText, researchDepth) : Promise.resolve({ context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false }),
+          hasWeatherIntent ? withSoftTimeout(getLiveWeatherContext(lastText, clientLocation), 750, null) : Promise.resolve(null),
+          hasGeoIntent ? withSoftTimeout(getLiveGeoContext(lastText, clientLocation), 750, null) : Promise.resolve(null),
+          fusedSearchQuery
+            ? fetchMultiSiteSearchContext(fusedSearchQuery, researchDepth, referenceDate)
+            : Promise.resolve({ context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false }),
+          wantsPreloadedProductPrices
+            ? withSoftTimeout(fetchVisualSearchItems(lastText, [], []), 1200, [] as VisualSearchItem[])
+            : Promise.resolve([] as VisualSearchItem[]),
         ]);
   const searchMs = researchDepth === 'fast' || isCasualSimple ? 0 : Date.now() - searchStart;
 
   if (weatherResult) toolsUsed.push('clima-tempo-real');
   if (geoResult) toolsUsed.push('geolocalizacao');
   if (multiSearchResult.sources.length > 0) toolsUsed.push('pesquisa-multifonte');
+  if (preloadedProductItems.length > 0) toolsUsed.push('cotacao-produtos-lojas');
+  if (attachedDocCount > 0) toolsUsed.push('leitura-arquivos');
+  if (attachedImageCount > 0) toolsUsed.push('visao-computacional');
+  if (wantsDocWebFusion) toolsUsed.push('fusao-documento-web');
+  if (isAgentTaskIntent) toolsUsed.push('modo-agente');
 
   const extraContexts: string[] = [];
   const aggregatedSources: Array<{ title: string; uri: string }> = [];
@@ -3264,6 +3543,22 @@ async function prepareGeminiChatRequest(
   if (multiSearchResult.context) {
     extraContexts.push(multiSearchResult.context);
     aggregatedSources.push(...multiSearchResult.sources);
+  }
+  if (preloadedProductItems.length > 0) {
+    const pricedLines = preloadedProductItems
+      .filter((item) => item.price)
+      .slice(0, 6)
+      .map((item) => `• ${item.title}: **${item.price}** (${item.source || 'Loja verificada'})`);
+    if (pricedLines.length > 0) {
+      extraContexts.push(
+        `[PREÇOS REAIS EM TEMPO REAL NAS LOJAS BRASILEIRAS — USE ESTES VALORES COMO REFERÊNCIA PRINCIPAL]:\n${pricedLines.join('\n')}`
+      );
+      for (const item of preloadedProductItems.slice(0, 3)) {
+        if (item.pageUrl) {
+          aggregatedSources.push({ title: `${item.source || 'Loja'}: ${item.title}`, uri: item.pageUrl });
+        }
+      }
+    }
   }
 
   const userDislikesSlang = Boolean(
@@ -3360,14 +3655,15 @@ async function prepareGeminiChatRequest(
 - Use metáforas e expressões cyber/tech com bom gosto (ex.: "sincronizando telemetria", "camada neural", "arquitetura de alta voltagem", "radar em tempo real") e destaque pontos-chave com cores variadas (\`==azul:...\==\`, \`==roxo:...\==\`) e um painel \`> ⚡ **Insight / Telemetria:**\` quando enriquecer a explicação.`;
   } else {
     personaInstruction = `[MODO PADRÃO ATIVO ✨]:
-- Combinação equilibrada de tudo: clareza direta no essencial + profundidade acolhedora quando o assunto pede + leveza humana + estilo visual agradável e moderado.`;
+- Seja muito simpático, acolhedor, leve e prestativo — como um amigo inteligente que explica tudo com carinho e clareza.
+- Comece rápido e direto no que ajuda (sem enrolação), mantendo respostas completas, bem organizadas e gostosas de ler.`;
   }
 
   const greetingRuleDirective = hasPriorAssistantMessage
-    ? `[CONVERSA EM ANDAMENTO — NÃO SAUDE NOVAMENTE]: Já existem respostas suas acima. PROIBIDO cumprimentar ("Olá", "Oi", "Tudo bem", "Prazer", etc.). Vá direto ao assunto!`
+    ? `[CONVERSA EM ANDAMENTO — NÃO SAUDE NOVAMENTE]: Já existem respostas suas acima. PROIBIDO cumprimentar ("Olá", "Oi", "Tudo bem", "Prazer", etc.). Vá direto ao assunto com tom caloroso!`
     : isReturningUser
-    ? `[USUÁRIO CONHECIDO — 1ª MENSAGEM DESTA CONVERSA]: Vocês JÁ se conhecem e já conversaram antes! PROIBIDO dizer "prazer em te conhecer", "é um prazer conhecê-lo", "muito prazer" ou agir como se fosse a primeira vez. Cumprimente de forma breve e familiar (ex: "Oi! Que bom te ver de novo!") e responda rápido.`
-    : `[PRIMEIRA MENSAGEM]: Faça uma saudação simpática e breve e responda diretamente.`;
+    ? `[USUÁRIO CONHECIDO — 1ª MENSAGEM DESTA CONVERSA]: Vocês JÁ se conhecem e já conversaram antes! PROIBIDO dizer "prazer em te conhecer", "é um prazer conhecê-lo", "muito prazer" ou agir como se fosse a primeira vez. Cumprimente de forma breve, carinhosa e familiar (ex: "Oi! Que bom te ver de novo! 😊") e responda rápido.`
+    : `[PRIMEIRA MENSAGEM]: Faça uma saudação simpática, acolhedora e breve, e já responda diretamente.`;
 
   const needsSearchCapabilitiesInfo =
     researchDepth !== 'fast' ||
@@ -3376,23 +3672,40 @@ async function prepareGeminiChatRequest(
     );
 
   const searchCapabilitiesContext = needsSearchCapabilitiesInfo
-    ? `[CAPACIDADES REAIS DE BUSCA & REDES SOCIAIS (SEGURAS)]: Buscadores: Google Search (Grounding oficial), Google Notícias, Bing News, DuckDuckGo, Wikipédia, CrossRef e GitHub. Redes Sociais/Comunidades Públicas: Bluesky, Reddit, Mastodon, Lemmy, Hacker News + indexação pública no Google de YouTube, X, Instagram e TikTok. Apenas dados públicos verificados (nunca contas privadas/DMs).`
+    ? `[CAPACIDADES REAIS DE BUSCA & REDES SOCIAIS (SEGURAS)]: Buscadores: Google Search (Grounding oficial), Google Notícias, Bing News, DuckDuckGo, Wikipédia, Agência Brasil, Tecnoblog, CrossRef e GitHub. Redes Sociais/Comunidades Públicas: Bluesky, Reddit, Mastodon, Lemmy, Hacker News + indexação pública no Google de YouTube, X, Instagram e TikTok. Apenas dados públicos verificados (nunca contas privadas/DMs).`
     : '';
 
   const identityRule = `Identidade: NEXUS AI da **NexusBye**. NUNCA cite nomes individuais de desenvolvedores/criadores no chat; se perguntarem quem criou, diga que foi a equipe **NexusBye** e que os créditos ficam no botão "Saiba mais sobre os desenvolvedores" na tela inicial.`;
 
+  const explicitCopyRequest =
+    /\b(pra|para)\s+(eu\s+)?copiar\b|\bpront[oa]\s+(pra|para)\s+copiar\b|\bem\s+um\s+bloco\b|\bs[oó]\s+(o|a)\s+(poema|verso|carta|texto|mensagem|email|e-mail|prompt|legenda|bio|frase|letra|redac[aã]o|resposta|roteiro|post|resumo)\b|\bapenas\s+(o|a)\s+(poema|verso|carta|texto|mensagem|email|e-mail|prompt|legenda|bio|frase|letra|redac[aã]o|resposta|roteiro|post|resumo)\b/i.test(
+      lastText
+    );
+  const asksPoemOrLiterary = /\b(poema|poesia|soneto|verso|versos|haicai|carta|letra\s+de\s+m[uú]sica|frase\s+pronta)\b/i.test(
+    lastText
+  );
+  const copyFenceTag = asksPoemOrLiterary ? 'poema' : 'copiar';
+  const copyRequestDirective = explicitCopyRequest
+    ? `\n[PEDIDO EXPLÍCITO DE CÓPIA — REGRA OBRIGATÓRIA]: O usuário quer copiar o conteúdo pronto. Coloque **EXCLUSIVAMENTE** o texto final puro (zero título extra, zero "Aqui está:", zero \`==cor:...==\`, zero \`**negrito**\`, zero explicação dentro do bloco) usando quebra de linha real assim:\n\`\`\`${copyFenceTag}\n(somente o texto puro pronto aqui)\n\`\`\`\nSEMPRE feche o bloco com \`\`\` em linha própria e NUNCA escreva "\`\`\`Copiar" sem fechar.`
+    : '';
+
   const richFormattingAndPersonality = isConciseMode
     ? `Regras Modo Direto:
-1. Ignore detalhes desnecessários e foque no essencial com clareza.
+1. Ignore detalhes desnecessários e foque no essencial com simpatia e clareza.
 2. NÃO gere \`\`\`poll\`\`\` (salvo pedido explícito).
-3. Blocos para copiar: quando o usuário pedir só a resposta, texto pronto para copiar, mensagem, e-mail, prompt ou resumo reutilizável, responda brevemente e coloque apenas o texto final copiável em um bloco \`\`\`copiar\n...\n\`\`\`.
-4. ${identityRule}`
+3. Blocos para copiar: quando o usuário pedir só a resposta, poema ou texto pronto para copiar, coloque APENAS o texto puro final entre \`\`\`poema / \`\`\`copiar e \`\`\` (sem \`==cor:...==\` nem \`**\` dentro do bloco, e cada marcação em sua própria linha).
+4. ${identityRule}${copyRequestDirective}`
     : `Diretrizes:
-1. Naturalidade & Memória: saudação só na 1ª mensagem; se já conhece o usuário, NUNCA diga "prazer em te conhecer"; use [HISTÓRICO DE CONVERSAS ANTIGAS] quando couber.
-2. Visual & Enquetes: use **negrito branco** e, quando enriquecer a leitura, alterne 1–2 marcadores coloridos (\`==azul:...\==\`, \`==verde:...\==\`, \`==roxo:...\==\`, \`==rosa:...\==\`, \`==laranja:...\==\`, \`==amarelo:...\==\`), 1 painel (\`> ⚠️ **Aviso:**\`, \`> ℹ️ **Informação Importante:**\`, \`> 💡 **Dica:**\`, \`> 📌 **Resumo:**\`) e tabelas em comparações. **REGRA DE ENQUETE:** NÃO inclua \`\`\`poll\`\`\` na maioria das respostas — só quando o usuário precisar escolher entre 2–4 caminhos ou pedir enquete.
-3. Blocos para copiar (estilo ChatGPT): sempre que o usuário pedir "em um bloco", "para copiar", "só a resposta", ou um texto reutilizável (mensagem, e-mail, prompt, legenda, bio, resumo, fórmula final), explique normalmente fora do bloco e coloque SOMENTE o conteúdo exato pronto para copiar dentro de \`\`\`copiar\n...\n\`\`\` (ou \`\`\`email\`\`\`, \`\`\`mensagem\`\`\`, \`\`\`prompt\`\`\`, \`\`\`resumo\`\`\`, \`\`\`resposta\`\`\`). A interface exibe um botão "Copiar" no topo do bloco para copiar só aquelas informações. Não envolva conversas comuns nesse bloco sem necessidade.
-4. Precisão: use dados verificados sem inventar links/posts.
-5. ${identityRule}`;
+1. Naturalidade, Simpatia & Memória: seja leve, educado e acolhedor; saudação só na 1ª mensagem; se já conhece o usuário, NUNCA diga "prazer em te conhecer"; use [HISTÓRICO DE CONVERSAS ANTIGAS] quando couber.
+2. Marcadores coloridos (sintaxe exata, sem asteriscos antes da cor): use com moderação 1–2 destaques válidos FORA de blocos de cópia: \`==azul:texto==\`, \`==verde:texto==\`, \`==amarelo:texto==\`, \`==vermelho:texto==\`, \`==roxo:texto==\`, \`==rosa:texto==\`, \`==laranja:texto==\`, \`==ciano:texto==\`, \`==dourado:texto==\`. NUNCA escreva \`==**azul**: texto==\` nem deixe o nome da cor solto.
+3. Painéis, Tabelas e Blocos Visuais ricos (quando ajudar a leitura):
+   - Callouts: \`> ⚠️ **Aviso:**\`, \`> ℹ️ **Informação Importante:**\`, \`> 💡 **Dica:**\`, \`> ✅ **Sucesso:**\`, \`> ❌ **Erro:**\`, \`> 📌 **Resumo:**\`.
+   - Tabelas Markdown válidas com \`|\` no início e fim de cada linha.
+   - Blocos opcionais (sempre com \`\`\`tag em linha própria e fechamento \`\`\` em linha própria): \`metricas\`, \`proscontras\`, \`passos\`, \`progresso\`, \`detalhes\`, \`destaque\`.
+   - **REGRA DE ENQUETE:** NÃO inclua \`\`\`poll\`\`\` na maioria das respostas — só quando ajudar a escolher entre 2–4 caminhos ou pedir enquete.
+4. Blocos para copiar (estilo ChatGPT): sempre que o usuário pedir "pra copiar", "em um bloco", "só o poema", ou texto reutilizável (poema, verso, carta, mensagem, e-mail, prompt, legenda, bio, resumo, resposta), coloque SOMENTE o texto PURO exato pronto (sem \`==cor:...==\`, sem \`**\` e sem comentários) entre \`\`\`poema (ou \`\`\`copiar) em uma linha própria e \`\`\` em linha própria no final. Nunca deixe \`\`\`Copiar aberto sem conteúdo.
+5. Precisão & Agilidade: vá direto ao ponto sem perder qualidade, usando dados verificados sem inventar links.
+6. ${identityRule}${copyRequestDirective}`;
 
   let customStyleDirectives = '';
   if (responsePrefs && typeof responsePrefs === 'object') {
@@ -3452,7 +3765,44 @@ async function prepareGeminiChatRequest(
   const adaptiveIntelligenceDirective = buildAdaptiveIntelligenceDirective(
     intelligenceCls,
     mathToolResult,
-    aggregatedSources.length > 0
+    aggregatedSources.length > 0,
+    {
+      referenceDateLabel,
+      groundingAvailable: !isGroundingOnCooldown(),
+    }
+  );
+
+  const multimodalRule =
+    attachedDocCount > 0 || attachedImageCount > 0
+      ? `\n[ANÁLISE DE ARQUIVOS & VISÃO COMPUTACIONAL]:${
+          parsedDocSummaries.length > 0 ? `\nArquivos lidos: ${parsedDocSummaries.join(' | ')}.` : ''
+        }\n- Leia e interprete o conteúdo real (não apenas o nome ou extensão).${
+          attachedDocCount >= 2 ? '\n- Múltiplos documentos enviados: compare pontos em comum, diferenças, datas, valores e conclusões em tabela quando útil.' : ''
+        }${
+          attachedImageCount > 0
+            ? '\n- Imagem/captura de tela enviada: descreva elementos relevantes, leia textos presentes (OCR), interprete gráficos/tabelas e, se for erro de tela/código, explique a causa e a solução passo a passo.'
+            : ''
+        }${
+          attachedPdfCount > 0
+            ? '\n- PDF enviado: identifique seções, datas, tabelas, números e pontos críticos com precisão.'
+            : ''
+        }${
+          wantsDocWebFusion
+            ? '\n- FUSÃO DOCUMENTO + WEB: compare diretamente o que consta no documento enviado com os resultados mais recentes encontrados na internet, deixando explícito o que continua igual, o que mudou e quais são as fontes.'
+            : ''
+        }`
+      : '';
+
+  const agentCapabilityRule =
+    isAgentTaskIntent || attachedDocCount > 0
+      ? `\n[MODO AGENTE & GERAÇÃO DE ARQUIVOS REAIS]:\n- Quando o usuário pedir um arquivo/documento/relatório/planilha/código pronto para baixar, gere um bloco \`\`\`file começando com \`arquivo: nome-do-arquivo.ext\` (ex: \`.md\`, \`.txt\`, \`.csv\`, \`.json\`, \`.html\`, \`.py\`, \`.js\`, \`.ts\`) seguido do conteúdo completo real. A interface cria automaticamente o botão **Baixar**.\n- Quando o usuário pedir uma tarefa com múltiplas etapas OU uma ação que altere dados (criar lembrete, salvar na memória permanente ou disparar uma continuação), inclua um bloco \`\`\`agent em JSON válido: \`{"title":"...","steps":[{"label":"...","status":"done|approval|pending"}],"action":{"kind":"reminder|memory|followup","title":"...","detail":"...","dueAt":"YYYY-MM-DD HH:mm"}}\` — inclua \`action\` SOMENTE quando precisar de autorização explícita do usuário antes de executar.`
+      : `\n[MODO AGENTE]: Se o usuário pedir um relatório/arquivo para download, use \`\`\`file com \`arquivo: nome.ext\` na primeira linha. Para ações importantes que salvam/alteram lembretes ou memória, peça confirmação via \`\`\`agent.`;
+
+  const antiRepetitionRule = `\n[CLAREZA & CONTINUIDADE]: Evite introduções repetitivas, frases genéricas ou enrolação. Mantenha o contexto de toda a conversa e entregue respostas diretas, organizadas e úteis.`;
+  const verificationDirective = buildVerificationDirective(
+    verificationIntent,
+    aggregatedSources.length > 0,
+    referenceDateLabel
   );
 
   const systemInstruction = isCasualSimple && !isConciseMode && !isCyberMode && !isDevMode
@@ -3470,9 +3820,9 @@ ${greetingRuleDirective}
     : `Você é o NEXUS AI da **NexusBye**.
 ${exactTimeInfo}
 ${greetingRuleDirective}
-${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraContexts.length > 0 ? `${extraContexts.join('\n\n')}\n` : ''}${adaptiveIntelligenceDirective}${adaptationDirectives}${remindersSection}${globalMemorySection}
+${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraContexts.length > 0 ? `${extraContexts.join('\n\n')}\n` : ''}${adaptiveIntelligenceDirective}${verificationDirective}${adaptationDirectives}${remindersSection}${globalMemorySection}
 ${personaInstruction}
-${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${customStyleDirectives}`;
+${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${multimodalRule}${agentCapabilityRule}${antiRepetitionRule}${customStyleDirectives}`;
 
   const audioTranscriptUpdates: Array<{
     attachmentId?: string;
@@ -3480,7 +3830,29 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${pr
     text: string;
   }> = [];
 
-  const contents = messages.map((m: any) => {
+  // Long-conversation context compaction: preserve opening prompt + condensed middle digest + latest 12 turns
+  let effectiveMessages = messages;
+  if (Array.isArray(messages) && messages.length > 16) {
+    const head = messages.slice(0, 2);
+    const middle = messages.slice(2, -12);
+    const tail = messages.slice(-12);
+    const digestLines = middle
+      .filter((m: any) => m && typeof m.content === 'string' && m.content.trim())
+      .slice(-10)
+      .map((m: any) => `- [${m.role === 'user' ? 'Usuário' : 'NEXUS'}]: ${m.content.replace(/\s+/g, ' ').slice(0, 140)}`);
+    if (digestLines.length > 0) {
+      effectiveMessages = [
+        ...head,
+        {
+          role: 'user',
+          content: `[Resumo automático de mensagens anteriores desta conversa extensa]:\n${digestLines.join('\n')}`,
+        },
+        ...tail,
+      ];
+    }
+  }
+
+  const contents = effectiveMessages.map((m: any) => {
     const parts: any[] = [];
     const msgAudioParts: string[] = [];
     const isLatestUserMsg = m === lastUserMsg;
@@ -3599,189 +3971,233 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${pr
 
   const groundingAvailable = !isGroundingOnCooldown();
 
-  // 4-Level Adaptive Model Routing with fast first-token watchdogs (preserves L3/L4 reasoning depth)
+  // 4-Level Adaptive Model Routing with snappy first-token watchdogs (preserves L3/L4 reasoning depth)
+  const healthyGemini = (model: string) => canDispatchModel('gemini', model).allowed;
   if (isCasualSimple && !isCyberMode && !isDevMode) {
     // Level 1 (Casual / Simple): ultra-fast path
     pushAttempt({
       model: 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: 2800,
-      timeout: 5000,
+      firstTokenTimeout: 2000,
+      timeout: 3800,
       thinkingLevel: ThinkingLevel.MINIMAL,
       maxOutputTokens: 160,
     });
     pushAttempt({
       model: 'gemini-3.1-flash-lite',
       search: false,
-      firstTokenTimeout: 3200,
-      timeout: 5500,
+      firstTokenTimeout: 2200,
+      timeout: 4200,
       maxOutputTokens: 140,
     });
-    pushAttempt({
-      model: 'gemini-helium',
-      search: false,
-      firstTokenTimeout: 6000,
-      timeout: 9000,
-      thinkingLevel: ThinkingLevel.LOW,
-    });
+    if (healthyGemini('gemini-helium')) {
+      pushAttempt({
+        model: 'gemini-helium',
+        search: false,
+        firstTokenTimeout: 4200,
+        timeout: 6500,
+        thinkingLevel: ThinkingLevel.LOW,
+      });
+    }
   } else if (researchDepth === 'deep') {
     if (groundingAvailable) {
       pushAttempt({
         model: 'gemini-3.5-flash-lite',
         search: true,
         urlContext: hasUrlsInPrompt,
-        firstTokenTimeout: 4000,
-        timeout: 7000,
+        firstTokenTimeout: 3000,
+        timeout: 6200,
         thinkingLevel: ThinkingLevel.MEDIUM,
+      });
+      if (healthyGemini('gemini-helium')) {
+        pushAttempt({
+          model: 'gemini-helium',
+          search: true,
+          urlContext: hasUrlsInPrompt,
+          firstTokenTimeout: 3800,
+          timeout: 7400,
+          thinkingLevel: intelligenceCls.level === 4 ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
+        });
+      }
+    }
+    if (healthyGemini('gemini-helium')) {
+      pushAttempt({
+        model: 'gemini-helium',
+        search: false,
+        firstTokenTimeout: 3500,
+        timeout: 6800,
+        thinkingLevel: intelligenceCls.level === 4 ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
       });
     }
     pushAttempt({
-      model: 'gemini-helium',
-      search: false,
-      firstTokenTimeout: 6500,
-      timeout: 12000,
-      thinkingLevel: intelligenceCls.level === 4 ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
-    });
-    pushAttempt({
       model: 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: 5500,
-      timeout: 9000,
+      firstTokenTimeout: 3000,
+      timeout: 6000,
       thinkingLevel: ThinkingLevel.HIGH,
     });
-    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 3500, timeout: 6500 });
+    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 2400, timeout: 4800 });
   } else if (researchDepth === 'standard_search') {
     const isPureTelemetryQuery =
       !hasUrlsInPrompt &&
       (Boolean(weatherResult) || Boolean(geoResult)) &&
       !/\b(not[ií]cias?|novidades|redes?\s+sociais|reddit|bluesky|mastodon|pesquis[ae])\b/i.test(lastText);
+    const hasRichLiveSources = !hasUrlsInPrompt && aggregatedSources.length >= 4;
+    const needsHeliumSearchFallback =
+      intelligenceCls.freshness.contradictionCheck ||
+      ['ratings', 'releases', 'office_or_status'].includes(intelligenceCls.freshness.category);
 
-    if (!isPureTelemetryQuery && groundingAvailable) {
+    if (!isPureTelemetryQuery && !hasRichLiveSources && groundingAvailable) {
       pushAttempt({
         model: 'gemini-3.5-flash-lite',
         search: true,
         urlContext: hasUrlsInPrompt,
-        firstTokenTimeout: 3500,
-        timeout: 6500,
+        firstTokenTimeout: 2600,
+        timeout: 5200,
         thinkingLevel: intelligenceCls.level >= 3 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
       });
+      if ((needsHeliumSearchFallback || intelligenceCls.level >= 3) && healthyGemini('gemini-helium')) {
+        pushAttempt({
+          model: 'gemini-helium',
+          search: true,
+          urlContext: hasUrlsInPrompt,
+          firstTokenTimeout: 3400,
+          timeout: 6400,
+          thinkingLevel: ThinkingLevel.MEDIUM,
+        });
+      }
     }
+    const preferHelium = (intelligenceCls.level >= 3 || needsHeliumSearchFallback) && healthyGemini('gemini-helium');
     pushAttempt({
-      model: intelligenceCls.level >= 3 ? 'gemini-helium' : 'gemini-3.5-flash-lite',
+      model: preferHelium ? 'gemini-helium' : 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: intelligenceCls.level >= 3 ? 5500 : 4500,
-      timeout: intelligenceCls.level >= 3 ? 9000 : 7500,
-      thinkingLevel: intelligenceCls.level >= 3 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+      firstTokenTimeout: preferHelium ? 3200 : 2600,
+      timeout: preferHelium ? 5800 : 5000,
+      thinkingLevel: intelligenceCls.level >= 3 || needsHeliumSearchFallback ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
     });
-    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 3500, timeout: 6000 });
-    pushAttempt({
-      model: 'gemini-4-hydrogen',
-      search: false,
-      firstTokenTimeout: 9500,
-      timeout: 13000,
-      thinkingLevel: ThinkingLevel.LOW,
-    });
+    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 2200, timeout: 4500 });
+    if (healthyGemini('gemini-4-hydrogen') && intelligenceCls.level >= 3) {
+      pushAttempt({
+        model: 'gemini-4-hydrogen',
+        search: false,
+        firstTokenTimeout: 3200,
+        timeout: 6200,
+        thinkingLevel: ThinkingLevel.LOW,
+      });
+    }
   } else if (intelligenceCls.level === 4) {
-    // Level 4 — Extreme: deepest free-tier reasoning (gemini-helium HIGH/XHIGH)
-    pushAttempt({
-      model: 'gemini-helium',
-      search: false,
-      firstTokenTimeout: 8000,
-      timeout: 14500,
-      thinkingLevel: intelligenceCls.explicitXHigh ? ('XHIGH' as ThinkingLevel) : ThinkingLevel.HIGH,
-    });
-    pushAttempt({
-      model: 'gemini-helium',
-      search: false,
-      firstTokenTimeout: 6500,
-      timeout: 12000,
-      thinkingLevel: ThinkingLevel.MEDIUM,
-    });
-    pushAttempt({
-      model: 'gemini-3.5-flash-lite',
-      search: false,
-      firstTokenTimeout: 6000,
-      timeout: 10000,
-      thinkingLevel: ThinkingLevel.HIGH,
-    });
-    pushAttempt({
-      model: 'gemini-4-hydrogen',
-      search: false,
-      firstTokenTimeout: 10000,
-      timeout: 15000,
-      thinkingLevel: ThinkingLevel.MEDIUM,
-    });
-  } else if (intelligenceCls.level === 3 || isDevMode) {
-    // Level 3 — Advanced: keep gemini-helium reasoning, fail over fast on stalls
-    pushAttempt({
-      model: 'gemini-helium',
-      search: false,
-      firstTokenTimeout: 5500,
-      timeout: 6800,
-      thinkingLevel: ThinkingLevel.MEDIUM,
-    });
-    pushAttempt({
-      model: 'gemini-3.5-flash-lite',
-      search: false,
-      firstTokenTimeout: 5000,
-      timeout: 8000,
-      thinkingLevel: ThinkingLevel.HIGH,
-    });
-    pushAttempt({
-      model: 'gemini-3.5-flash-lite',
-      search: false,
-      firstTokenTimeout: 4500,
-      timeout: 7000,
-      thinkingLevel: ThinkingLevel.MEDIUM,
-    });
-    pushAttempt({
-      model: 'gemini-4-hydrogen',
-      search: false,
-      firstTokenTimeout: 9500,
-      timeout: 13500,
-      thinkingLevel: ThinkingLevel.LOW,
-    });
-  } else if (intelligenceCls.level === 2) {
-    // Level 2 — Intermediate: balanced speed & accuracy (exact modular math in ~1.2s)
+    // Level 4 — Extreme: deepest reasoning with tighter stall watchdogs
+    if (healthyGemini('gemini-helium')) {
+      pushAttempt({
+        model: 'gemini-helium',
+        search: false,
+        firstTokenTimeout: 5500,
+        timeout: 11000,
+        thinkingLevel: intelligenceCls.explicitXHigh ? ('XHIGH' as ThinkingLevel) : ThinkingLevel.HIGH,
+      });
+      pushAttempt({
+        model: 'gemini-helium',
+        search: false,
+        firstTokenTimeout: 4500,
+        timeout: 8800,
+        thinkingLevel: ThinkingLevel.MEDIUM,
+      });
+    }
     pushAttempt({
       model: 'gemini-3.5-flash-lite',
       search: false,
       firstTokenTimeout: 4200,
-      timeout: 7000,
-      thinkingLevel: ThinkingLevel.MEDIUM,
+      timeout: 8000,
+      thinkingLevel: ThinkingLevel.HIGH,
+    });
+    if (healthyGemini('gemini-4-hydrogen')) {
+      pushAttempt({
+        model: 'gemini-4-hydrogen',
+        search: false,
+        firstTokenTimeout: 6500,
+        timeout: 10500,
+        thinkingLevel: ThinkingLevel.MEDIUM,
+      });
+    }
+  } else if (intelligenceCls.level === 3 || isDevMode) {
+    // Level 3 — Advanced: preserve deep reasoning, fail over fast on stalls
+    if (healthyGemini('gemini-helium')) {
+      pushAttempt({
+        model: 'gemini-helium',
+        search: false,
+        firstTokenTimeout: 3800,
+        timeout: 5800,
+        thinkingLevel: ThinkingLevel.MEDIUM,
+      });
+    }
+    pushAttempt({
+      model: 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: 3600,
+      timeout: 6500,
+      thinkingLevel: ThinkingLevel.HIGH,
     });
     pushAttempt({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: 5500,
-      timeout: 9000,
-      thinkingLevel: ThinkingLevel.LOW,
+      firstTokenTimeout: 3200,
+      timeout: 5600,
+      thinkingLevel: ThinkingLevel.MEDIUM,
     });
-    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 3500, timeout: 6000 });
+    if (healthyGemini('gemini-4-hydrogen')) {
+      pushAttempt({
+        model: 'gemini-4-hydrogen',
+        search: false,
+        firstTokenTimeout: 6000,
+        timeout: 9000,
+        thinkingLevel: ThinkingLevel.LOW,
+      });
+    }
+  } else if (intelligenceCls.level === 2) {
+    // Level 2 — Intermediate: balanced speed & full accuracy
+    pushAttempt({
+      model: 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: 3000,
+      timeout: 5600,
+      thinkingLevel: ThinkingLevel.MEDIUM,
+    });
+    if (healthyGemini('gemini-helium')) {
+      pushAttempt({
+        model: 'gemini-helium',
+        search: false,
+        firstTokenTimeout: 3800,
+        timeout: 6800,
+        thinkingLevel: ThinkingLevel.LOW,
+      });
+    }
+    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 2500, timeout: 4800 });
   } else {
     // Level 1 — Simple: minimum latency
     pushAttempt({
       model: 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: 2800,
-      timeout: 5000,
+      firstTokenTimeout: 2000,
+      timeout: 4200,
       thinkingLevel: ThinkingLevel.MINIMAL,
       ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
     });
     pushAttempt({
       model: 'gemini-3.1-flash-lite',
       search: false,
-      firstTokenTimeout: 3200,
-      timeout: 5500,
+      firstTokenTimeout: 2200,
+      timeout: 4500,
       ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
     });
-    pushAttempt({
-      model: 'gemini-helium',
-      search: false,
-      firstTokenTimeout: 6000,
-      timeout: 9000,
-      thinkingLevel: ThinkingLevel.LOW,
-    });
+    if (healthyGemini('gemini-helium')) {
+      pushAttempt({
+        model: 'gemini-helium',
+        search: false,
+        firstTokenTimeout: 4000,
+        timeout: 6500,
+        thinkingLevel: ThinkingLevel.LOW,
+      });
+    }
   }
 
   const prepareMs = Date.now() - prepareStart;
@@ -3799,6 +4215,9 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${pr
     isCasualSimple,
     hasAudioInConversation,
     audioTranscriptUpdates,
+    verificationIntent,
+    referenceDateLabel,
+    externalContextSummary: extraContexts.join('\n\n').slice(0, 3200),
     rssVisualItems: (multiSearchResult as SearchLookupResult).visualItems || [],
     useSearch: researchDepth !== 'fast',
     intelligence: {
@@ -3963,6 +4382,38 @@ async function runWithAbortTimeout<T>(
   }
 }
 
+// Real server-side multi-format file parser (.docx, .xlsx, .xls, .pptx, .csv, .txt, code)
+app.post('/api/files/parse', async (req, res) => {
+  try {
+    const { name, mimeType, base64Data, textContent } = req.body || {};
+    if (!name && !base64Data && !textContent) {
+      return res.status(400).json({ ok: false, error: 'Nenhum arquivo enviado.' });
+    }
+    const parsed = await parseAttachmentPayload({
+      name: typeof name === 'string' ? name : 'arquivo',
+      mimeType: typeof mimeType === 'string' ? mimeType : '',
+      base64Data: typeof base64Data === 'string' ? base64Data : undefined,
+      textContent: typeof textContent === 'string' ? textContent : undefined,
+    });
+    return res.status(parsed.ok ? 200 : 422).json(parsed);
+  } catch {
+    return res.status(500).json({ ok: false, error: 'Falha ao processar o arquivo enviado.' });
+  }
+});
+
+function detectMediaFlags(contents: any[]): { hasVision: boolean; hasAudio: boolean } {
+  let hasVision = false;
+  let hasAudio = false;
+  for (const msg of contents || []) {
+    for (const part of msg?.parts || []) {
+      const mime = String(part?.inlineData?.mimeType || '').toLowerCase();
+      if (mime.startsWith('image/')) hasVision = true;
+      if (mime.startsWith('audio/')) hasAudio = true;
+    }
+  }
+  return { hasVision, hasAudio };
+}
+
 // Main Chat endpoint (non-streaming JSON)
 app.post('/api/chat', async (req, res) => {
   try {
@@ -3971,97 +4422,202 @@ app.post('/api/chat', async (req, res) => {
       return res.status(400).json({ error: 'Nenhuma mensagem fornecida.' });
     }
 
-    let ai: GoogleGenAI;
-    try {
-      ai = getGeminiClient();
-    } catch {
+    const configuredProviders = getConfiguredProviders();
+    if (configuredProviders.length === 0) {
       return res.status(500).json({
-        error: 'Chave de API Gemini não encontrada no servidor.',
-        details: 'Por favor, configure GEMINI_API_KEY nas variáveis de ambiente ou Secrets.',
+        error: 'Nenhum provedor de IA configurado no servidor.',
+        details: 'Configure GEMINI_API_KEY (ou OPENAI_API_KEY / ANTHROPIC_API_KEY / DEEPSEEK_API_KEY) nas variáveis de ambiente.',
       });
+    }
+
+    let ai: GoogleGenAI | null = null;
+    if (isProviderConfigured('gemini')) {
+      try {
+        ai = getGeminiClient();
+      } catch {
+        ai = null;
+      }
     }
 
     const requestStart = Date.now();
     const prepared = await prepareGeminiChatRequest(req.body);
+    const mediaFlags = detectMediaFlags(prepared.contents);
+    const taskRoute = detectTaskRouteType({
+      level: prepared.intelligence.level,
+      domain: prepared.intelligence.domain,
+      needsSearch: prepared.useSearch,
+      hasVision: mediaFlags.hasVision,
+      hasAudio: mediaFlags.hasAudio,
+      isCasualSimple: prepared.isCasualSimple,
+    });
     const startTime = Date.now();
-    let response: any;
-    let usedModel = 'gemini-3.1-flash-lite';
+    let response: any = null;
+    let externalResultText = '';
+    let usedProvider: ProviderId = 'gemini';
+    let usedModel = 'gemini-3.5-flash-lite';
+    let primaryModel = prepared.attempts[0]?.model || 'gemini-3.5-flash-lite';
+    let primaryProvider: ProviderId = 'gemini';
+    let failoverUsed = false;
+    let failoverReason = '';
     let searchUsed = prepared.useSearch;
     let fallbackCount = 0;
     let lastError: any = null;
+    const errorKinds: ProviderErrorKind[] = [];
+    let stopForClientError = false;
 
     const skippedModels = new Set<string>();
     let skipSearchAttempts = false;
 
-    for (let idx = 0; idx < prepared.attempts.length; idx++) {
-      const attempt = prepared.attempts[idx];
-      if (skippedModels.has(attempt.model) || (skipSearchAttempts && attempt.search)) {
-        continue;
-      }
-      try {
-        const candidateResp = await runWithAbortTimeout(
-          (signal) =>
-            ai.models.generateContent({
-              model: attempt.model,
-              contents: prepared.contents,
-              config: buildAttemptConfig(prepared.systemInstruction, attempt, signal),
-            }),
-          attempt.timeout
-        );
-
-        const candidateText = typeof candidateResp?.text === 'string' ? candidateResp.text : '';
-        if (!candidateText.trim()) {
-          throw new Error('EMPTY_RESPONSE');
-        }
-
-        response = candidateResp;
-        usedModel = attempt.model;
-        searchUsed = attempt.search || prepared.aggregatedSources.length > 0;
-        break;
-      } catch (err: any) {
-        lastError = err;
-        fallbackCount++;
-        const lowerErrMsg = String(err?.message || '').toLowerCase();
-        const isQuotaErr =
-          lowerErrMsg.includes('429') ||
-          lowerErrMsg.includes('quota') ||
-          lowerErrMsg.includes('resource_exhausted');
-        if (isQuotaErr) {
-          if (attempt.search) {
-            markGroundingQuotaCooldown(90_000);
-            skipSearchAttempts = true;
-          } else {
-            skippedModels.add(attempt.model);
-          }
-        }
-        const hasTool = Boolean(attempt.search || attempt.thinkingLevel);
-        if (isRetryableGeminiError(err, hasTool, prepared.hasAudioInConversation)) {
-          console.warn(
-            `[NEXUS AI] Fallback de ${attempt.model} (search: ${attempt.search}): ${(err?.message || '').slice(0, 140)}`
-          );
-          if (idx < prepared.attempts.length - 1) {
-            const isTimeout = String(err?.message || '').includes('TIMEOUT_EXCEEDED');
-            await sleepMs(isTimeout || isQuotaErr || prepared.isCasualSimple ? 10 : Math.min(75 * Math.pow(1.25, idx), 220));
-          }
+    // 1. Primary Google Gemini attempts (respecting circuit breaker & concurrency slots for speed)
+    if (ai) {
+      for (let idx = 0; idx < prepared.attempts.length; idx++) {
+        const attempt = prepared.attempts[idx];
+        if (skippedModels.has(attempt.model) || (skipSearchAttempts && attempt.search)) {
           continue;
         }
-        throw err;
+        const gate = canDispatchModel('gemini', attempt.model);
+        if (!gate.allowed) {
+          if (idx === 0) failoverUsed = true;
+          continue;
+        }
+
+        const releaseSlot = acquireDispatchSlot('gemini', attempt.model);
+        const attemptStart = Date.now();
+        try {
+          const candidateResp = await runWithAbortTimeout(
+            (signal) =>
+              ai!.models.generateContent({
+                model: attempt.model,
+                contents: prepared.contents,
+                config: buildAttemptConfig(prepared.systemInstruction, attempt, signal),
+              }),
+            attempt.timeout
+          );
+
+          const candidateText = typeof candidateResp?.text === 'string' ? candidateResp.text : '';
+          if (!candidateText.trim()) {
+            throw new Error('EMPTY_RESPONSE');
+          }
+
+          recordModelSuccess('gemini', attempt.model, Date.now() - attemptStart);
+          response = candidateResp;
+          usedProvider = 'gemini';
+          usedModel = attempt.model;
+          searchUsed = attempt.search || prepared.aggregatedSources.length > 0;
+          if (fallbackCount > 0 || attempt.model !== primaryModel) {
+            failoverUsed = true;
+          }
+          break;
+        } catch (err: any) {
+          lastError = err;
+          fallbackCount++;
+          const classified = classifyProviderError(err);
+          errorKinds.push(classified.kind);
+          recordModelFailure('gemini', attempt.model, classified, idx > 0);
+          if (!failoverReason) failoverReason = classified.userReason;
+
+          if (classified.kind === 'quota_exceeded' || classified.kind === 'rate_limit') {
+            if (attempt.search) {
+              markGroundingQuotaCooldown(Math.min(classified.retryDelayMs || 90_000, 120_000));
+              skipSearchAttempts = true;
+            } else if (classified.kind === 'quota_exceeded') {
+              skippedModels.add(attempt.model);
+            }
+          } else if (classified.kind === 'auth_error' || classified.kind === 'credits_exhausted') {
+            skippedModels.add(attempt.model);
+            recordFailoverEvent('gemini');
+            break;
+          }
+
+          if (!classified.shouldFailover) {
+            stopForClientError = true;
+            break;
+          }
+
+          console.warn(
+            `[NEXUS MULTI-MODEL] Fallback gemini/${attempt.model} (${classified.kind}, search=${attempt.search})`
+          );
+          if (idx < prepared.attempts.length - 1) {
+            const backoffMs = buildProviderBackoffMs(idx, classified.kind);
+            await sleepMs(prepared.isCasualSimple ? Math.min(backoffMs, 40) : backoffMs);
+          }
+        } finally {
+          releaseSlot();
+        }
+      }
+    } else {
+      failoverUsed = true;
+      failoverReason = 'provedor principal indisponível';
+    }
+
+    // 2. External Multi-Provider Failover (OpenAI / Anthropic Claude / DeepSeek / custom OpenAI-compatible)
+    // Preserves full conversation context, system prompt, and task routing.
+    if (!response && !stopForClientError) {
+      const externalCandidates = selectExternalFallbackModels({
+        task: taskRoute,
+        hasVision: mediaFlags.hasVision,
+        hasAudio: mediaFlags.hasAudio,
+        maxResults: 4,
+      });
+      for (let i = 0; i < externalCandidates.length; i++) {
+        const spec = externalCandidates[i];
+        const gate = canDispatchModel(spec.provider, spec.model);
+        if (!gate.allowed) continue;
+
+        const releaseSlot = acquireDispatchSlot(spec.provider, spec.model);
+        const extStart = Date.now();
+        try {
+          if (fallbackCount > 0) recordFailoverEvent(usedProvider);
+          const extResp = await invokeExternalProvider({
+            spec,
+            systemInstruction: prepared.systemInstruction,
+            contents: prepared.contents as NormalizedMessage[],
+            timeoutMs: prepared.isCasualSimple ? 8000 : 18000,
+          });
+          recordModelSuccess(spec.provider, spec.model, Date.now() - extStart);
+          externalResultText = extResp.text;
+          usedProvider = spec.provider;
+          usedModel = spec.model;
+          searchUsed = prepared.aggregatedSources.length > 0;
+          failoverUsed = true;
+          if (!failoverReason) failoverReason = 'alternância automática';
+          break;
+        } catch (extErr: any) {
+          lastError = extErr;
+          fallbackCount++;
+          const classified = classifyProviderError(extErr, extErr?.statusCode);
+          errorKinds.push(classified.kind);
+          recordModelFailure(spec.provider, spec.model, classified, true);
+          if (!failoverReason) failoverReason = classified.userReason;
+          console.warn(
+            `[NEXUS MULTI-MODEL] Fallback ${spec.provider}/${spec.model} (${classified.kind})`
+          );
+          if (i < externalCandidates.length - 1) {
+            await sleepMs(buildProviderBackoffMs(i, classified.kind));
+          }
+        } finally {
+          releaseSlot();
+        }
       }
     }
 
-    // Rescue pass on /api/chat (skips models that already hit 429 quota)
-    if (!response) {
+    // 3. Fast silent auto-retry rescue wave (avoids making user re-send during brief 503 spikes)
+    if (!response && !externalResultText && !stopForClientError && ai && !errorKinds.includes('auth_error') && !errorKinds.includes('credits_exhausted')) {
       const rescueSteps = [
-        { model: 'gemini-3.1-flash-lite', delay: 120, timeout: 11000 },
-        { model: 'gemini-3.5-flash-lite', delay: 200, timeout: 11500 },
-        { model: 'gemini-4-hydrogen', delay: 300, timeout: 14500, thinkingLevel: ThinkingLevel.LOW },
+        { model: 'gemini-3.5-flash-lite', delay: 0, timeout: 8500, thinkingLevel: ThinkingLevel.MINIMAL },
+        { model: 'gemini-3.1-flash-lite', delay: 120, timeout: 8500 },
+        { model: 'gemini-3.5-flash-lite', delay: 350, timeout: 9500, thinkingLevel: ThinkingLevel.MINIMAL },
       ].filter((s) => !skippedModels.has(s.model));
       for (const step of rescueSteps) {
+        // On transient 503 recovery, allow 1 final fast probe even if model just hit the 2-error threshold
+        if (skippedModels.has(step.model)) continue;
+        const releaseSlot = acquireDispatchSlot('gemini', step.model);
+        const rescueStart = Date.now();
         try {
-          await sleepMs(step.delay);
+          if (step.delay > 0) await sleepMs(step.delay);
           const rescueResp: any = await runWithAbortTimeout(
             (signal) =>
-              ai.models.generateContent({
+              ai!.models.generateContent({
                 model: step.model,
                 contents: prepared.contents,
                 config: buildAttemptConfig(
@@ -4074,49 +4630,90 @@ app.post('/api/chat', async (req, res) => {
           );
           const rescueText = typeof rescueResp?.text === 'string' ? rescueResp.text : '';
           if (rescueText.trim()) {
+            recordModelSuccess('gemini', step.model, Date.now() - rescueStart);
             response = rescueResp;
+            usedProvider = 'gemini';
             usedModel = step.model;
             searchUsed = prepared.aggregatedSources.length > 0;
+            failoverUsed = step.model !== primaryModel;
             break;
           }
         } catch (rescueErr: any) {
           lastError = rescueErr;
-          const lr = String(rescueErr?.message || '').toLowerCase();
-          if (lr.includes('429') || lr.includes('quota') || lr.includes('resource_exhausted')) {
-            skippedModels.add(step.model);
-          }
-          console.warn(`[NEXUS AI RESCUE] ${step.model} falhou: ${(rescueErr?.message || '').slice(0, 120)}`);
+          const classified = classifyProviderError(rescueErr);
+          errorKinds.push(classified.kind);
+          recordModelFailure('gemini', step.model, classified, true);
+          if (classified.kind === 'quota_exceeded') skippedModels.add(step.model);
+          console.warn(`[NEXUS MULTI-MODEL RESCUE] gemini/${step.model} (${classified.kind})`);
+        } finally {
+          releaseSlot();
         }
       }
     }
 
-    if (!response) {
-      throw lastError || new Error('Falha ao obter resposta de todos os modelos disponíveis.');
+    if (!response && !externalResultText) {
+      if (stopForClientError) {
+        return res.status(400).json({ error: formatFriendlyGeminiError(lastError) });
+      }
+      return res.status(503).json({
+        error: formatAllProvidersUnavailableMessage(errorKinds, configuredProviders.length),
+      });
     }
 
     const durationMs = Date.now() - startTime;
     const totalMs = Date.now() - requestStart;
-    const text = response.text || '';
+    const text = response ? response.text || '' : externalResultText;
 
-    const groundingMetadata = response.candidates?.[0]?.groundingMetadata;
+    const groundingMetadata = response?.candidates?.[0]?.groundingMetadata;
     const groundingChunks = groundingMetadata?.groundingChunks || [];
     const webSearchQueries: string[] = groundingMetadata?.webSearchQueries || [];
 
-    const maxSources = prepared.researchDepth === 'deep' ? 5 : 4;
-    const groundingSources =
+    const maxSources = prepared.researchDepth === 'deep' ? 8 : 6;
+    const rawGroundingSources =
       prepared.researchDepth === 'fast'
         ? []
-        : selectTopImportantSources(groundingChunks, prepared.aggregatedSources, maxSources);
+        : selectTopImportantSources(groundingChunks, prepared.aggregatedSources, maxSources + 2);
 
-    const visualResults =
+    const [verifiedSources, visualResults] = await Promise.all([
       prepared.researchDepth === 'fast'
-        ? []
-        : await fetchVisualSearchItems(
+        ? Promise.resolve([])
+        : validateSourceUrls(rawGroundingSources).then((s) => s.slice(0, maxSources)),
+      prepared.researchDepth === 'fast'
+        ? Promise.resolve([])
+        : fetchVisualSearchItems(
             prepared.lastText || '',
-            groundingSources,
+            rawGroundingSources,
             (prepared as any).rssVisualItems || [],
             text
-          );
+          ),
+    ]);
+
+    let finalVerifiedText = text;
+    let verificationReport: any = undefined;
+    if (ai && prepared.verificationIntent?.needsVerification && !prepared.isCasualSimple) {
+      const verified = await verifyAndRefineDraft({
+        ai,
+        query: prepared.lastText || '',
+        draftText: text,
+        sources: verifiedSources,
+        externalContext: prepared.externalContextSummary || '',
+        intent: prepared.verificationIntent,
+        referenceDateLabel: prepared.referenceDateLabel || new Date().toLocaleDateString('pt-BR'),
+      });
+      finalVerifiedText = verified.finalText;
+      verificationReport = verified.report;
+      if (verified.report.ran && !prepared.intelligence.toolsUsed.includes('verificacao-factual')) {
+        prepared.intelligence.toolsUsed.push('verificacao-factual');
+      }
+    }
+
+    const groundingSources = verifiedSources.map((s) => ({
+      title: s.title,
+      uri: s.uri,
+      trustTier: s.trustTier,
+      publishedDate: s.publishedDate,
+      reachable: s.reachable,
+    }));
 
     if (groundingSources.length > 0 && webSearchQueries.length === 0 && prepared.lastText) {
       webSearchQueries.push(prepared.lastText.slice(0, 60));
@@ -4126,7 +4723,7 @@ app.post('/api/chat', async (req, res) => {
       ...prepared.timings,
       ttftMs: null as number | null,
       modelMs: durationMs,
-      totalMs,
+      totalMs: Date.now() - requestStart,
       fallbackCount,
     };
     recordPerfSample({
@@ -4140,7 +4737,7 @@ app.post('/api/chat', async (req, res) => {
       searchMs: timings.searchMs,
       ttftMs: null,
       modelMs: durationMs,
-      totalMs,
+      totalMs: timings.totalMs,
       searchSkipped: timings.searchSkipped,
       searchCacheHit: timings.searchCacheHit,
       searchDedupHit: timings.searchDedupHit,
@@ -4150,21 +4747,27 @@ app.post('/api/chat', async (req, res) => {
       memoryChars: timings.memoryChars,
     });
     console.log(
-      `[NEXUS PERF] chat L${prepared.intelligence.level} ${usedModel} total=${totalMs}ms prep=${timings.prepareMs}ms search=${timings.searchMs}ms(hit=${timings.searchCacheHit ? 1 : 0}/dedup=${timings.searchDedupHit ? 1 : 0}) model=${durationMs}ms fb=${fallbackCount}`
+      `[NEXUS PERF] chat L${prepared.intelligence.level} ${usedModel} total=${timings.totalMs}ms prep=${timings.prepareMs}ms search=${timings.searchMs}ms(hit=${timings.searchCacheHit ? 1 : 0}/dedup=${timings.searchDedupHit ? 1 : 0}) verify=${verificationReport?.verdict || 'off'}(${verificationReport?.durationMs || 0}ms) model=${durationMs}ms fb=${fallbackCount}`
     );
 
     return res.json({
-      text,
+      text: finalVerifiedText,
       groundingSources,
       visualResults,
       webSearchQueries,
-      durationMs: totalMs,
+      ...(verificationReport ? { verification: verificationReport } : {}),
+      durationMs: timings.totalMs,
+      provider: usedProvider,
+      providerLabel: getProviderLabel(usedProvider),
       model: usedModel,
+      failoverUsed,
+      ...(failoverUsed ? { failoverFrom: `${primaryProvider}:${primaryModel}`, failoverReason: failoverReason || 'alternância automática' } : {}),
+      taskRoute,
       searchUsed,
       intelligence: prepared.intelligence,
       timings,
       audioTranscripts: prepared.audioTranscriptUpdates,
-      usageMetadata: response.usageMetadata,
+      usageMetadata: response?.usageMetadata,
     });
   } catch (error: any) {
     console.error('Erro na chamada da API Gemini:', error);
@@ -4182,14 +4785,21 @@ app.post('/api/chat/stream', async (req, res) => {
     return res.status(400).json({ error: 'Nenhuma mensagem fornecida.' });
   }
 
-  let ai: GoogleGenAI;
-  try {
-    ai = getGeminiClient();
-  } catch {
+  const configuredProviders = getConfiguredProviders();
+  if (configuredProviders.length === 0) {
     return res.status(500).json({
-      error: 'Chave de API Gemini não encontrada no servidor.',
-      details: 'Por favor, configure GEMINI_API_KEY nas variáveis de ambiente ou Secrets.',
+      error: 'Nenhum provedor de IA configurado no servidor.',
+      details: 'Configure GEMINI_API_KEY (ou OPENAI_API_KEY / ANTHROPIC_API_KEY / DEEPSEEK_API_KEY) nas variáveis de ambiente.',
     });
+  }
+
+  let ai: GoogleGenAI | null = null;
+  if (isProviderConfigured('gemini')) {
+    try {
+      ai = getGeminiClient();
+    } catch {
+      ai = null;
+    }
   }
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -4221,6 +4831,21 @@ app.post('/api/chat/stream', async (req, res) => {
       activeAbortController?.abort();
     }
   };
+
+  // Periodic SSE keep-alive comment prevents proxy/browser idle stalls during thinking or fact-check
+  const heartbeatTimer = setInterval(() => {
+    if (clientClosed || res.writableEnded || res.destroyed) {
+      clearInterval(heartbeatTimer);
+      return;
+    }
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(heartbeatTimer);
+      clientClosed = true;
+      activeAbortController?.abort();
+    }
+  }, 4000);
 
   try {
     const requestStart = Date.now();
@@ -4262,46 +4887,75 @@ app.post('/api/chat/stream', async (req, res) => {
               return [] as VisualSearchItem[];
             });
 
+    const mediaFlags = detectMediaFlags(prepared.contents);
+    const taskRoute = detectTaskRouteType({
+      level: prepared.intelligence.level,
+      domain: prepared.intelligence.domain,
+      needsSearch: prepared.useSearch,
+      hasVision: mediaFlags.hasVision,
+      hasAudio: mediaFlags.hasAudio,
+      isCasualSimple: prepared.isCasualSimple,
+    });
+
     const startTime = Date.now();
     let ttftMs: number | null = null;
     let fallbackCount = 0;
-    let usedModel = 'gemini-3.1-flash-lite';
+    let usedProvider: ProviderId = 'gemini';
+    let usedModel = 'gemini-3.5-flash-lite';
+    const primaryModel = prepared.attempts[0]?.model || 'gemini-3.5-flash-lite';
+    const primaryProvider: ProviderId = 'gemini';
+    let failoverUsed = false;
+    let failoverReason = '';
     let searchUsed = prepared.useSearch;
     let fullText = '';
     const groundingChunksAll: any[] = [];
     const webSearchQueriesSet = new Set<string>();
     let succeeded = false;
     let lastError: any = null;
+    const errorKinds: ProviderErrorKind[] = [];
+    let stopForClientError = false;
     let lastEmittedSearchQuery = '';
 
     const skippedStreamModels = new Set<string>();
     let skipStreamSearchAttempts = false;
 
-    for (let idx = 0; idx < prepared.attempts.length; idx++) {
-      const attempt = prepared.attempts[idx];
-      if (clientClosed) break;
-      if (skippedStreamModels.has(attempt.model) || (skipStreamSearchAttempts && attempt.search)) {
-        continue;
-      }
-      let hasEmittedChunk = false;
-      const attemptController = new AbortController();
-      activeAbortController = attemptController;
-      const firstTokenLimitMs = attempt.firstTokenTimeout ?? attempt.timeout;
+    if (ai) {
+      for (let idx = 0; idx < prepared.attempts.length; idx++) {
+        const attempt = prepared.attempts[idx];
+        if (clientClosed) break;
+        if (skippedStreamModels.has(attempt.model) || (skipStreamSearchAttempts && attempt.search)) {
+          continue;
+        }
+        const gate = canDispatchModel('gemini', attempt.model);
+        if (!gate.allowed) {
+          if (idx === 0) failoverUsed = true;
+          continue;
+        }
+        let hasEmittedChunk = false;
+        const attemptController = new AbortController();
+        activeAbortController = attemptController;
+        const firstTokenLimitMs = attempt.firstTokenTimeout ?? attempt.timeout;
+        const releaseSlot = acquireDispatchSlot('gemini', attempt.model);
+        const attemptStart = Date.now();
 
       if (idx > 0) {
-        sendEvent({ type: 'status', text: 'Recalibrando núcleo neural', progress: 58 });
+        sendEvent({ type: 'status', text: 'Refinando resposta...', progress: 58 });
       } else if (attempt.search) {
         sendEvent({
           type: 'status',
-          text: prepared.conciseTopic
-            ? `Rastreando: ${prepared.conciseTopic}`
-            : 'Conectando satélites de busca',
+          text:
+            prepared.conciseTopic &&
+            !/^(principais|not[ií]cias?|hoje|agora|ultimas|últimas|novidades|acontecendo)$/i.test(
+              prepared.conciseTopic.trim()
+            )
+              ? `Pesquisando na internet: ${prepared.conciseTopic}`
+              : 'Pesquisando na internet',
           progress: 65,
         });
       } else {
         sendEvent({
           type: 'status',
-          text: prepared.isCasualSimple ? 'Ativando síntese instantânea' : 'Sincronizando sinapses neurais',
+          text: prepared.isCasualSimple ? 'Escrevendo resposta' : 'Preparando resposta',
           progress: 70,
         });
       }
@@ -4333,7 +4987,7 @@ app.post('/api/chat/stream', async (req, res) => {
           if (clientClosed) break;
           const { value: chunk, done } = await runWithAbortTimeout(
             () => iterator.next(),
-            hasEmittedChunk ? 15000 : firstTokenLimitMs,
+            hasEmittedChunk ? 7500 : firstTokenLimitMs,
             attemptController
           );
           if (done) break;
@@ -4388,6 +5042,13 @@ app.post('/api/chat/stream', async (req, res) => {
           throw new Error('EMPTY_RESPONSE');
         }
 
+        usedProvider = 'gemini';
+        usedModel = attempt.model;
+        searchUsed = attempt.search || prepared.aggregatedSources.length > 0;
+        if (fallbackCount > 0 || attempt.model !== primaryModel) {
+          failoverUsed = true;
+        }
+        recordModelSuccess('gemini', attempt.model, Date.now() - attemptStart);
         succeeded = true;
         break;
       } catch (err: any) {
@@ -4395,66 +5056,161 @@ app.post('/api/chat/stream', async (req, res) => {
         lastError = err;
         fallbackCount++;
         const hasTool = Boolean(attempt.search || attempt.thinkingLevel);
+        const classified = classifyProviderError(err);
+        errorKinds.push(classified.kind);
+        if (!failoverReason) failoverReason = classified.userReason;
         // If stream cut late after delivering substantial answer, finish cleanly instead of throwing an error
-        if (hasEmittedChunk && fullText.trim().length >= 80 && isRetryableGeminiError(err, hasTool, prepared.hasAudioInConversation)) {
+        if (hasEmittedChunk && fullText.trim().length >= 80 && classified.shouldFailover) {
           console.warn(
-            `[NEXUS AI STREAM] Corte tardio recuperado (${fullText.length} chars) em ${attempt.model}: ${(err?.message || '').slice(0, 100)}`
+            `[NEXUS MULTI-MODEL STREAM] Corte tardio recuperado (${fullText.length} chars) em gemini/${attempt.model}`
           );
+          recordModelSuccess('gemini', attempt.model, Date.now() - attemptStart);
           succeeded = true;
           break;
         }
-        // If stream failed before or with tiny fragment, reset client buffer and retry cleanly
-        const lowerStreamErr = String(err?.message || '').toLowerCase();
-        const isStreamQuotaErr =
-          lowerStreamErr.includes('429') ||
-          lowerStreamErr.includes('quota') ||
-          lowerStreamErr.includes('resource_exhausted');
-        if (isStreamQuotaErr) {
+        recordModelFailure('gemini', attempt.model, classified, idx > 0);
+        if (classified.kind === 'quota_exceeded' || classified.kind === 'rate_limit') {
           if (attempt.search) {
-            markGroundingQuotaCooldown(90_000);
+            markGroundingQuotaCooldown(Math.min(classified.retryDelayMs || 90_000, 120_000));
             skipStreamSearchAttempts = true;
-          } else {
+          } else if (classified.kind === 'quota_exceeded') {
             skippedStreamModels.add(attempt.model);
           }
-        }
-        if (isRetryableGeminiError(err, hasTool, prepared.hasAudioInConversation)) {
+        } else if (classified.kind === 'auth_error' || classified.kind === 'credits_exhausted') {
+          skippedStreamModels.add(attempt.model);
+          recordFailoverEvent('gemini');
           if (hasEmittedChunk) {
             fullText = '';
             sendEvent({ type: 'reset' });
           }
-          console.warn(
-            `[NEXUS AI STREAM] Fallback de ${attempt.model} (search: ${attempt.search}): ${(err?.message || '').slice(0, 140)}`
-          );
-          if (idx < prepared.attempts.length - 1 && !clientClosed) {
-            const isTimeout = String(err?.message || '').includes('TIMEOUT_EXCEEDED');
-            await sleepMs(isTimeout || isStreamQuotaErr || prepared.isCasualSimple ? 10 : Math.min(75 * Math.pow(1.25, idx), 220));
-          }
-          continue;
+          break;
         }
-        throw err;
+        if (!classified.shouldFailover) {
+          stopForClientError = true;
+          break;
+        }
+        if (hasEmittedChunk) {
+          fullText = '';
+          sendEvent({ type: 'reset' });
+        }
+        console.warn(
+          `[NEXUS MULTI-MODEL STREAM] Fallback gemini/${attempt.model} (${classified.kind}, search=${attempt.search})`
+        );
+        if (idx < prepared.attempts.length - 1 && !clientClosed) {
+          const backoffMs = buildProviderBackoffMs(idx, classified.kind);
+          await sleepMs(prepared.isCasualSimple ? Math.min(backoffMs, 40) : backoffMs);
+        }
       } finally {
+        releaseSlot();
         if (activeAbortController === attemptController) {
           activeAbortController = null;
         }
       }
     }
+    } else {
+      failoverUsed = true;
+      failoverReason = 'provedor principal indisponível';
+    }
 
-    // Rescue pass via standard generateContent (skips models already quota-exhausted)
-    if (!succeeded && !clientClosed) {
+    // External Multi-Provider Streaming Failover (OpenAI / Anthropic Claude / DeepSeek / custom)
+    if (!succeeded && !stopForClientError && !clientClosed) {
+      const externalCandidates = selectExternalFallbackModels({
+        task: taskRoute,
+        hasVision: mediaFlags.hasVision,
+        hasAudio: mediaFlags.hasAudio,
+        maxResults: 4,
+      });
+      for (let i = 0; i < externalCandidates.length; i++) {
+        if (clientClosed) break;
+        const spec = externalCandidates[i];
+        const gate = canDispatchModel(spec.provider, spec.model);
+        if (!gate.allowed) continue;
+
+        sendEvent({ type: 'status', text: 'Alternando para modelo alternativo', progress: 68 });
+        const extController = new AbortController();
+        activeAbortController = extController;
+        const releaseSlot = acquireDispatchSlot(spec.provider, spec.model);
+        const extStart = Date.now();
+        let emittedExtChunk = false;
+        try {
+          if (fallbackCount > 0) recordFailoverEvent(usedProvider);
+          const extResp = await invokeExternalProvider({
+            spec,
+            systemInstruction: prepared.systemInstruction,
+            contents: prepared.contents as NormalizedMessage[],
+            timeoutMs: prepared.isCasualSimple ? 8000 : 20000,
+            abortSignal: extController.signal,
+            stream: {
+              onChunk: (chunkText) => {
+                if (!emittedExtChunk && ttftMs === null) {
+                  ttftMs = Date.now() - requestStart;
+                }
+                emittedExtChunk = true;
+                fullText += chunkText;
+                sendEvent({ type: 'chunk', text: chunkText });
+              },
+            },
+          });
+          recordModelSuccess(spec.provider, spec.model, Date.now() - extStart);
+          fullText = extResp.text;
+          usedProvider = spec.provider;
+          usedModel = spec.model;
+          searchUsed = prepared.aggregatedSources.length > 0;
+          failoverUsed = true;
+          if (!failoverReason) failoverReason = 'alternância automática';
+          succeeded = true;
+          break;
+        } catch (extErr: any) {
+          extController.abort();
+          lastError = extErr;
+          fallbackCount++;
+          const classified = classifyProviderError(extErr, extErr?.statusCode);
+          errorKinds.push(classified.kind);
+          if (!failoverReason) failoverReason = classified.userReason;
+          if (emittedExtChunk && fullText.trim().length >= 80 && classified.shouldFailover) {
+            recordModelSuccess(spec.provider, spec.model, Date.now() - extStart);
+            usedProvider = spec.provider;
+            usedModel = spec.model;
+            failoverUsed = true;
+            succeeded = true;
+            break;
+          }
+          recordModelFailure(spec.provider, spec.model, classified, true);
+          if (emittedExtChunk) {
+            fullText = '';
+            sendEvent({ type: 'reset' });
+          }
+          console.warn(`[NEXUS MULTI-MODEL STREAM] Fallback ${spec.provider}/${spec.model} (${classified.kind})`);
+          if (i < externalCandidates.length - 1 && !clientClosed) {
+            await sleepMs(buildProviderBackoffMs(i, classified.kind));
+          }
+        } finally {
+          releaseSlot();
+          if (activeAbortController === extController) {
+            activeAbortController = null;
+          }
+        }
+      }
+    }
+
+    // Fast silent auto-retry rescue wave (avoids making user re-send during brief 503 spikes)
+    if (!succeeded && !stopForClientError && !clientClosed && ai && !errorKinds.includes('auth_error') && !errorKinds.includes('credits_exhausted')) {
       const rescueSteps = [
-        { model: 'gemini-3.1-flash-lite', delay: 120, timeout: 11000 },
-        { model: 'gemini-3.5-flash-lite', delay: 200, timeout: 11500 },
-        { model: 'gemini-4-hydrogen', delay: 300, timeout: 14500, thinkingLevel: ThinkingLevel.LOW },
+        { model: 'gemini-3.5-flash-lite', delay: 0, timeout: 8500, thinkingLevel: ThinkingLevel.MINIMAL },
+        { model: 'gemini-3.1-flash-lite', delay: 120, timeout: 8500 },
+        { model: 'gemini-3.5-flash-lite', delay: 350, timeout: 9500, thinkingLevel: ThinkingLevel.MINIMAL },
       ].filter((s) => !skippedStreamModels.has(s.model));
       for (const step of rescueSteps) {
         if (clientClosed) break;
         const rescueController = new AbortController();
         activeAbortController = rescueController;
+        const releaseSlot = acquireDispatchSlot('gemini', step.model);
+        const rescueStart = Date.now();
         try {
-          await sleepMs(step.delay);
+          if (step.delay > 0) await sleepMs(step.delay);
           const rescueResp: any = await runWithAbortTimeout(
             (signal) =>
-              ai.models.generateContent({
+              ai!.models.generateContent({
                 model: step.model,
                 contents: prepared.contents,
                 config: buildAttemptConfig(
@@ -4468,9 +5224,12 @@ app.post('/api/chat/stream', async (req, res) => {
           );
           const rescueText = typeof rescueResp?.text === 'string' ? rescueResp.text : '';
           if (rescueText.trim()) {
+            recordModelSuccess('gemini', step.model, Date.now() - rescueStart);
             fullText = rescueText;
+            usedProvider = 'gemini';
             usedModel = step.model;
             searchUsed = prepared.aggregatedSources.length > 0;
+            failoverUsed = step.model !== primaryModel;
             sendEvent({ type: 'chunk', text: rescueText });
             succeeded = true;
             break;
@@ -4478,12 +5237,13 @@ app.post('/api/chat/stream', async (req, res) => {
         } catch (rescueErr: any) {
           rescueController.abort();
           lastError = rescueErr;
-          const lr = String(rescueErr?.message || '').toLowerCase();
-          if (lr.includes('429') || lr.includes('quota') || lr.includes('resource_exhausted')) {
-            skippedStreamModels.add(step.model);
-          }
-          console.warn(`[NEXUS AI STREAM RESCUE] ${step.model} falhou: ${(rescueErr?.message || '').slice(0, 120)}`);
+          const classified = classifyProviderError(rescueErr);
+          errorKinds.push(classified.kind);
+          recordModelFailure('gemini', step.model, classified, true);
+          if (classified.kind === 'quota_exceeded') skippedStreamModels.add(step.model);
+          console.warn(`[NEXUS MULTI-MODEL STREAM RESCUE] gemini/${step.model} (${classified.kind})`);
         } finally {
+          releaseSlot();
           if (activeAbortController === rescueController) {
             activeAbortController = null;
           }
@@ -4497,42 +5257,84 @@ app.post('/api/chat/stream', async (req, res) => {
     }
 
     if (!succeeded) {
-      throw lastError || new Error('Falha ao obter resposta de todos os modelos disponíveis.');
+      const msg = stopForClientError
+        ? formatFriendlyGeminiError(lastError)
+        : formatAllProvidersUnavailableMessage(errorKinds, configuredProviders.length);
+      sendEvent({ type: 'error', error: msg, retryable: false });
+      return res.end();
     }
 
     const durationMs = Date.now() - startTime;
     const totalMs = Date.now() - requestStart;
-    const maxSources = prepared.researchDepth === 'deep' ? 5 : 4;
-    const groundingSources =
+    const maxSources = prepared.researchDepth === 'deep' ? 8 : 6;
+    const rawGroundingSources =
       prepared.researchDepth === 'fast'
         ? []
-        : selectTopImportantSources(groundingChunksAll, prepared.aggregatedSources, maxSources);
+        : selectTopImportantSources(groundingChunksAll, prepared.aggregatedSources, maxSources + 2);
 
-    let visualResults: VisualSearchItem[] = [];
-    if (prepared.researchDepth !== 'fast') {
-      const earlyResolved = await Promise.race([earlyVisualPromise, sleepMs(400).then(() => earlyVisualItems)]);
-      if (earlyResolved.length > 0) {
-        visualResults = earlyResolved;
-      } else {
-        visualResults = await fetchVisualSearchItems(
-          prepared.lastText || '',
-          groundingSources,
-          (prepared as any).rssVisualItems || [],
-          fullText
-        );
+    const [verifiedSources, earlyVisualSettled] = await Promise.all([
+      prepared.researchDepth === 'fast'
+        ? Promise.resolve([])
+        : validateSourceUrls(rawGroundingSources).then((s) => s.slice(0, maxSources)),
+      prepared.researchDepth === 'fast'
+        ? Promise.resolve([] as VisualSearchItem[])
+        : Promise.race([earlyVisualPromise, sleepMs(450).then(() => earlyVisualItems)]),
+    ]);
+
+    let finalStreamText = fullText;
+    let verificationReport: any = undefined;
+    if (
+      ai &&
+      prepared.verificationIntent?.needsVerification &&
+      !prepared.isCasualSimple &&
+      (prepared.verificationIntent.hasPotentialFalsePremise ||
+        prepared.verificationIntent.isComparisonOrBenchmark ||
+        prepared.researchDepth === 'deep')
+    ) {
+      sendEvent({ type: 'status', text: 'Verificando afirmações e fontes', progress: 92 });
+      const verified = await verifyAndRefineDraft({
+        ai,
+        query: prepared.lastText || '',
+        draftText: fullText,
+        sources: verifiedSources,
+        externalContext: prepared.externalContextSummary || '',
+        intent: prepared.verificationIntent,
+        referenceDateLabel: prepared.referenceDateLabel || new Date().toLocaleDateString('pt-BR'),
+      });
+      finalStreamText = verified.finalText;
+      verificationReport = verified.report;
+      if (verified.report.ran && !prepared.intelligence.toolsUsed.includes('verificacao-factual')) {
+        prepared.intelligence.toolsUsed.push('verificacao-factual');
       }
     }
+
+    const groundingSources = verifiedSources.map((s) => ({
+      title: s.title,
+      uri: s.uri,
+      trustTier: s.trustTier,
+      publishedDate: s.publishedDate,
+      reachable: s.reachable,
+    }));
+
+    // Reuse parallel visual lookup directly — never block after final word with a redundant second sweep
+    const visualResults: VisualSearchItem[] =
+      prepared.researchDepth === 'fast'
+        ? []
+        : earlyVisualSettled.length > 0
+        ? earlyVisualSettled
+        : earlyVisualItems;
 
     const webSearchQueries = Array.from(webSearchQueriesSet);
     if (groundingSources.length > 0 && webSearchQueries.length === 0 && prepared.lastText) {
       webSearchQueries.push(prepared.lastText.slice(0, 60));
     }
 
+    const finalTotalMs = Date.now() - requestStart;
     const timings = {
       ...prepared.timings,
       ttftMs,
       modelMs: durationMs,
-      totalMs,
+      totalMs: finalTotalMs,
       fallbackCount,
     };
     recordPerfSample({
@@ -4546,7 +5348,7 @@ app.post('/api/chat/stream', async (req, res) => {
       searchMs: timings.searchMs,
       ttftMs,
       modelMs: durationMs,
-      totalMs,
+      totalMs: finalTotalMs,
       searchSkipped: timings.searchSkipped,
       searchCacheHit: timings.searchCacheHit,
       searchDedupHit: timings.searchDedupHit,
@@ -4556,17 +5358,23 @@ app.post('/api/chat/stream', async (req, res) => {
       memoryChars: timings.memoryChars,
     });
     console.log(
-      `[NEXUS PERF] stream L${prepared.intelligence.level} ${usedModel} ttft=${ttftMs ?? -1}ms total=${totalMs}ms prep=${timings.prepareMs}ms search=${timings.searchMs}ms(hit=${timings.searchCacheHit ? 1 : 0}/dedup=${timings.searchDedupHit ? 1 : 0}) model=${durationMs}ms fb=${fallbackCount}`
+      `[NEXUS PERF] stream L${prepared.intelligence.level} ${usedModel} ttft=${ttftMs ?? -1}ms total=${finalTotalMs}ms prep=${timings.prepareMs}ms search=${timings.searchMs}ms(hit=${timings.searchCacheHit ? 1 : 0}/dedup=${timings.searchDedupHit ? 1 : 0}) verify=${verificationReport?.verdict || 'url_only'} model=${durationMs}ms fb=${fallbackCount}`
     );
 
     sendEvent({
       type: 'done',
-      text: fullText,
+      text: finalStreamText,
       groundingSources,
       visualResults,
       webSearchQueries,
-      durationMs: totalMs,
+      ...(verificationReport ? { verification: verificationReport } : {}),
+      durationMs: finalTotalMs,
+      provider: usedProvider,
+      providerLabel: getProviderLabel(usedProvider),
       model: usedModel,
+      failoverUsed,
+      ...(failoverUsed ? { failoverFrom: `${primaryProvider}:${primaryModel}`, failoverReason: failoverReason || 'alternância automática' } : {}),
+      taskRoute,
       searchUsed,
       intelligence: prepared.intelligence,
       timings,
@@ -4584,6 +5392,8 @@ app.post('/api/chat/stream', async (req, res) => {
       return res.end();
     }
     return;
+  } finally {
+    clearInterval(heartbeatTimer);
   }
 });
 

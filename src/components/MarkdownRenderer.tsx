@@ -18,17 +18,27 @@ import {
   Clock,
   Plus,
   FileText,
+  ChevronDown,
+  TrendingUp,
+  ThumbsUp,
+  ThumbsDown,
+  Quote,
+  Sparkles,
+  XCircle,
 } from 'lucide-react';
 
 import { copyTextToClipboard } from '../utils/clipboard';
 import { cyberAudio } from '../utils/audio';
 import { formatReminderDue, parseReminderBlockItems } from '../utils/reminders';
 import { Reminder, ThemeMode } from '../types/chat';
+import { AgentPlanBlock, DownloadableFileBlock } from './AgentTaskCard';
 
 interface MarkdownRendererProps {
   content: string;
   onPollVote?: (question: string, option: string) => void;
   onAddReminder?: (input: { title: string; dueAt?: number | null; notes?: string }) => void;
+  onSaveMemory?: (note: string, kind?: 'permanent' | 'temporary') => void;
+  onRunFollowup?: (prompt: string) => void;
   reminders?: Reminder[];
   isBusy?: boolean;
   isStreaming?: boolean;
@@ -59,24 +69,54 @@ const COPYABLE_BLOCK_LABELS: Record<string, string> = {
   copiar: 'Bloco para copiar',
   copy: 'Bloco para copiar',
   bloco: 'Bloco para copiar',
-  texto: 'Texto',
-  text: 'Texto',
-  txt: 'Texto',
-  plain: 'Texto',
-  resposta: 'Resposta',
-  mensagem: 'Mensagem',
-  email: 'E-mail',
-  prompt: 'Prompt',
-  resumo: 'Resumo',
-  legenda: 'Legenda',
-  bio: 'Bio',
-  formula: 'Fórmula',
+  poema: 'Poema para copiar',
+  poem: 'Poema para copiar',
+  verso: 'Versos para copiar',
+  versos: 'Versos para copiar',
+  carta: 'Carta para copiar',
+  letra: 'Letra para copiar',
+  musica: 'Letra para copiar',
+  redacao: 'Redação para copiar',
+  discurso: 'Discurso para copiar',
+  frase: 'Frase para copiar',
+  frases: 'Frases para copiar',
+  roteiro: 'Roteiro para copiar',
+  post: 'Post para copiar',
+  tweet: 'Post para copiar',
+  whatsapp: 'Mensagem para copiar',
+  zap: 'Mensagem para copiar',
+  texto: 'Texto para copiar',
+  text: 'Texto para copiar',
+  txt: 'Texto para copiar',
+  plain: 'Texto para copiar',
+  resposta: 'Resposta para copiar',
+  mensagem: 'Mensagem para copiar',
+  email: 'E-mail para copiar',
+  'e-mail': 'E-mail para copiar',
+  prompt: 'Prompt para copiar',
+  resumo: 'Resumo para copiar',
+  legenda: 'Legenda para copiar',
+  bio: 'Bio para copiar',
+  formula: 'Fórmula para copiar',
+  lista: 'Lista para copiar',
 };
+
+function normalizeBlockTag(raw: string): string {
+  return raw
+    .trim()
+    .split(/\s+/)[0]
+    .replace(/^[^a-zA-Z0-9À-ÿ]+|[^a-zA-Z0-9À-ÿ-]+$/g, '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   content,
   onPollVote,
   onAddReminder,
+  onSaveMemory,
+  onRunFollowup,
   reminders = [],
   isBusy = false,
   isStreaming = false,
@@ -98,7 +138,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     >
       {parts.map((part, index) => {
         if (part.type === 'code') {
-          const lang = (part.language || 'code').toLowerCase();
+          const lang = normalizeBlockTag(part.language || 'code');
           if (lang === 'poll' || lang === 'enquete') {
             if (part.isIncomplete) {
               return (
@@ -142,6 +182,72 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
               />
             );
           }
+          if (lang === 'agent' || lang === 'agente' || lang === 'tarefa') {
+            if (part.isIncomplete) {
+              return (
+                <div
+                  key={index}
+                  className="my-2 px-3.5 py-2.5 rounded-xl border border-cyan-500/30 bg-[#051426]/80 text-xs font-mono text-cyan-200 flex items-center gap-2"
+                >
+                  <Clock className="w-3.5 h-3.5 text-cyan-400 animate-pulse shrink-0" />
+                  <span className="truncate">Organizando etapas da tarefa...</span>
+                </div>
+              );
+            }
+            return (
+              <AgentPlanBlock
+                key={index}
+                content={part.content}
+                theme={theme}
+                onAddReminder={onAddReminder}
+                onSaveMemory={onSaveMemory}
+                onRunFollowup={onRunFollowup}
+              />
+            );
+          }
+          if (lang === 'file' || lang === 'arquivo' || lang === 'relatorio') {
+            if (part.isIncomplete) {
+              return (
+                <div
+                  key={index}
+                  className="my-2 px-3.5 py-2.5 rounded-xl border border-emerald-500/30 bg-[#051815]/80 text-xs font-mono text-emerald-200 flex items-center gap-2"
+                >
+                  <FileText className="w-3.5 h-3.5 text-emerald-400 animate-pulse shrink-0" />
+                  <span className="truncate">Criando arquivo para download...</span>
+                </div>
+              );
+            }
+            return (
+              <DownloadableFileBlock
+                key={index}
+                content={part.content}
+                theme={theme}
+              />
+            );
+          }
+          if (lang === 'metricas' || lang === 'kpi' || lang === 'kpis' || lang === 'stats' || lang === 'indicadores') {
+            if (part.isIncomplete) return null;
+            return <MetricsCardsBlock key={index} content={part.content} theme={theme} />;
+          }
+          if (lang === 'proscontras' || lang === 'pros-contras' || lang === 'comparacao') {
+            if (part.isIncomplete) return null;
+            return <ProsConsBlock key={index} content={part.content} theme={theme} />;
+          }
+          if (lang === 'passos' || lang === 'timeline' || lang === 'etapas' || lang === 'cronologia') {
+            if (part.isIncomplete) return null;
+            return <TimelineStepsBlock key={index} content={part.content} theme={theme} />;
+          }
+          if (lang === 'progresso' || lang === 'barras' || lang === 'notas' || lang === 'avaliacoes') {
+            if (part.isIncomplete) return null;
+            return <ProgressBarsBlock key={index} content={part.content} theme={theme} />;
+          }
+          if (lang === 'detalhes' || lang === 'spoiler' || lang === 'acordeao' || lang === 'faq') {
+            if (part.isIncomplete) return null;
+            return <CollapsibleBlock key={index} content={part.content} theme={theme} />;
+          }
+          if (lang === 'destaque' || lang === 'citacao' || lang === 'quote') {
+            return <HighlightQuoteBlock key={index} content={part.content} theme={theme} />;
+          }
           if (COPYABLE_BLOCK_LABELS[lang]) {
             return (
               <CopyableAnswerBlock
@@ -151,6 +257,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                 theme={theme}
                 textSize={textSize}
                 isIncomplete={part.isIncomplete}
+                isLiterary={['poema', 'poem', 'verso', 'versos', 'letra', 'musica', 'citacao', 'frase'].includes(lang)}
               />
             );
           }
@@ -163,7 +270,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             />
           );
         }
-        return <FormattedText key={index} text={part.content} />;
+        return <FormattedText key={index} text={part.content} theme={theme} />;
       })}
       {isStreaming && (
         <span
@@ -500,6 +607,7 @@ interface CopyableAnswerBlockProps {
   theme?: ThemeMode;
   textSize?: 'small' | 'medium' | 'large';
   isIncomplete?: boolean;
+  isLiterary?: boolean;
 }
 
 const CopyableAnswerBlock: React.FC<CopyableAnswerBlockProps> = ({
@@ -508,10 +616,15 @@ const CopyableAnswerBlock: React.FC<CopyableAnswerBlockProps> = ({
   theme = 'cyber',
   textSize = 'medium',
   isIncomplete = false,
+  isLiterary = false,
 }) => {
   const [copied, setCopied] = useState(false);
 
-  const cleanContent = content.replace(/^\r?\n/, '').trimEnd();
+  const rawClean = content.replace(/^\r?\n/, '').trimEnd();
+  const isPromptBlock = /^prompt\b/i.test(label);
+  const cleanContent = rawClean
+    .replace(/==(?:[a-zA-ZÀ-ÿ_-]+\s*:\s*)?([^=\n]+)==/g, '$1')
+    .replace(isPromptBlock ? /(?!)/g : /\*\*([^*\n]+)\*\*/g, '$1');
 
   const handleCopy = async () => {
     if (!cleanContent) return;
@@ -590,9 +703,406 @@ const CopyableAnswerBlock: React.FC<CopyableAnswerBlockProps> = ({
         )}
       </div>
       <div
-        className={`px-4 py-3.5 text-slate-100 whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text font-sans ${bodySize}`}
+        className={`px-4 py-3.5 text-slate-100 whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text ${
+          isLiterary ? "font-['Lora',Georgia,serif] leading-[1.9] tracking-[0.008em] text-slate-50" : 'font-sans leading-relaxed'
+        } ${bodySize}`}
       >
         {cleanContent}
+      </div>
+    </div>
+  );
+};
+
+function getBlockThemePalette(theme: ThemeMode = 'cyber') {
+  if (theme === 'ultron') {
+    return {
+      card: 'ultron-chamfer-sm border-red-500/40 bg-[#130306]/92 shadow-[0_0_20px_rgba(220,38,38,0.14)]',
+      header: 'bg-[#24050b] border-red-500/25 text-rose-200',
+      accent: 'text-red-400',
+      accentBg: 'bg-red-500',
+      bar: 'from-red-600 to-rose-400',
+      border: 'border-red-500/25',
+      rowEven: 'even:bg-red-950/15',
+      rowHover: 'hover:bg-red-950/30',
+      btn: 'bg-red-950/70 hover:bg-red-900/80 border-red-500/35 text-rose-100',
+      badge: 'bg-red-950/85 border-red-500/45 text-rose-200',
+      divider: 'border-red-500/25',
+      bullet: 'bg-red-400 shadow-[0_0_6px_#ef4444]',
+    };
+  }
+  if (theme === 'nebula') {
+    return {
+      card: 'rounded-2xl border-fuchsia-400/30 bg-gradient-to-br from-[#160633]/92 to-[#0b102c]/92 shadow-[0_10px_28px_rgba(139,92,246,0.2)] backdrop-blur-xl',
+      header: 'bg-gradient-to-r from-[#24094a]/90 to-[#11153b]/85 border-fuchsia-400/25 text-fuchsia-100',
+      accent: 'text-fuchsia-300',
+      accentBg: 'bg-fuchsia-400',
+      bar: 'from-violet-500 via-fuchsia-400 to-sky-400',
+      border: 'border-fuchsia-400/20',
+      rowEven: 'even:bg-fuchsia-950/15',
+      rowHover: 'hover:bg-violet-950/35',
+      btn: 'bg-violet-950/75 hover:bg-fuchsia-900/75 border-fuchsia-300/35 text-fuchsia-100',
+      badge: 'bg-violet-950/85 border-fuchsia-400/40 text-fuchsia-200',
+      divider: 'border-fuchsia-400/25',
+      bullet: 'bg-fuchsia-400 shadow-[0_0_6px_#e879f9]',
+    };
+  }
+  if (theme === 'simple') {
+    return {
+      card: 'rounded-2xl border-white/[0.12] bg-[#161a23]/92 shadow-[0_8px_24px_rgba(0,0,0,0.25)]',
+      header: 'bg-white/[0.04] border-white/[0.1] text-slate-200',
+      accent: 'text-slate-200',
+      accentBg: 'bg-slate-300',
+      bar: 'from-slate-300 to-white',
+      border: 'border-white/[0.1]',
+      rowEven: 'even:bg-white/[0.025]',
+      rowHover: 'hover:bg-white/[0.06]',
+      btn: 'bg-white/[0.08] hover:bg-white/[0.14] border-white/[0.15] text-white',
+      badge: 'bg-white/[0.08] border-white/[0.18] text-slate-100',
+      divider: 'border-white/[0.12]',
+      bullet: 'bg-slate-300',
+    };
+  }
+  return {
+    card: 'rounded-2xl border-cyan-500/35 bg-gradient-to-b from-[#061224] to-[#040a16] shadow-[0_0_18px_rgba(6,182,212,0.1)]',
+    header: 'bg-[#0a1e3b] border-cyan-400/30 text-cyan-200',
+    accent: 'text-cyan-300',
+    accentBg: 'bg-cyan-400',
+    bar: 'from-cyan-500 to-sky-300',
+    border: 'border-cyan-500/18',
+    rowEven: 'even:bg-cyan-950/15',
+    rowHover: 'hover:bg-cyan-950/35',
+    btn: 'bg-cyan-950/75 hover:bg-cyan-900/80 border-cyan-500/30 text-cyan-200',
+    badge: 'bg-cyan-950/90 border-cyan-500/40 text-cyan-300',
+    divider: 'border-cyan-500/25',
+    bullet: 'bg-cyan-400 shadow-[0_0_6px_#06b6d4]',
+  };
+}
+
+const MetricsCardsBlock: React.FC<{ content: string; theme: ThemeMode }> = ({ content, theme }) => {
+  const pal = getBlockThemePalette(theme);
+  const items = content
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line) => {
+      if (line.includes('|')) {
+        const [label, value, note] = line.split('|').map((s) => s.trim());
+        return { label: label || '', value: value || label || '', note: note || '' };
+      }
+      const colon = line.match(/^([^:]{1,42}):\s*(.+)$/);
+      if (colon) {
+        return { label: colon[1].trim(), value: colon[2].trim(), note: '' };
+      }
+      return { label: '', value: line, note: '' };
+    })
+    .filter((it) => it.value)
+    .slice(0, 8);
+  if (items.length === 0) return null;
+
+  return (
+    <div className={`my-3 grid gap-2.5 ${items.length >= 3 ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2'}`}>
+      {items.map((item, i) => (
+        <div key={i} className={`border p-3 flex flex-col gap-1 min-w-0 ${pal.card}`}>
+          {item.label && (
+            <span className="text-[10.5px] font-mono uppercase tracking-wider text-slate-400 truncate">
+              {item.label}
+            </span>
+          )}
+          <span className={`text-lg sm:text-xl font-extrabold font-['Space_Grotesk'] leading-tight break-words ${pal.accent}`}>
+            {item.value}
+          </span>
+          {item.note && <span className="text-[11px] text-slate-300 leading-snug break-words">{item.note}</span>}
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const ProsConsBlock: React.FC<{ content: string; theme: ThemeMode }> = ({ content, theme }) => {
+  const pal = getBlockThemePalette(theme);
+  const pros: string[] = [];
+  const cons: string[] = [];
+  let section: 'pros' | 'cons' | null = null;
+
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const norm = line
+      .replace(/^\*+|\*+$/g, '')
+      .replace(/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\s]+/gu, '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+    if (/^(?:\+\s*)?(?:pros?|vantagens?|pontos?\s+positivos?):?$/.test(norm)) {
+      section = 'pros';
+      continue;
+    }
+    if (/^(?:-\s*)?(?:contras?|desvantagens?|pontos?\s+negativos?):?$/.test(norm)) {
+      section = 'cons';
+      continue;
+    }
+    if (/^(?:pro|vantagem|\+)\s*[:\-]\s*/i.test(norm)) {
+      pros.push(line.replace(/^(?:\*\*?)?(?:pr[oó]|vantagem|\+)\s*[:\-]\s*(?:\*\*?)?/i, '').trim());
+    } else if (/^(?:contra|desvantagem|-)\s*[:\-]\s*/i.test(norm)) {
+      cons.push(line.replace(/^(?:\*\*?)?(?:contra|desvantagem|-)\s*[:\-]\s*(?:\*\*?)?/i, '').trim());
+    } else {
+      const cleaned = line.replace(/^[-*•+]\s*/, '');
+      if (section === 'cons') cons.push(cleaned);
+      else pros.push(cleaned);
+    }
+  }
+  if (pros.length === 0 && cons.length === 0) return null;
+
+  return (
+    <div className="my-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      <div className={`border p-3.5 min-w-0 ${pal.card} !border-emerald-500/35`}>
+        <div className="flex items-center gap-1.5 text-emerald-300 font-mono text-xs font-bold uppercase tracking-wider mb-2">
+          <ThumbsUp className="w-3.5 h-3.5 shrink-0" />
+          <span>Prós</span>
+        </div>
+        <div className="space-y-1.5 text-[13px] text-emerald-50/95">
+          {pros.map((p, i) => (
+            <div key={i} className="flex items-start gap-2">
+              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-1" />
+              <span className="min-w-0 break-words">{parseInline(p)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className={`border p-3.5 min-w-0 ${pal.card} !border-rose-500/35`}>
+        <div className="flex items-center gap-1.5 text-rose-300 font-mono text-xs font-bold uppercase tracking-wider mb-2">
+          <ThumbsDown className="w-3.5 h-3.5 shrink-0" />
+          <span>Contras</span>
+        </div>
+        <div className="space-y-1.5 text-[13px] text-rose-50/95">
+          {cons.map((c, i) => (
+            <div key={i} className="flex items-start gap-2">
+              <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-1" />
+              <span className="min-w-0 break-words">{parseInline(c)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const TimelineStepsBlock: React.FC<{ content: string; theme: ThemeMode }> = ({ content, theme }) => {
+  const pal = getBlockThemePalette(theme);
+  const steps = content
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line, idx) => {
+      const cleaned = line.replace(/^[-*•]\s*/, '').replace(/^\d+[.)]\s*/, '');
+      if (cleaned.includes('|')) {
+        const [badge, title, desc] = cleaned.split('|').map((s) => s.trim());
+        return { badge: badge || String(idx + 1), title: title || '', desc: desc || '' };
+      }
+      const colon = cleaned.match(/^([^:]{1,40}):\s*(.+)$/);
+      if (colon) {
+        return { badge: String(idx + 1), title: colon[1].trim(), desc: colon[2].trim() };
+      }
+      return { badge: String(idx + 1), title: cleaned, desc: '' };
+    })
+    .slice(0, 12);
+  if (steps.length === 0) return null;
+
+  return (
+    <div className={`my-3 border p-3.5 ${pal.card}`}>
+      <div className="space-y-0">
+        {steps.map((s, i) => (
+          <div key={i} className="flex items-stretch gap-3">
+            <div className="flex flex-col items-center shrink-0">
+              <span className={`min-w-6 h-6 px-1.5 rounded-full border flex items-center justify-center text-[10.5px] font-mono font-bold ${pal.badge}`}>
+                {s.badge}
+              </span>
+              {i < steps.length - 1 && <span className={`w-[1.5px] flex-1 my-1 opacity-45 ${pal.accentBg}`} />}
+            </div>
+            <div className={`${i < steps.length - 1 ? 'pb-3' : 'pb-0.5'} flex-1 min-w-0`}>
+              {s.title && <div className="font-semibold text-white text-[13.5px] leading-snug break-words">{parseInline(s.title)}</div>}
+              {s.desc && <div className="text-[12.5px] text-slate-300 leading-relaxed mt-0.5 break-words">{parseInline(s.desc)}</div>}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+const ProgressBarsBlock: React.FC<{ content: string; theme: ThemeMode }> = ({ content, theme }) => {
+  const pal = getBlockThemePalette(theme);
+  const bars = content
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line) => {
+      if (line.includes('|')) {
+        const [label, rawPct, note] = line.split('|').map((s) => s.trim());
+        const num = Math.max(0, Math.min(100, parseFloat(String(rawPct || '0').replace(',', '.')) || 0));
+        return { label: label || '', pct: num, note: note || '' };
+      }
+      const m = line.match(/^(.+?):\s*(\d{1,3}(?:[.,]\d+)?)\s*%?(?:\s*[-—]\s*(.*))?$/);
+      if (m) {
+        const num = Math.max(0, Math.min(100, parseFloat(m[2].replace(',', '.')) || 0));
+        return { label: m[1].trim(), pct: num, note: (m[3] || '').trim() };
+      }
+      return null;
+    })
+    .filter((b): b is { label: string; pct: number; note: string } => Boolean(b))
+    .slice(0, 10);
+  if (bars.length === 0) return null;
+
+  return (
+    <div className={`my-3 border p-3.5 space-y-2.5 ${pal.card}`}>
+      {bars.map((b, i) => (
+        <div key={i} className="space-y-1">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-medium text-slate-100 truncate">{parseInline(b.label)}</span>
+            <span className={`font-mono font-bold shrink-0 ${pal.accent}`}>{Math.round(b.pct)}%</span>
+          </div>
+          <div className="h-2 w-full rounded-full bg-white/[0.08] overflow-hidden">
+            <div
+              className={`h-full rounded-full bg-gradient-to-r transition-all duration-500 ${pal.bar}`}
+              style={{ width: `${b.pct}%` }}
+            />
+          </div>
+          {b.note && <div className="text-[11px] text-slate-400 break-words">{parseInline(b.note)}</div>}
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const CollapsibleBlock: React.FC<{ content: string; theme: ThemeMode }> = ({ content, theme }) => {
+  const [open, setOpen] = useState(false);
+  const pal = getBlockThemePalette(theme);
+  const lines = content.replace(/^\r?\n/, '').split('\n');
+  const title = (lines[0] || 'Ver detalhes').replace(/^#+\s*/, '').trim();
+  const body = lines.slice(1).join('\n').trim();
+
+  return (
+    <div className={`my-2.5 border overflow-hidden ${pal.card}`}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[13px] font-semibold cursor-pointer transition-colors ${pal.header}`}
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <Sparkles className={`w-3.5 h-3.5 shrink-0 ${pal.accent}`} />
+          <span className="truncate">{title}</span>
+        </span>
+        <ChevronDown className={`w-4 h-4 shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && body && (
+        <div className="px-4 py-3 text-[13px] text-slate-200 leading-relaxed">
+          <FormattedText text={body} theme={theme} />
+        </div>
+      )}
+    </div>
+  );
+};
+
+const HighlightQuoteBlock: React.FC<{ content: string; theme: ThemeMode }> = ({ content, theme }) => {
+  const [copied, setCopied] = useState(false);
+  const pal = getBlockThemePalette(theme);
+  const clean = content.replace(/^\r?\n/, '').trimEnd();
+
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(clean);
+    if (ok) {
+      cyberAudio.playCopy();
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    }
+  };
+
+  return (
+    <div className={`my-3 border p-4 relative flex items-start gap-3 ${pal.card}`}>
+      <Quote className={`w-5 h-5 shrink-0 mt-0.5 opacity-80 ${pal.accent}`} />
+      <div className="flex-1 min-w-0 font-['Lora',Georgia,serif] italic text-slate-100 leading-relaxed whitespace-pre-wrap break-words">
+        {parseInline(clean)}
+      </div>
+      <button
+        type="button"
+        onClick={handleCopy}
+        className={`px-2 py-1 rounded-md border text-[10.5px] font-mono shrink-0 cursor-pointer transition-colors ${pal.btn}`}
+        title="Copiar destaque"
+      >
+        {copied ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
+      </button>
+    </div>
+  );
+};
+
+const RichTableBlock: React.FC<{
+  headers: string[];
+  rows: string[][];
+  theme: ThemeMode;
+}> = ({ headers, rows, theme }) => {
+  const [copied, setCopied] = useState(false);
+  const pal = getBlockThemePalette(theme);
+
+  const handleCopyTable = async () => {
+    const tsv = [headers, ...rows].map((r) => r.join('\t')).join('\n');
+    const ok = await copyTextToClipboard(tsv);
+    if (ok) {
+      cyberAudio.playCopy();
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    }
+  };
+
+  return (
+    <div className={`my-3.5 w-full max-w-full overflow-hidden border ${pal.card}`}>
+      <div className={`flex items-center justify-between gap-2 px-3 py-1.5 border-b text-[10.5px] font-mono ${pal.header}`}>
+        <span className="inline-flex items-center gap-1.5 opacity-90">
+          <TrendingUp className="w-3 h-3" />
+          Tabela ({rows.length} {rows.length === 1 ? 'linha' : 'linhas'})
+        </span>
+        <button
+          type="button"
+          onClick={handleCopyTable}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] cursor-pointer transition-colors ${pal.btn}`}
+          title="Copiar tabela para Excel ou planilhas"
+        >
+          {copied ? (
+            <>
+              <Check className="w-2.5 h-2.5 text-emerald-300" />
+              <span>Copiada</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-2.5 h-2.5" />
+              <span>Copiar</span>
+            </>
+          )}
+        </button>
+      </div>
+      <div className="w-full overflow-x-auto">
+        <table className="w-full table-auto text-left text-xs sm:text-[13px] font-sans border-collapse">
+          <thead>
+            <tr className={`border-b font-semibold font-mono ${pal.header}`}>
+              {headers.map((h, hIdx) => (
+                <th key={hIdx} className="px-3.5 py-2.5 break-words tracking-wide">
+                  {parseInline(h)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className={`divide-y ${pal.border}`}>
+            {rows.map((row, rIdx) => (
+              <tr key={rIdx} className={`transition-colors odd:bg-transparent ${pal.rowEven} ${pal.rowHover}`}>
+                {headers.map((_, cIdx) => (
+                  <td key={cIdx} className="px-3.5 py-2.5 text-slate-200 break-words align-top">
+                    {parseInline(row[cIdx] ?? '')}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
     </div>
   );
@@ -725,9 +1235,39 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ code, language, theme = 'cyber' }
 
 interface FormattedTextProps {
   text: string;
+  theme?: ThemeMode;
 }
 
-const FormattedText: React.FC<FormattedTextProps> = ({ text }) => {
+function splitMarkdownTableRow(rowLine: string): string[] {
+  let clean = rowLine.trim();
+  if (clean.startsWith('|')) clean = clean.slice(1);
+  if (clean.endsWith('|') && !clean.endsWith('\\|')) clean = clean.slice(0, -1);
+  const cells: string[] = [];
+  let buf = '';
+  for (let i = 0; i < clean.length; i++) {
+    if (clean[i] === '\\' && clean[i + 1] === '|') {
+      buf += '|';
+      i++;
+    } else if (clean[i] === '|') {
+      cells.push(buf.trim());
+      buf = '';
+    } else {
+      buf += clean[i];
+    }
+  }
+  cells.push(buf.trim());
+  return cells;
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|') || !/[-–—]/.test(trimmed)) return false;
+  const cells = splitMarkdownTableRow(trimmed);
+  return cells.length >= 2 && cells.every((c) => /^:?[-–—]+:?$/.test(c.trim()));
+}
+
+const FormattedText: React.FC<FormattedTextProps> = ({ text, theme = 'cyber' }) => {
+  const pal = getBlockThemePalette(theme);
   const lines = text.split('\n');
   const elements: React.ReactNode[] = [];
   let idx = 0;
@@ -743,79 +1283,28 @@ const FormattedText: React.FC<FormattedTextProps> = ({ text }) => {
     }
 
     if (/^(\*\*\*|---|___)$/.test(trimmed)) {
-      elements.push(
-        <div
-          key={`hr-${idx}`}
-          className="my-3.5 border-t border-cyan-500/30 shadow-[0_0_8px_rgba(6,182,212,0.2)]"
-        />
-      );
+      elements.push(<div key={`hr-${idx}`} className={`my-3.5 border-t ${pal.divider}`} />);
       idx++;
       continue;
     }
 
-    // Markdown Table Detection
-    if (trimmed.startsWith('|') && trimmed.endsWith('|') && idx + 1 < lines.length) {
-      const nextLineTrimmed = lines[idx + 1].trim();
-      if (nextLineTrimmed.startsWith('|') && /^[|\s:-]+$/.test(nextLineTrimmed)) {
-        const tableLines: string[] = [];
-        let tIdx = idx;
-        while (
-          tIdx < lines.length &&
-          lines[tIdx].trim().startsWith('|') &&
-          lines[tIdx].trim().endsWith('|')
-        ) {
-          tableLines.push(lines[tIdx].trim());
+    // Markdown Table Detection (works with OR without outer pipes!)
+    if (trimmed.includes('|') && idx + 1 < lines.length && isTableSeparatorLine(lines[idx + 1])) {
+      const headers = splitMarkdownTableRow(trimmed);
+      if (headers.length >= 2) {
+        const rows: string[][] = [];
+        let tIdx = idx + 2;
+        while (tIdx < lines.length) {
+          const rowTrimmed = lines[tIdx].trim();
+          if (!rowTrimmed || !rowTrimmed.includes('|')) break;
+          rows.push(splitMarkdownTableRow(rowTrimmed));
           tIdx++;
         }
-
-        if (tableLines.length >= 2) {
-          const headers = tableLines[0]
-            .split('|')
-            .slice(1, -1)
-            .map((h) => h.trim());
-          const rows = tableLines.slice(2).map((row) =>
-            row
-              .split('|')
-              .slice(1, -1)
-              .map((cell) => cell.trim())
-          );
-
-          elements.push(
-            <div
-              key={`table-${idx}`}
-              className="my-3.5 w-full max-w-full overflow-x-auto rounded-2xl border border-cyan-500/35 bg-gradient-to-b from-[#061224] to-[#040a16] shadow-[0_0_18px_rgba(6,182,212,0.1)]"
-            >
-              <table className="w-full table-auto text-left text-xs sm:text-[13px] font-sans border-collapse">
-                <thead>
-                  <tr className="bg-[#0a1e3b] border-b border-cyan-400/35 text-cyan-200 font-semibold font-mono">
-                    {headers.map((h, hIdx) => (
-                      <th key={hIdx} className="px-3.5 py-2.5 break-words tracking-wide">
-                        {parseInline(h)}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-cyan-500/15">
-                  {rows.map((row, rIdx) => (
-                    <tr
-                      key={rIdx}
-                      className="hover:bg-cyan-950/35 transition-colors odd:bg-transparent even:bg-cyan-950/15"
-                    >
-                      {row.map((cell, cIdx) => (
-                        <td key={cIdx} className="px-3.5 py-2.5 text-slate-200 break-words align-top">
-                          {parseInline(cell)}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          );
-
-          idx = tIdx;
-          continue;
-        }
+        elements.push(
+          <RichTableBlock key={`table-${idx}`} headers={headers} rows={rows} theme={theme} />
+        );
+        idx = tIdx;
+        continue;
       }
     }
 
@@ -824,9 +1313,9 @@ const FormattedText: React.FC<FormattedTextProps> = ({ text }) => {
       elements.push(
         <h3
           key={`h3-${idx}`}
-          className="text-[15px] sm:text-base font-bold text-cyan-200 font-['Space_Grotesk'] tracking-wide mt-3 mb-1 flex items-center gap-2 break-words"
+          className={`text-[15px] sm:text-base font-bold font-['Space_Grotesk'] tracking-wide mt-3 mb-1 flex items-center gap-2 break-words ${pal.accent}`}
         >
-          <span className="inline-block w-1.5 h-3.5 bg-cyan-400 rounded-sm shadow-[0_0_6px_#06b6d4] shrink-0" />
+          <span className={`inline-block w-1.5 h-3.5 rounded-sm shrink-0 ${pal.accentBg}`} />
           <span className="min-w-0">{parseInline(trimmed.substring(4))}</span>
         </h3>
       );
@@ -837,9 +1326,9 @@ const FormattedText: React.FC<FormattedTextProps> = ({ text }) => {
       elements.push(
         <h2
           key={`h2-${idx}`}
-          className="text-base sm:text-lg font-bold text-cyan-100 font-['Space_Grotesk'] tracking-wide mt-3.5 mb-1.5 pb-1 border-b border-cyan-500/25 flex items-center gap-2 break-words"
+          className={`text-base sm:text-lg font-bold text-slate-100 font-['Space_Grotesk'] tracking-wide mt-3.5 mb-1.5 pb-1 border-b flex items-center gap-2 break-words ${pal.divider}`}
         >
-          <span className="inline-block w-2 h-4 bg-gradient-to-b from-cyan-400 to-sky-500 rounded-sm shadow-[0_0_8px_#06b6d4] shrink-0" />
+          <span className={`inline-block w-2 h-4 rounded-sm shrink-0 ${pal.accentBg}`} />
           <span className="min-w-0">{parseInline(trimmed.substring(3))}</span>
         </h2>
       );
@@ -850,9 +1339,9 @@ const FormattedText: React.FC<FormattedTextProps> = ({ text }) => {
       elements.push(
         <h1
           key={`h1-${idx}`}
-          className="text-lg sm:text-xl font-extrabold text-white font-['Space_Grotesk'] tracking-wide mt-4 mb-2 pb-1 border-b border-cyan-500/30 flex items-center gap-2 break-words"
+          className={`text-lg sm:text-xl font-extrabold text-white font-['Space_Grotesk'] tracking-wide mt-4 mb-2 pb-1 border-b flex items-center gap-2 break-words ${pal.divider}`}
         >
-          <span className="inline-block w-2.5 h-5 bg-gradient-to-b from-cyan-400 to-blue-500 rounded-sm shadow-[0_0_10px_#06b6d4] shrink-0" />
+          <span className={`inline-block w-2.5 h-5 rounded-sm shrink-0 ${pal.accentBg}`} />
           <span className="min-w-0">{parseInline(trimmed.substring(2))}</span>
         </h1>
       );
@@ -912,6 +1401,52 @@ const FormattedText: React.FC<FormattedTextProps> = ({ text }) => {
             className="my-2.5 p-3.5 rounded-xl border border-amber-500/40 border-l-4 border-l-amber-400 bg-gradient-to-br from-amber-950/35 to-[#120b03]/90 text-amber-100 text-[13px] sm:text-sm shadow-[0_0_16px_rgba(245,158,11,0.14)] flex items-start gap-2.5 min-w-0"
           >
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            {renderQuoteInner(cleanedLines)}
+          </div>
+        );
+        idx = qIdx;
+        continue;
+      }
+
+      if (
+        combinedLower.startsWith('[!erro]') ||
+        combinedLower.startsWith('[!error]') ||
+        combinedLower.startsWith('[!perigo]') ||
+        combinedLower.startsWith('[!danger]')
+      ) {
+        const cleanedLines = [
+          firstLine.replace(/^\[!(erro|error|perigo|danger)\]\s*/i, ''),
+          ...quoteLines.slice(1),
+        ];
+        elements.push(
+          <div
+            key={`callout-err-${idx}`}
+            className="my-2.5 p-3.5 rounded-xl border border-rose-500/45 border-l-4 border-l-rose-400 bg-gradient-to-br from-rose-950/35 to-[#140407]/90 text-rose-100 text-[13px] sm:text-sm flex items-start gap-2.5 min-w-0"
+          >
+            <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            {renderQuoteInner(cleanedLines)}
+          </div>
+        );
+        idx = qIdx;
+        continue;
+      }
+
+      if (
+        combinedLower.startsWith('[!sucesso]') ||
+        combinedLower.startsWith('[!success]') ||
+        combinedLower.startsWith('[!ok]') ||
+        combinedLower.startsWith('[!concluido]')
+      ) {
+        const cleanedLines = [
+          firstLine.replace(/^\[!(sucesso|success|ok|concluido)\]\s*/i, ''),
+          ...quoteLines.slice(1),
+        ];
+        elements.push(
+          <div
+            key={`callout-ok-${idx}`}
+            className="my-2.5 p-3.5 rounded-xl border border-emerald-500/45 border-l-4 border-l-emerald-400 bg-gradient-to-br from-emerald-950/35 to-[#03120c]/90 text-emerald-100 text-[13px] sm:text-sm flex items-start gap-2.5 min-w-0"
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
             {renderQuoteInner(cleanedLines)}
           </div>
         );
@@ -1051,7 +1586,7 @@ const FormattedText: React.FC<FormattedTextProps> = ({ text }) => {
     if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
       elements.push(
         <div key={`bullet-${idx}`} className="flex items-start gap-2.5 pl-1.5 my-1 min-w-0">
-          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-[0_0_6px_#06b6d4] mt-2 shrink-0" />
+          <span className={`w-1.5 h-1.5 rounded-full mt-2 shrink-0 ${pal.bullet}`} />
           <div className="flex-1 min-w-0 leading-relaxed break-words">
             {parseInline(trimmed.substring(2))}
           </div>
@@ -1066,7 +1601,7 @@ const FormattedText: React.FC<FormattedTextProps> = ({ text }) => {
     if (matchNum) {
       elements.push(
         <div key={`num-${idx}`} className="flex items-start gap-2.5 pl-1.5 my-1 min-w-0">
-          <span className="font-mono text-[11px] font-bold text-cyan-300 bg-cyan-950/90 border border-cyan-500/40 px-1.5 py-0.5 rounded shadow-[0_0_6px_rgba(6,182,212,0.25)] shrink-0">
+          <span className={`font-mono text-[11px] font-bold border px-1.5 py-0.5 rounded shrink-0 ${pal.badge}`}>
             {matchNum[1]}
           </span>
           <div className="flex-1 min-w-0 leading-relaxed break-words">
@@ -1123,45 +1658,154 @@ const CopyableCode: React.FC<{ code: string }> = ({ code }) => {
 
 const HIGHLIGHT_COLOR_CLASSES: Record<string, string> = {
   amarelo:
-    'bg-yellow-300/18 text-yellow-100 border-b-[2px] border-yellow-300/90 shadow-[0_1px_8px_rgba(253,224,71,0.18)]',
+    'bg-yellow-300/20 text-yellow-100 border-b-[2px] border-yellow-300/90 shadow-[0_1px_8px_rgba(253,224,71,0.18)]',
   amber:
-    'bg-yellow-300/18 text-yellow-100 border-b-[2px] border-yellow-300/90 shadow-[0_1px_8px_rgba(253,224,71,0.18)]',
+    'bg-amber-300/20 text-amber-100 border-b-[2px] border-amber-300/90 shadow-[0_1px_8px_rgba(251,191,36,0.18)]',
   yellow:
-    'bg-yellow-300/18 text-yellow-100 border-b-[2px] border-yellow-300/90 shadow-[0_1px_8px_rgba(253,224,71,0.18)]',
+    'bg-yellow-300/20 text-yellow-100 border-b-[2px] border-yellow-300/90 shadow-[0_1px_8px_rgba(253,224,71,0.18)]',
+  dourado:
+    'bg-amber-400/20 text-amber-100 border-b-[2px] border-amber-400/90 shadow-[0_1px_8px_rgba(251,191,36,0.22)]',
+  gold:
+    'bg-amber-400/20 text-amber-100 border-b-[2px] border-amber-400/90 shadow-[0_1px_8px_rgba(251,191,36,0.22)]',
+  ouro:
+    'bg-amber-400/20 text-amber-100 border-b-[2px] border-amber-400/90 shadow-[0_1px_8px_rgba(251,191,36,0.22)]',
   verde:
-    'bg-emerald-400/16 text-emerald-100 border-b-[2px] border-emerald-400/85 shadow-[0_1px_8px_rgba(16,185,129,0.18)]',
+    'bg-emerald-400/18 text-emerald-100 border-b-[2px] border-emerald-400/90 shadow-[0_1px_8px_rgba(16,185,129,0.18)]',
+  green:
+    'bg-emerald-400/18 text-emerald-100 border-b-[2px] border-emerald-400/90 shadow-[0_1px_8px_rgba(16,185,129,0.18)]',
   emerald:
-    'bg-emerald-400/16 text-emerald-100 border-b-[2px] border-emerald-400/85 shadow-[0_1px_8px_rgba(16,185,129,0.18)]',
+    'bg-emerald-400/18 text-emerald-100 border-b-[2px] border-emerald-400/90 shadow-[0_1px_8px_rgba(16,185,129,0.18)]',
+  lima:
+    'bg-lime-400/18 text-lime-100 border-b-[2px] border-lime-400/90 shadow-[0_1px_8px_rgba(163,230,53,0.18)]',
+  lime:
+    'bg-lime-400/18 text-lime-100 border-b-[2px] border-lime-400/90 shadow-[0_1px_8px_rgba(163,230,53,0.18)]',
+  vermelho:
+    'bg-red-500/20 text-red-100 border-b-[2px] border-red-400/90 shadow-[0_1px_8px_rgba(239,68,68,0.22)]',
+  red:
+    'bg-red-500/20 text-red-100 border-b-[2px] border-red-400/90 shadow-[0_1px_8px_rgba(239,68,68,0.22)]',
   roxo:
-    'bg-purple-400/20 text-purple-100 border-b-[2px] border-purple-400/85 shadow-[0_1px_8px_rgba(168,85,247,0.2)]',
+    'bg-purple-400/22 text-purple-100 border-b-[2px] border-purple-400/90 shadow-[0_1px_8px_rgba(168,85,247,0.2)]',
   purple:
-    'bg-purple-400/20 text-purple-100 border-b-[2px] border-purple-400/85 shadow-[0_1px_8px_rgba(168,85,247,0.2)]',
+    'bg-purple-400/22 text-purple-100 border-b-[2px] border-purple-400/90 shadow-[0_1px_8px_rgba(168,85,247,0.2)]',
+  violeta:
+    'bg-violet-400/22 text-violet-100 border-b-[2px] border-violet-400/90 shadow-[0_1px_8px_rgba(139,92,246,0.2)]',
+  violet:
+    'bg-violet-400/22 text-violet-100 border-b-[2px] border-violet-400/90 shadow-[0_1px_8px_rgba(139,92,246,0.2)]',
+  indigo:
+    'bg-indigo-400/22 text-indigo-100 border-b-[2px] border-indigo-400/90 shadow-[0_1px_8px_rgba(99,102,241,0.2)]',
+  anil:
+    'bg-indigo-400/22 text-indigo-100 border-b-[2px] border-indigo-400/90 shadow-[0_1px_8px_rgba(99,102,241,0.2)]',
   rosa:
-    'bg-rose-400/16 text-rose-100 border-b-[2px] border-rose-400/85 shadow-[0_1px_8px_rgba(244,63,94,0.18)]',
+    'bg-rose-400/18 text-rose-100 border-b-[2px] border-rose-400/90 shadow-[0_1px_8px_rgba(244,63,94,0.18)]',
+  pink:
+    'bg-pink-400/20 text-pink-100 border-b-[2px] border-pink-400/90 shadow-[0_1px_8px_rgba(236,72,153,0.2)]',
   rose:
-    'bg-rose-400/16 text-rose-100 border-b-[2px] border-rose-400/85 shadow-[0_1px_8px_rgba(244,63,94,0.18)]',
+    'bg-rose-400/18 text-rose-100 border-b-[2px] border-rose-400/90 shadow-[0_1px_8px_rgba(244,63,94,0.18)]',
+  magenta:
+    'bg-fuchsia-400/20 text-fuchsia-100 border-b-[2px] border-fuchsia-400/90 shadow-[0_1px_8px_rgba(232,121,249,0.2)]',
   azul:
-    'bg-cyan-400/18 text-cyan-100 border-b-[2px] border-cyan-400/85 shadow-[0_1px_8px_rgba(34,211,238,0.2)]',
+    'bg-cyan-400/20 text-cyan-100 border-b-[2px] border-cyan-400/90 shadow-[0_1px_8px_rgba(34,211,238,0.2)]',
+  blue:
+    'bg-sky-400/20 text-sky-100 border-b-[2px] border-sky-400/90 shadow-[0_1px_8px_rgba(56,189,248,0.2)]',
+  ciano:
+    'bg-cyan-400/20 text-cyan-100 border-b-[2px] border-cyan-400/90 shadow-[0_1px_8px_rgba(34,211,238,0.2)]',
   cyan:
-    'bg-cyan-400/18 text-cyan-100 border-b-[2px] border-cyan-400/85 shadow-[0_1px_8px_rgba(34,211,238,0.2)]',
+    'bg-cyan-400/20 text-cyan-100 border-b-[2px] border-cyan-400/90 shadow-[0_1px_8px_rgba(34,211,238,0.2)]',
+  turquesa:
+    'bg-teal-400/20 text-teal-100 border-b-[2px] border-teal-400/90 shadow-[0_1px_8px_rgba(45,212,191,0.2)]',
+  teal:
+    'bg-teal-400/20 text-teal-100 border-b-[2px] border-teal-400/90 shadow-[0_1px_8px_rgba(45,212,191,0.2)]',
   laranja:
-    'bg-orange-400/18 text-orange-100 border-b-[2px] border-orange-400/85 shadow-[0_1px_8px_rgba(251,146,60,0.2)]',
+    'bg-orange-400/20 text-orange-100 border-b-[2px] border-orange-400/90 shadow-[0_1px_8px_rgba(251,146,60,0.2)]',
   orange:
-    'bg-orange-400/18 text-orange-100 border-b-[2px] border-orange-400/85 shadow-[0_1px_8px_rgba(251,146,60,0.2)]',
+    'bg-orange-400/20 text-orange-100 border-b-[2px] border-orange-400/90 shadow-[0_1px_8px_rgba(251,146,60,0.2)]',
+  cinza:
+    'bg-slate-400/20 text-slate-100 border-b-[2px] border-slate-400/80',
+  gray:
+    'bg-slate-400/20 text-slate-100 border-b-[2px] border-slate-400/80',
+  grey:
+    'bg-slate-400/20 text-slate-100 border-b-[2px] border-slate-400/80',
+  prata:
+    'bg-slate-300/20 text-slate-50 border-b-[2px] border-slate-300/85',
+  silver:
+    'bg-slate-300/20 text-slate-50 border-b-[2px] border-slate-300/85',
+  branco:
+    'bg-white/15 text-white border-b-[2px] border-white/75',
+  white:
+    'bg-white/15 text-white border-b-[2px] border-white/75',
 };
+
+const HIGHLIGHT_COLOR_LABELS: Record<string, string> = {
+  amarelo: 'Amarelo',
+  amber: 'Âmbar',
+  yellow: 'Amarelo',
+  dourado: 'Dourado',
+  gold: 'Dourado',
+  ouro: 'Dourado',
+  verde: 'Verde',
+  green: 'Verde',
+  emerald: 'Verde',
+  lima: 'Lima',
+  lime: 'Lima',
+  vermelho: 'Vermelho',
+  red: 'Vermelho',
+  roxo: 'Roxo',
+  purple: 'Roxo',
+  violeta: 'Violeta',
+  violet: 'Violeta',
+  indigo: 'Índigo',
+  anil: 'Anil',
+  rosa: 'Rosa',
+  pink: 'Rosa',
+  rose: 'Rosa',
+  magenta: 'Magenta',
+  azul: 'Azul',
+  blue: 'Azul',
+  ciano: 'Ciano',
+  cyan: 'Ciano',
+  turquesa: 'Turquesa',
+  teal: 'Turquesa',
+  laranja: 'Laranja',
+  orange: 'Laranja',
+  cinza: 'Cinza',
+  gray: 'Cinza',
+  grey: 'Cinza',
+  prata: 'Prata',
+  silver: 'Prata',
+  branco: 'Branco',
+  white: 'Branco',
+};
+
+const COLOR_PREFIX_KEYS = Object.keys(HIGHLIGHT_COLOR_CLASSES).join('|');
+const COLOR_PREFIX_REGEX = new RegExp(
+  `^\\s*(?:\\*\\*(${COLOR_PREFIX_KEYS})(?:\\s*:\\s*\\*\\*|\\*\\*\\s*:)|(${COLOR_PREFIX_KEYS})\\s*:)\\s*([\\s\\S]+?)\\s*$`,
+  'i'
+);
 
 const CopyableMark: React.FC<{ raw: string }> = ({ raw }) => {
   const [copied, setCopied] = useState(false);
-  const colorMatch = raw.match(/^(amarelo|amber|yellow|verde|emerald|roxo|purple|rosa|rose|azul|cyan|laranja|orange):\s*([\s\S]+)$/i);
-  const colorKey = colorMatch ? colorMatch[1].toLowerCase() : 'cyan';
-  const cleanText = colorMatch ? colorMatch[2] : raw;
-  const colorClass = HIGHLIGHT_COLOR_CLASSES[colorKey] || HIGHLIGHT_COLOR_CLASSES.cyan;
+  const trimmedRaw = raw.trim();
+  const normalizedForLookup = trimmedRaw.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const colorMatch = normalizedForLookup.match(COLOR_PREFIX_REGEX);
+  const rawPrefixMatch = trimmedRaw.match(
+    /^\s*(?:\*\*[a-zA-ZÀ-ÿ_-]+(?:\s*:\s*\*\*|\*\*\s*:)|[a-zA-ZÀ-ÿ_-]+\s*:)\s*([\s\S]+?)\s*$/
+  );
+  const matchedColor = colorMatch ? colorMatch[1] || colorMatch[2] : null;
+  const colorKey = matchedColor ? matchedColor.toLowerCase() : 'azul';
+  const cleanText =
+    colorMatch && rawPrefixMatch
+      ? rawPrefixMatch[1].trim()
+      : colorMatch
+      ? colorMatch[3].trim()
+      : trimmedRaw;
+  const colorClass = HIGHLIGHT_COLOR_CLASSES[colorKey] || HIGHLIGHT_COLOR_CLASSES.azul;
+  const plainCopy = cleanText.replace(/\*\*|__|~~|<u>|<\/u>|\*/g, '').trim();
 
   const handleClick = async (e: React.MouseEvent) => {
     const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
     if (sel && sel.trim().length > 0) return;
     e.stopPropagation();
-    const ok = await copyTextToClipboard(cleanText);
+    const ok = await copyTextToClipboard(plainCopy);
     if (ok) {
       cyberAudio.playCopy();
       setCopied(true);
@@ -1172,26 +1816,32 @@ const CopyableMark: React.FC<{ raw: string }> = ({ raw }) => {
   return (
     <mark
       onClick={handleClick}
-      title="Clique para copiar apenas este destaque"
+      title={`Destaque ${HIGHLIGHT_COLOR_LABELS[colorKey] || 'colorido'} — clique para copiar`}
       className={`${colorClass} font-semibold px-1.5 py-0.5 rounded mx-0.5 inline cursor-pointer hover:brightness-110 transition-all`}
     >
-      {cleanText}
-      {copied && (
-        <Check className="w-3 h-3 text-emerald-300 inline ml-1 align-middle" />
-      )}
+      {parseInline(cleanText, 1)}
+      {copied && <Check className="w-3 h-3 text-emerald-300 inline ml-1 align-middle" />}
     </mark>
   );
 };
 
-function parseInline(text: string): React.ReactNode[] {
+function parseInline(text: string, depth = 0): React.ReactNode[] {
+  if (!text) return [];
+  if (depth > 4) return [text];
+
   const parts: React.ReactNode[] = [];
   let remaining = text;
   let keyIndex = 0;
 
   const pattern =
-    /(`[^`]+`|==[^=]+==|\*\*[^*]+\*\*|__[^_]+__|<u>[\s\S]+?<\/u>|~~[^~]+~~|\*[^*]+\*|\[[^\]]+\]\([^)]+\)|\[(DESTAQUE|IMPORTANTE|ATENÇÃO|DICA|NOTA|CRÍTICO|RESULTADO|ESSENCIAL|EXEMPLO|RESUMO)\])/;
+    /(`[^`\n]+`|==[^=\n]+==|\*\*[^\n]+?\*\*|__[^\n]+?__|<u>[^\n]+?<\/u>|~~[^\n]+?~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\[[^\]\n]+\]\([^)\n]+\)|\[(DESTAQUE|IMPORTANTE|ATENÇÃO|DICA|NOTA|CRÍTICO|RESULTADO|ESSENCIAL|EXEMPLO|RESUMO|SUCESSO|NOVO|ATUAL)\])/;
 
+  let safetyIterations = 0;
   while (remaining.length > 0) {
+    if (++safetyIterations > 300) {
+      parts.push(remaining);
+      break;
+    }
     const match = remaining.match(pattern);
     if (!match || match.index === undefined) {
       parts.push(remaining);
@@ -1217,7 +1867,7 @@ function parseInline(text: string): React.ReactNode[] {
           key={keyIndex++}
           className="font-bold text-white tracking-[0.01em] drop-shadow-[0_0_8px_rgba(255,255,255,0.16)]"
         >
-          {boldText}
+          {parseInline(boldText, depth + 1)}
         </strong>
       );
     } else if (
@@ -1232,21 +1882,21 @@ function parseInline(text: string): React.ReactNode[] {
           key={keyIndex++}
           className="underline decoration-2 decoration-cyan-400/80 underline-offset-4 text-white font-medium"
         >
-          {underlinedText}
+          {parseInline(underlinedText, depth + 1)}
         </span>
       );
     } else if (matchedStr.startsWith('~~') && matchedStr.endsWith('~~')) {
       const strikeText = matchedStr.slice(2, -2);
       parts.push(
         <span key={keyIndex++} className="line-through text-slate-500 opacity-75">
-          {strikeText}
+          {parseInline(strikeText, depth + 1)}
         </span>
       );
     } else if (matchedStr.startsWith('*') && matchedStr.endsWith('*')) {
       const italicText = matchedStr.slice(1, -1);
       parts.push(
         <em key={keyIndex++} className="italic text-slate-300">
-          {italicText}
+          {parseInline(italicText, depth + 1)}
         </em>
       );
     } else if (matchedStr.startsWith('[') && !matchedStr.includes('](')) {
@@ -1254,11 +1904,11 @@ function parseInline(text: string): React.ReactNode[] {
       let badgeStyle = 'bg-cyan-950/80 border-cyan-500/40 text-cyan-300';
       if (badgeText.includes('ATENÇÃO') || badgeText.includes('CRÍTICO')) {
         badgeStyle = 'bg-rose-950/80 border-rose-500/40 text-rose-300';
-      } else if (badgeText.includes('DICA') || badgeText.includes('RESULTADO')) {
+      } else if (badgeText.includes('DICA') || badgeText.includes('RESULTADO') || badgeText.includes('SUCESSO')) {
         badgeStyle = 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300';
-      } else if (badgeText.includes('DESTAQUE')) {
+      } else if (badgeText.includes('DESTAQUE') || badgeText.includes('NOVO')) {
         badgeStyle = 'bg-amber-950/80 border-amber-500/40 text-amber-300';
-      } else if (badgeText.includes('ESSENCIAL') || badgeText.includes('EXEMPLO')) {
+      } else if (badgeText.includes('ESSENCIAL') || badgeText.includes('EXEMPLO') || badgeText.includes('ATUAL')) {
         badgeStyle = 'bg-purple-950/80 border-purple-500/40 text-purple-300';
       }
 
@@ -1275,16 +1925,17 @@ function parseInline(text: string): React.ReactNode[] {
       if (linkMatch) {
         const linkText = linkMatch[1];
         const linkUrl = linkMatch[2];
+        const safeHref = /^https?:\/\//i.test(linkUrl) || linkUrl.startsWith('/') ? linkUrl : '#';
         parts.push(
           <a
             key={keyIndex++}
-            href={linkUrl}
-            target="_blank"
+            href={safeHref}
+            target={safeHref.startsWith('http') ? '_blank' : undefined}
             rel="noopener noreferrer"
             className="inline items-center gap-0.5 text-cyan-400 hover:text-cyan-300 underline underline-offset-2 decoration-cyan-500/50 hover:decoration-cyan-400 font-medium break-words [overflow-wrap:anywhere]"
           >
             {linkText}
-            <ExternalLink className="w-3 h-3 inline ml-0.5 opacity-70" />
+            {safeHref.startsWith('http') && <ExternalLink className="w-3 h-3 inline ml-0.5 opacity-70" />}
           </a>
         );
       } else {
@@ -1308,51 +1959,94 @@ function parseMarkdown(
     language?: string;
     isIncomplete?: boolean;
   }> = [];
-  const codeBlockRegex = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
+
+  // Normalize stray literal "\n" immediately after an opening copy fence (e.g. ```copiar\nTexto)
+  const normalized = content.replace(
+    /```([a-zA-ZÀ-ÿ0-9_-]{2,20})\\n([\s\S]*?)```/g,
+    '```$1\n$2```'
+  );
+
+  // Supports:
+  // 1) Multi-line fenced blocks (allowing optional trailing spaces & accents on tag)
+  // 2) Single-line fenced copy/code blocks like ```copiar texto curto ```
+  const codeBlockRegex = /```([^\r\n`]*?)(?:\r?\n([\s\S]*?)|[ \t]+([^\r\n`]+?))```/g;
 
   let lastIndex = 0;
   let match;
 
-  while ((match = codeBlockRegex.exec(content)) !== null) {
+  while ((match = codeBlockRegex.exec(normalized)) !== null) {
     if (match.index > lastIndex) {
       result.push({
         type: 'text',
-        content: content.substring(lastIndex, match.index),
+        content: normalized.substring(lastIndex, match.index),
       });
     }
 
+    const body = match[2] !== undefined ? match[2] : match[3] || '';
     result.push({
       type: 'code',
-      language: match[1] || 'code',
-      content: match[2].trimEnd(),
+      language: (match[1] || 'code').trim() || 'code',
+      content: body.trimEnd(),
     });
 
     lastIndex = match.index + match[0].length;
   }
 
-  if (lastIndex < content.length) {
-    const tail = content.substring(lastIndex);
-    if (isStreaming) {
-      const openFenceMatch = tail.match(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*)$/);
-      if (openFenceMatch && openFenceMatch.index !== undefined) {
-        const beforeFence = tail.substring(0, openFenceMatch.index);
+  if (lastIndex < normalized.length) {
+    const tail = normalized.substring(lastIndex);
+
+    // Handle unclosed trailing fenced block BOTH while streaming AND if finished message omitted closing ```
+    const openFenceWithBody = tail.match(/```([^\r\n`]*)\r?\n([\s\S]*)$/);
+    if (openFenceWithBody && openFenceWithBody.index !== undefined) {
+      const tag = normalizeBlockTag(openFenceWithBody[1] || 'code');
+      const hasKnownTag = Boolean(
+        COPYABLE_BLOCK_LABELS[tag] ||
+          ['poll', 'enquete', 'reminder', 'lembrete', 'checklist', 'metricas', 'kpi', 'kpis', 'stats', 'indicadores', 'proscontras', 'pros-contras', 'comparacao', 'passos', 'timeline', 'etapas', 'cronologia', 'progresso', 'barras', 'notas', 'avaliacoes', 'detalhes', 'spoiler', 'acordeao', 'faq', 'destaque', 'citacao', 'quote', 'file', 'arquivo', 'relatorio', 'agent', 'agente', 'tarefa'].includes(tag)
+      );
+      if (isStreaming || hasKnownTag || openFenceWithBody[2].trim().length > 0) {
+        const beforeFence = tail.substring(0, openFenceWithBody.index);
         if (beforeFence) {
           result.push({ type: 'text', content: beforeFence });
         }
         result.push({
           type: 'code',
-          language: openFenceMatch[1] || 'code',
-          content: openFenceMatch[2],
-          isIncomplete: true,
+          language: (openFenceWithBody[1] || 'code').trim() || 'code',
+          content: openFenceWithBody[2].trimEnd(),
+          isIncomplete: isStreaming,
         });
         return result;
       }
     }
 
-    result.push({
-      type: 'text',
-      content: tail,
-    });
+    // While streaming, hide a bare incomplete opening fence like "```Copiar" before newline arrives
+    if (isStreaming) {
+      const bareOpeningFence = tail.match(/```([^\r\n`]*)$/);
+      if (bareOpeningFence && bareOpeningFence.index !== undefined) {
+        const beforeFence = tail.substring(0, bareOpeningFence.index);
+        if (beforeFence) {
+          result.push({ type: 'text', content: beforeFence });
+        }
+        const tag = normalizeBlockTag(bareOpeningFence[1] || 'copiar');
+        if (COPYABLE_BLOCK_LABELS[tag] || !tag) {
+          result.push({
+            type: 'code',
+            language: tag || 'copiar',
+            content: '',
+            isIncomplete: true,
+          });
+        }
+        return result;
+      }
+    }
+
+    // Strip any dangling solitary "```Copiar" token with no content at end of finished message
+    const cleanedTail = tail.replace(/^\s*```[a-zA-ZÀ-ÿ0-9_-]*:?\s*$/gm, '');
+    if (cleanedTail.trim().length > 0 || cleanedTail.length > 0) {
+      result.push({
+        type: 'text',
+        content: cleanedTail,
+      });
+    }
   }
 
   return result;

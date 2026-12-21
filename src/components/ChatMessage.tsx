@@ -52,6 +52,7 @@ interface ChatMessageProps {
   onFeedback?: (messageId: string, feedback: 'like' | 'dislike' | null) => void;
   onPollVote?: (question: string, option: string) => void;
   onAddReminder?: (input: { title: string; dueAt?: number | null; notes?: string }) => void;
+  onSaveMemory?: (note: string, kind?: 'permanent' | 'temporary') => void;
   onQuickFollowUp?: (prompt: string) => void;
   onStudyMessage?: (content: string) => void;
   reminders?: Reminder[];
@@ -75,7 +76,7 @@ function computeReadingMeta(text: string): { words: number; minutes: number } {
 
 function cleanSpeechClientFallback(text: string): string {
   return text
-    .replace(/```(?:copiar|copy|bloco|resposta|texto|text|txt|plain|mensagem|email|prompt|resumo|legenda|bio|formula)\r?\n([\s\S]*?)```/gi, ' $1 ')
+    .replace(/```(?:copiar|copy|bloco|poema|poem|verso|versos|carta|letra|musica|redacao|discurso|frase|frases|roteiro|post|tweet|whatsapp|zap|resposta|texto|text|txt|plain|mensagem|email|e-mail|prompt|resumo|legenda|bio|formula|lista)\r?\n([\s\S]*?)```/gi, ' $1 ')
     .replace(/```[\s\S]*?```/g, ' Código exibido na tela. ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/https?:\/\/[^\s)]+/g, '')
@@ -101,6 +102,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
   onFeedback,
   onPollVote,
   onAddReminder,
+  onSaveMemory,
   onQuickFollowUp,
   onStudyMessage,
   reminders = [],
@@ -888,6 +890,8 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                   content={message.content}
                   onPollVote={onPollVote}
                   onAddReminder={onAddReminder}
+                  onSaveMemory={onSaveMemory}
+                  onRunFollowup={onQuickFollowUp}
                   reminders={reminders}
                   isBusy={isBusy}
                   isStreaming={isStreaming}
@@ -907,6 +911,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                 <GroundingSources
                   sources={message.groundingSources}
                   queries={message.searchQueries}
+                  verification={message.verification}
                 />
               )}
             </>
@@ -1095,8 +1100,17 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                   </button>
                 </div>
 
-                <span className={`text-[10px] tracking-wider hidden lg:inline ${protocolTextClass}`}>
-                  NEXUS OK
+                <span
+                  className={`text-[10px] tracking-wider hidden lg:inline ${protocolTextClass}`}
+                  title={
+                    message.modelMeta?.failoverUsed
+                      ? `Resposta via ${message.modelMeta.providerLabel || message.modelMeta.provider} (${message.modelMeta.model})${message.modelMeta.failoverReason ? ` • ${message.modelMeta.failoverReason}` : ''}`
+                      : undefined
+                  }
+                >
+                  {message.modelMeta?.failoverUsed
+                    ? `ALT · ${message.modelMeta.providerLabel || message.modelMeta.model}`
+                    : 'NEXUS OK'}
                 </span>
               </div>
             </div>

@@ -87,6 +87,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [newLike, setNewLike] = useState('');
   const [newDislike, setNewDislike] = useState('');
   const [editingName, setEditingName] = useState(userProfile.name || '');
+  const [editingNoteIdx, setEditingNoteIdx] = useState<number | null>(null);
+  const [editingNoteText, setEditingNoteText] = useState('');
+  const [newMemoryText, setNewMemoryText] = useState('');
+  const [newMemoryKind, setNewMemoryKind] = useState<'permanent' | 'temporary'>('permanent');
   const [previewingVoice, setPreviewingVoice] = useState<AiVoiceId | null>(null);
   const previewAudioRef = React.useRef<HTMLAudioElement | null>(null);
   const previewBlobUrlRef = React.useRef<string | null>(null);
@@ -583,11 +587,98 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </div>
         </div>
 
-        {/* Learned Notes */}
+        {/* Learned Notes (View, Add, Edit, Permanent/Temporary, Delete) */}
         <div className="space-y-2 p-3 rounded-xl bg-black/30 border border-white/10">
-          <div className="flex items-center gap-1.5 text-xs font-mono text-slate-300 font-semibold">
-            <Brain className={`w-3.5 h-3.5 ${colors.accent}`} />
-            <span>Memórias aprendidas ({userProfile.notes.length})</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-mono text-slate-300 font-semibold">
+              <Brain className={`w-3.5 h-3.5 ${colors.accent}`} />
+              <span>Memórias aprendidas ({userProfile.notes.length})</span>
+            </div>
+            {userProfile.notes.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  cyberAudio.playDelete();
+                  onUpdateProfile((prev) => ({
+                    ...prev,
+                    notes: [],
+                    memoryMeta: {},
+                  }));
+                }}
+                className="text-[10px] font-mono text-slate-500 hover:text-rose-400 cursor-pointer"
+                title="Limpar todas as memórias aprendidas"
+              >
+                Limpar
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={newMemoryText}
+              onChange={(e) => setNewMemoryText(e.target.value)}
+              placeholder="Adicionar memória..."
+              maxLength={140}
+              className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-black/40 border border-white/10 text-[11px] font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-400/50"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && newMemoryText.trim()) {
+                  e.preventDefault();
+                  const clean = newMemoryText.trim().slice(0, 140);
+                  cyberAudio.playClick();
+                  onUpdateProfile((prev) => ({
+                    ...prev,
+                    notes: [clean, ...prev.notes.filter((n) => n !== clean)].slice(0, 50),
+                    memoryMeta: {
+                      ...(prev.memoryMeta || {}),
+                      [clean]: {
+                        kind: newMemoryKind,
+                        updatedAt: Date.now(),
+                        expiresAt: newMemoryKind === 'temporary' ? Date.now() + 7 * 24 * 60 * 60 * 1000 : null,
+                      },
+                    },
+                  }));
+                  setNewMemoryText('');
+                }
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => setNewMemoryKind((k) => (k === 'permanent' ? 'temporary' : 'permanent'))}
+              className={`px-2 py-1 rounded-lg text-[10px] font-mono border shrink-0 cursor-pointer ${
+                newMemoryKind === 'temporary'
+                  ? 'border-amber-400/40 bg-amber-500/15 text-amber-200'
+                  : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+              }`}
+              title="Alternar entre permanente e temporária (7 dias)"
+            >
+              {newMemoryKind === 'temporary' ? 'Temp' : 'Perm'}
+            </button>
+            <button
+              type="button"
+              disabled={!newMemoryText.trim()}
+              onClick={() => {
+                const clean = newMemoryText.trim().slice(0, 140);
+                if (!clean) return;
+                cyberAudio.playClick();
+                onUpdateProfile((prev) => ({
+                  ...prev,
+                  notes: [clean, ...prev.notes.filter((n) => n !== clean)].slice(0, 50),
+                  memoryMeta: {
+                    ...(prev.memoryMeta || {}),
+                    [clean]: {
+                      kind: newMemoryKind,
+                      updatedAt: Date.now(),
+                      expiresAt: newMemoryKind === 'temporary' ? Date.now() + 7 * 24 * 60 * 60 * 1000 : null,
+                    },
+                  },
+                }));
+                setNewMemoryText('');
+              }}
+              className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/35 text-[10px] font-mono text-cyan-200 disabled:opacity-40 shrink-0 cursor-pointer"
+            >
+              Salvar
+            </button>
           </div>
 
           {userProfile.notes.length === 0 ? (
@@ -595,29 +686,109 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               Converse naturalmente comigo! Tudo que você contar sobre você ficará salvo aqui.
             </p>
           ) : (
-            <div className="max-h-32 overflow-y-auto space-y-1 pr-1 scrollbar-thin">
-              {userProfile.notes.map((note, idx) => (
-                <div
-                  key={idx}
-                  className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-mono text-slate-300"
-                >
-                  <span className="truncate">{note}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      cyberAudio.playDelete();
-                      onUpdateProfile((prev) => ({
-                        ...prev,
-                        notes: prev.notes.filter((_, i) => i !== idx),
-                      }));
-                    }}
-                    className="text-slate-500 hover:text-rose-400 shrink-0"
-                    title="Remover memória"
+            <div className="max-h-40 overflow-y-auto space-y-1 pr-1 scrollbar-thin">
+              {userProfile.notes.map((note, idx) => {
+                const isTemp = userProfile.memoryMeta?.[note]?.kind === 'temporary';
+                const isEditing = editingNoteIdx === idx;
+                return (
+                  <div
+                    key={`${idx}-${note.slice(0, 18)}`}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-mono text-slate-300"
                   >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
-                </div>
-              ))}
+                    {isEditing ? (
+                      <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                        <input
+                          type="text"
+                          value={editingNoteText}
+                          onChange={(e) => setEditingNoteText(e.target.value)}
+                          maxLength={140}
+                          autoFocus
+                          className="flex-1 min-w-0 px-1.5 py-0.5 rounded bg-black/50 border border-cyan-400/40 text-[11px] text-white focus:outline-none"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && editingNoteText.trim()) {
+                              const nextText = editingNoteText.trim().slice(0, 140);
+                              cyberAudio.playClick();
+                              onUpdateProfile((prev) => {
+                                const oldNote = prev.notes[idx];
+                                const nextNotes = prev.notes.map((n, i) => (i === idx ? nextText : n));
+                                const nextMeta = { ...(prev.memoryMeta || {}) };
+                                if (oldNote && nextMeta[oldNote]) {
+                                  nextMeta[nextText] = { ...nextMeta[oldNote], updatedAt: Date.now() };
+                                  if (oldNote !== nextText) delete nextMeta[oldNote];
+                                }
+                                return { ...prev, notes: nextNotes, memoryMeta: nextMeta };
+                              });
+                              setEditingNoteIdx(null);
+                            } else if (e.key === 'Escape') {
+                              setEditingNoteIdx(null);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextText = editingNoteText.trim().slice(0, 140);
+                            if (!nextText) return;
+                            cyberAudio.playClick();
+                            onUpdateProfile((prev) => {
+                              const oldNote = prev.notes[idx];
+                              const nextNotes = prev.notes.map((n, i) => (i === idx ? nextText : n));
+                              const nextMeta = { ...(prev.memoryMeta || {}) };
+                              if (oldNote && nextMeta[oldNote]) {
+                                nextMeta[nextText] = { ...nextMeta[oldNote], updatedAt: Date.now() };
+                                if (oldNote !== nextText) delete nextMeta[oldNote];
+                              }
+                              return { ...prev, notes: nextNotes, memoryMeta: nextMeta };
+                            });
+                            setEditingNoteIdx(null);
+                          }}
+                          className="text-emerald-400 hover:text-emerald-300 text-[10px] shrink-0 cursor-pointer"
+                        >
+                          OK
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingNoteIdx(idx);
+                          setEditingNoteText(note);
+                        }}
+                        className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer hover:text-white"
+                        title="Clique para editar esta memória"
+                      >
+                        {isTemp && (
+                          <span className="px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] shrink-0">
+                            temp
+                          </span>
+                        )}
+                        <span className="truncate">{note}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cyberAudio.playDelete();
+                        setEditingNoteIdx(null);
+                        onUpdateProfile((prev) => {
+                          const removed = prev.notes[idx];
+                          const nextMeta = { ...(prev.memoryMeta || {}) };
+                          if (removed) delete nextMeta[removed];
+                          return {
+                            ...prev,
+                            notes: prev.notes.filter((_, i) => i !== idx),
+                            memoryMeta: nextMeta,
+                          };
+                        });
+                      }}
+                      className="text-slate-500 hover:text-rose-400 shrink-0 cursor-pointer"
+                      title="Remover memória"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

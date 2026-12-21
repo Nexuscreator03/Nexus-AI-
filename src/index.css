@@ -392,60 +392,12 @@
   }
 }
 
-/* Fluid, instantaneous theme switching via View Transitions API + synchronized fallback */
-@keyframes nexusThemeFadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes nexusThemeFadeOut {
-  from {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-  }
-}
-
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 190ms;
-  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
-  mix-blend-mode: normal;
-}
-
-::view-transition-old(root) {
-  animation-name: nexusThemeFadeOut;
-}
-
-::view-transition-new(root) {
-  animation-name: nexusThemeFadeIn;
-}
-
+/* Instantaneous theme switching (zero transition delay) */
 .nexus-theme-switching,
 .nexus-theme-switching *,
 .nexus-theme-switching *::before,
 .nexus-theme-switching *::after {
-  transition-property: background-color, border-color, color, fill, stroke, box-shadow !important;
-  transition-duration: 180ms !important;
-  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-old(root),
-  ::view-transition-new(root) {
-    animation: none !important;
-  }
-  .nexus-theme-switching,
-  .nexus-theme-switching *,
-  .nexus-theme-switching *::before,
-  .nexus-theme-switching *::after {
-    transition-duration: 0ms !important;
-  }
+  transition-duration: 0ms !important;
 }
 
 /* Fullscreen Nexus Reminder Alarm animations */

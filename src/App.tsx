@@ -1310,36 +1310,10 @@ export default function App() {
     }
   }, [focusSession.running, focusSession.remainingSec, focusSession.totalSec, focusSession.mode, focusSession.reminderId, responsePrefs.voiceName]);
 
-  // Fluid, instantaneous theme switching via View Transitions API + synchronized CSS crossfade
+  // Instantaneous, zero-lag theme switching across all themes
   const handleThemeChange = (nextTheme: ThemeMode) => {
     if (nextTheme === theme) return;
-    const root = document.documentElement;
-    const apply = () => {
-      setTheme(nextTheme);
-    };
-
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-
-    const docWithVT = document as Document & {
-      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
-    };
-
-    if (!prefersReduced && typeof docWithVT.startViewTransition === 'function') {
-      try {
-        docWithVT.startViewTransition(apply);
-        return;
-      } catch {}
-    }
-
-    if (!prefersReduced) {
-      root.classList.add('nexus-theme-switching');
-      window.setTimeout(() => {
-        root.classList.remove('nexus-theme-switching');
-      }, 220);
-    }
-    apply();
+    setTheme(nextTheme);
   };
 
   useEffect(() => {
@@ -2523,9 +2497,11 @@ export default function App() {
       );
     };
 
+    let lastPaintAt = 0;
+
     const stopRevealLoop = () => {
       if (revealTimerId !== null) {
-        window.cancelAnimationFrame(revealTimerId);
+        window.clearTimeout(revealTimerId);
         revealTimerId = null;
       }
     };
@@ -2534,20 +2510,31 @@ export default function App() {
       targetBuffer = fullAccumulated;
       if (!targetBuffer) return;
       markStreamingActive(true);
-      // Paint the very first token immediately without waiting for the next animation frame
+      const nowMs = Date.now();
+      // Paint the very first token immediately without waiting
       if (!placeholderInserted) {
         revealedLength = targetBuffer.length;
+        lastPaintAt = nowMs;
+        upsertStreamingMessage(targetBuffer);
+        return;
+      }
+      // Throttle repaints (~45ms) so heavy rich blocks/tables never stutter the main thread
+      const waitMs = Math.max(0, 45 - (nowMs - lastPaintAt));
+      if (waitMs === 0 && revealTimerId === null) {
+        revealedLength = targetBuffer.length;
+        lastPaintAt = nowMs;
         upsertStreamingMessage(targetBuffer);
         return;
       }
       if (revealTimerId === null) {
-        revealTimerId = window.requestAnimationFrame(() => {
+        revealTimerId = window.setTimeout(() => {
           revealTimerId = null;
           if (targetBuffer.length > revealedLength) {
             revealedLength = targetBuffer.length;
+            lastPaintAt = Date.now();
             upsertStreamingMessage(targetBuffer);
           }
-        });
+        }, waitMs);
       }
     };
 
@@ -2706,6 +2693,8 @@ export default function App() {
       let finalSources: any[] = [];
       let finalVisualResults: VisualSearchItem[] = [];
       let finalQueries: string[] = [];
+      let finalVerification: any = undefined;
+      let finalModelMeta: Message['modelMeta'] = undefined;
       let finalDurationMs: number | undefined;
       let streamAccumulated = '';
       let needJsonFallback = false;
@@ -2740,6 +2729,16 @@ export default function App() {
             finalSources = data.groundingSources || [];
             finalVisualResults = Array.isArray(data.visualResults) ? data.visualResults : [];
             finalQueries = data.webSearchQueries || [];
+            finalVerification = data.verification;
+            if (data.model && data.provider) {
+              finalModelMeta = {
+                provider: data.provider,
+                providerLabel: data.providerLabel,
+                model: data.model,
+                failoverUsed: Boolean(data.failoverUsed),
+                failoverReason: data.failoverReason,
+              };
+            }
             finalDurationMs = data.durationMs;
             if (!finalText.trim()) {
               needJsonFallback = true;
@@ -2793,8 +2792,38 @@ export default function App() {
               }
             };
 
+            const readWithIdleTimeout = (idleMs: number) =>
+              new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+                const timer = window.setTimeout(() => {
+                  reject(Object.assign(new Error('STREAM_IDLE_TIMEOUT'), { code: 'STREAM_IDLE_TIMEOUT' }));
+                }, idleMs);
+                reader.read().then(
+                  (resChunk) => {
+                    window.clearTimeout(timer);
+                    resolve(resChunk);
+                  },
+                  (err) => {
+                    window.clearTimeout(timer);
+                    reject(err);
+                  }
+                );
+              });
+
+            let streamStalledMidway = false;
             while (true) {
-              const { done, value } = await reader.read();
+              const idleLimitMs = streamAccumulated.length > 0 ? 12000 : 22000;
+              let readResult: ReadableStreamReadResult<Uint8Array>;
+              try {
+                readResult = await readWithIdleTimeout(idleLimitMs);
+              } catch (readErr: any) {
+                if (readErr?.code === 'STREAM_IDLE_TIMEOUT') {
+                  streamStalledMidway = true;
+                  reader.cancel().catch(() => {});
+                  break;
+                }
+                throw readErr;
+              }
+              const { done, value } = readResult;
               if (done) break;
 
               sseBuffer += decoder.decode(value, { stream: true });
@@ -2804,7 +2833,7 @@ export default function App() {
                 processSseEvent(rawEvent);
               }
             }
-            if (sseBuffer.trim()) {
+            if (!streamStalledMidway && sseBuffer.trim()) {
               processSseEvent(sseBuffer);
             }
 
@@ -2818,6 +2847,16 @@ export default function App() {
                 finalVisualResults = finalMeta.visualResults;
               }
               finalQueries = finalMeta?.webSearchQueries || [];
+              finalVerification = finalMeta?.verification;
+              if (finalMeta?.model && finalMeta?.provider) {
+                finalModelMeta = {
+                  provider: finalMeta.provider,
+                  providerLabel: finalMeta.providerLabel,
+                  model: finalMeta.model,
+                  failoverUsed: Boolean(finalMeta.failoverUsed),
+                  failoverReason: finalMeta.failoverReason,
+                };
+              }
               finalDurationMs = finalMeta?.durationMs;
             }
           }
@@ -2844,6 +2883,16 @@ export default function App() {
           finalSources = data.groundingSources || [];
           finalVisualResults = Array.isArray(data.visualResults) ? data.visualResults : [];
           finalQueries = data.webSearchQueries || [];
+          finalVerification = data.verification;
+          if (data.model && data.provider) {
+            finalModelMeta = {
+              provider: data.provider,
+              providerLabel: data.providerLabel,
+              model: data.model,
+              failoverUsed: Boolean(data.failoverUsed),
+              failoverReason: data.failoverReason,
+            };
+          }
           finalDurationMs = data.durationMs;
         } catch (fallbackErr: any) {
           if (fallbackErr?.name === 'AbortError') throw fallbackErr;
@@ -2870,6 +2919,8 @@ export default function App() {
         ...(finalVisualResults.length > 0 ? { visualResults: finalVisualResults.slice(0, 8) } : {}),
         ...(requestedMemorize ? { memorized: true } : {}),
         searchQueries: finalQueries,
+        ...(finalVerification ? { verification: finalVerification } : {}),
+        ...(finalModelMeta ? { modelMeta: finalModelMeta } : {}),
         durationMs: finalDurationMs,
       };
 
@@ -3697,6 +3748,22 @@ export default function App() {
                     onFeedback={handleFeedback}
                     onPollVote={handlePollVote}
                     onAddReminder={handleAddReminder}
+                    onSaveMemory={(note, kind = 'permanent') => {
+                      const clean = String(note || '').trim().slice(0, 140);
+                      if (!clean) return;
+                      setUserProfile((prev) => ({
+                        ...prev,
+                        notes: [clean, ...prev.notes.filter((n) => n !== clean)].slice(0, 50),
+                        memoryMeta: {
+                          ...(prev.memoryMeta || {}),
+                          [clean]: {
+                            kind,
+                            updatedAt: Date.now(),
+                            expiresAt: kind === 'temporary' ? Date.now() + 7 * 24 * 60 * 60 * 1000 : null,
+                          },
+                        },
+                      }));
+                    }}
                     onQuickFollowUp={
                       !message.error && message.role === 'model'
                         ? (prompt) => handleSendMessage(prompt)

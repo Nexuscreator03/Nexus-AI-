@@ -1,6 +1,23 @@
 export interface GroundingSource {
   title: string;
   uri: string;
+  trustTier?: 'official' | 'academic' | 'independent' | 'general';
+  publishedDate?: string;
+  reachable?: boolean;
+}
+
+export interface VerificationSummary {
+  ran: boolean;
+  verdict: 'verified' | 'revised' | 'uncertain' | 'false_premise' | 'skipped';
+  confidence: 'high' | 'medium' | 'low';
+  claimsChecked: number;
+  sourcesChecked: number;
+  sourcesReachable: number;
+  officialSources: number;
+  independentSources: number;
+  issuesFound: string[];
+  contradictions: string[];
+  durationMs: number;
 }
 
 export interface VisualSearchItem {
@@ -30,8 +47,15 @@ export interface Attachment {
   durationSec?: number;
   dataUrl: string; // for thumbnail/preview/audio playback: data:...
   base64Data: string; // clean base64 for Gemini inlineData
-  textContent?: string; // if text-based document
+  textContent?: string; // if text-based or parsed document
   source?: 'local' | 'drive';
+  parsedMeta?: {
+    format?: string;
+    summary?: string;
+    sheets?: string[];
+    slides?: number;
+    words?: number;
+  };
 }
 
 export interface Message {
@@ -43,6 +67,14 @@ export interface Message {
   groundingSources?: GroundingSource[];
   visualResults?: VisualSearchItem[];
   searchQueries?: string[];
+  verification?: VerificationSummary;
+  modelMeta?: {
+    provider: string;
+    providerLabel?: string;
+    model: string;
+    failoverUsed?: boolean;
+    failoverReason?: string;
+  };
   durationMs?: number;
   error?: boolean;
   feedback?: 'like' | 'dislike' | null;
@@ -72,6 +104,12 @@ export interface Conversation {
   tags?: string[];
 }
 
+export interface MemoryNoteMeta {
+  kind: 'permanent' | 'temporary';
+  updatedAt: number;
+  expiresAt?: number | null;
+}
+
 export interface UserProfile {
   email?: string;
   name?: string;
@@ -85,6 +123,7 @@ export interface UserProfile {
   totalLikes: number;
   totalDislikes: number;
   notes: string[];
+  memoryMeta?: Record<string, MemoryNoteMeta>;
   memorizedConversations?: MemorizedConversation[];
   slangTerms?: string[];
   slangCounts?: Record<string, number>;

@@ -10,6 +10,33 @@ export type ProblemDomain =
   | 'research'
   | 'multidisciplinary';
 
+export type DataVolatility = 'static' | 'low' | 'medium' | 'high' | 'realtime';
+export type TemporalScope = 'past' | 'present' | 'future' | 'mixed' | 'timeless';
+export type FreshnessCategory =
+  | 'ratings'
+  | 'releases'
+  | 'news'
+  | 'prices'
+  | 'finance'
+  | 'sports'
+  | 'weather'
+  | 'geo'
+  | 'version_or_tech'
+  | 'office_or_status'
+  | 'general_fresh'
+  | 'timeless';
+
+export interface FreshnessAnalysis {
+  needsSearch: boolean;
+  volatility: DataVolatility;
+  temporalScope: TemporalScope;
+  category: FreshnessCategory;
+  preferOfficialSources: boolean;
+  contradictionCheck: boolean;
+  referencedYears: number[];
+  reasons: string[];
+}
+
 export interface IntelligenceClassification {
   level: IntelligenceLevel;
   label: string;
@@ -17,6 +44,7 @@ export interface IntelligenceClassification {
   needsVerification: boolean;
   shouldAvoidSearch: boolean;
   explicitXHigh: boolean;
+  freshness: FreshnessAnalysis;
   signals: string[];
 }
 
@@ -83,6 +111,245 @@ const LEVEL_LABELS: Record<IntelligenceLevel, string> = {
   4: 'Extremo',
 };
 
+export function analyzeFreshnessAndTemporalIntent(
+  query: string,
+  options: { referenceDate?: Date; useSearch?: boolean } = {}
+): FreshnessAnalysis {
+  const raw = String(query || '').trim();
+  const refDate = options.referenceDate || new Date();
+  const currentYear = refDate.getFullYear();
+
+  // Personal memory recall ("meu projeto atual", "o que eu te falei", "qual meu nome") should NOT hit the web
+  const isPersonalMemoryRecall =
+    /\b(?:meu\s+projeto(?:\s+atual)?|meus\s+projetos|meu\s+nome|minha\s+cidade|o\s+que\s+(?:eu\s+)?(?:te\s+)?(?:falei|disse|contei|pedi)|voc[eê]\s+lembra|na\s+nossa\s+conversa|conversa\s+anterior)\b/i.test(
+      raw
+    ) &&
+    !/\b(pesquis|internet|google|not[ií]cia|pre[çc]o|cota[çc][aã]o|clima)\b/i.test(raw);
+
+  if (!raw || isPersonalMemoryRecall) {
+    return {
+      needsSearch: false,
+      volatility: 'static',
+      temporalScope: 'timeless',
+      category: 'timeless',
+      preferOfficialSources: false,
+      contradictionCheck: false,
+      referencedYears: [],
+      reasons: [],
+    };
+  }
+
+  const norm = raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  const reasons: string[] = [];
+  const referencedYears = Array.from(
+    new Set((raw.match(/\b(19\d{2}|20\d{2})\b/g) || []).map((y) => Number(y)))
+  ).filter((y) => y >= 1990 && y <= currentYear + 10);
+
+  const hasUrl = /https?:\/\/\S+/i.test(raw);
+  const explicitSearch = /\b(pesquis[ae]r?|busqu[ae]r?|procur[ae]r?|investigu[ae]|na\s+internet|no\s+google|nas\s+redes\s+sociais|verifique\s+online|confir[ae]\s+online|fontes?\s+atuai?s?)\b/i.test(
+    norm
+  );
+  const hasRatings = /\b(rotten\s*tomatoes|tomatometer|popcornmeter|metacritic|imdb|letterboxd|critica\s+especializada|nota\s+(?:atual|do\s+filme|da\s+serie|do\s+jogo|no\s+rotten|no\s+imdb|no\s+metacritic)|avaliacao\s+(?:atual|dos\s+criticos|do\s+publico)|bilheteria|box\s*office|oscar|emmy|grammy|indicad[oa]s?\s+ao)\b/i.test(
+    norm
+  );
+  const hasReleases = /\b(estrei[ae]|estreou|estreiam|estreando|lancamento|lancamentos|lancou|lancado|lancada|ja\s+lancou|ja\s+saiu|vai\s+sair|vai\s+lancar|quando\s+(?:estreia|lanca|sai|chega|sera\s+lancad[oa]|vai\s+lancar|vai\s+sair)|data\s+de\s+(?:estreia|lancamento)|previsao\s+de\s+lancamento|adiad[oa]|nova\s+temporada|proximo\s+episodio|temporada\s+\d|trailer\s+oficial|chega\s+(?:aos\s+cinemas|no\s+brasil|na\s+netflix|na\s+hbo|no\s+prime|no\s+disney|no\s+streaming)|catalogo\s+atual|em\s+cartaz)\b/i.test(
+    norm
+  );
+  const hasNews = /\b(noticias?|manchetes?|ultimas\s+novidades|acontecendo|aconteceu|rolando|hoje\s+em\s+dia|nesta\s+semana|esta\s+semana|neste\s+mes|esse\s+mes|ontem|anteontem|recentemente|ultimamente|trending|em\s+alta|viral|polemica|breaking|ao\s+vivo|tempo\s+real)\b/i.test(
+    norm
+  );
+  const hasPrices = /\b(quanto\s+custa|preco|precos|valor\s+(?:atual|medio|de)|quanto\s+(?:ta|esta|sai|vale)|onde\s+comprar|promocao|oferta|salario\s+minimo|gasolina|etanol|aluguel\s+medio|tabela\s+fipe|passagem\s+aerea|plano\s+mais\s+barato|mensalidade|assinatura\s+custa)\b/i.test(
+    norm
+  );
+  const hasFinance = /\b(cotacao|dolar|usd|euro|eur|libra|gbp|bitcoin|btc|ethereum|eth|solana|cripto|crypto|ibovespa|bvsp|b3|bolsa\s+de\s+valores|acoes?\s+d[ao]|selic|ipca|inflacao|cdi|taxa\s+de\s+juros|cambio|nasdaq|s&p\s*500)\b/i.test(
+    norm
+  );
+  const hasSports = /\b(placar|resultado\s+do\s+jogo|jogos?\s+de\s+hoje|partida|gols?|rodada|campeao\s+(?:atual|de)|campeonato|tabela\s+d[ao]|classificacao|brasileirao|libertadores|champions\s+league|formula\s*1|\bf1\b|ufc|nba|nfl|copa\s+do\s+mundo|olimpiadas|quem\s+ganhou|quem\s+venceu|escalacao|transferencia|contratacao)\b/i.test(
+    norm
+  );
+  const hasWeather = /\b(previsao\s+do\s+tempo|como\s+esta\s+o\s+tempo|clima|temperatura|vai\s+chover|umidade|calor\s+hoje|frio\s+hoje|weather|tempestade)\b/i.test(
+    norm
+  );
+  const hasGeo = /\b(coordenadas|onde\s+fica|distancia\s+entre|rota\s+para|minha\s+localizacao|onde\s+estou|perto\s+de\s+mim|endereco\s+de)\b/i.test(
+    norm
+  );
+  const hasVersionOrTech = /\b(versao\s+(?:atual|mais\s+recente|nova|ultima)|ultima\s+atualizacao|changelog|patch\s*notes?|release\s+notes?|novo\s+modelo|modelo\s+mais\s+recente|ja\s+foi\s+atualizad[oa]|atualizacao\s+d[eoa]|status\s+do\s+servidor|fora\s+do\s+ar|esta\s+caindo)\b/i.test(
+    norm
+  );
+  const hasOfficeOrStatus = /\b(atual\s+(?:presidente|prefeito|governador|papa|ceo|diretor|tecnico|treinador|campeao|lider|ministro|senador|dono)|quem\s+e\s+o\s+(?:atual|novo)\s+|ainda\s+(?:esta\s+vivo|existe|funciona|joga|namora|casad[oa]|no\s+cargo|na\s+empresa)|morreu|faleceu|foi\s+demitid[oa]|se\s+aposentou|renunciou|eleicoes)\b/i.test(
+    norm
+  );
+  const hasTemporalAnchorWords = /\b(hoje|agora|atual|atualmente|recente|recentes|ultimo|ultima|ultimos|ultimas|novo|nova|novos|novas|nessa\s+semana|neste\s+ano|esse\s+ano|ano\s+passado|proximo\s+ano|ja\s+(?:aconteceu|saiu|lancou|comecou|terminou|passou)|ainda\s+(?:vai|nao\s+saiu|nao\s+lancou|esta)|em\s+breve|sera\s+que\s+ja)\b/i.test(
+    norm
+  );
+  const hasSocial = /\b(instagram|tiktok|youtube|twitter|x\.com|bluesky|reddit|linkedin|facebook|threads|twitch|mastodon|hacker\s*news|redes?\s+sociais?)\b/i.test(
+    norm
+  );
+
+  const hasCurrentOrRecentOrFutureYear = referencedYears.some((y) => y >= currentYear - 1);
+  const hasOnlyOldHistoricalYear =
+    referencedYears.length > 0 && referencedYears.every((y) => y <= currentYear - 3);
+  const hasPastYear = referencedYears.some((y) => y < currentYear);
+  const hasFutureYear = referencedYears.some((y) => y > currentYear);
+
+  // Temporal scope detection
+  const pastCue = /\b(ja\s+(?:aconteceu|saiu|lancou|estreou|passou|terminou|foi\s+lancad[oa])|aconteceu|estreou|lancou|foi\s+lancad[oa]|ontem|anteontem|ano\s+passado|semana\s+passada|mes\s+passado|quem\s+ganhou|quem\s+venceu|resultado|morreu|faleceu|foi\s+demitid[oa])\b/i.test(
+    norm
+  ) || hasPastYear;
+  const futureCue = /\b(vai\s+(?:acontecer|sair|lancar|estrear|chegar|comecar|ter|rolar)|quando\s+(?:vai|sera|estreia|lanca|sai|chega|comeca|acontece|e\s+o\s+proximo|e\s+a\s+proxima)|proximo|proxima|proximos|proximas|em\s+breve|ainda\s+vai|previsao\s+de|data\s+d[eo]\s+(?:estreia|lancamento)|agendad[oa]|previst[oa])\b/i.test(
+    norm
+  ) || hasFutureYear;
+  const presentCue = /\b(hoje|agora|atual|atualmente|ao\s+vivo|tempo\s+real|nota\s+atual|preco|quanto\s+custa|cotacao|clima|tempo|placar|neste\s+momento|em\s+cartaz|ainda\s+esta)\b/i.test(
+    norm
+  ) || referencedYears.includes(currentYear);
+
+  let temporalScope: TemporalScope = 'timeless';
+  const scopeCount = [pastCue, presentCue, futureCue].filter(Boolean).length;
+  if (scopeCount >= 2 || (pastCue && futureCue)) {
+    temporalScope = 'mixed';
+  } else if (futureCue) {
+    temporalScope = 'future';
+  } else if (presentCue) {
+    temporalScope = 'present';
+  } else if (pastCue) {
+    temporalScope = 'past';
+  }
+
+  // Category & volatility
+  let category: FreshnessCategory = 'timeless';
+  let volatility: DataVolatility = 'static';
+  let preferOfficialSources = false;
+  let contradictionCheck = false;
+
+  if (hasWeather) {
+    category = 'weather';
+    volatility = 'realtime';
+    reasons.push('weather');
+  } else if (hasFinance) {
+    category = 'finance';
+    volatility = 'realtime';
+    preferOfficialSources = true;
+    contradictionCheck = true;
+    reasons.push('finance');
+  } else if (hasSports) {
+    category = 'sports';
+    volatility = 'realtime';
+    contradictionCheck = true;
+    reasons.push('sports');
+  } else if (hasRatings) {
+    category = 'ratings';
+    volatility = 'high';
+    preferOfficialSources = true;
+    contradictionCheck = true;
+    reasons.push('ratings');
+  } else if (hasPrices) {
+    category = 'prices';
+    volatility = 'high';
+    preferOfficialSources = true;
+    contradictionCheck = true;
+    reasons.push('prices');
+  } else if (hasReleases) {
+    category = 'releases';
+    volatility = 'medium';
+    preferOfficialSources = true;
+    contradictionCheck = true;
+    reasons.push('releases');
+  } else if (hasNews || (/\b(hoje|agora|ontem)\b/i.test(norm) && !hasGeo)) {
+    category = 'news';
+    volatility = /\b(agora|ao\s+vivo|tempo\s+real)\b/i.test(norm) ? 'realtime' : 'high';
+    preferOfficialSources = true;
+    contradictionCheck = true;
+    reasons.push('news');
+  } else if (hasVersionOrTech) {
+    category = 'version_or_tech';
+    volatility = 'medium';
+    preferOfficialSources = true;
+    reasons.push('version_or_tech');
+  } else if (hasOfficeOrStatus) {
+    category = 'office_or_status';
+    volatility = 'medium';
+    preferOfficialSources = true;
+    contradictionCheck = true;
+    reasons.push('office_or_status');
+  } else if (hasGeo) {
+    category = 'geo';
+    volatility = 'low';
+    reasons.push('geo');
+  } else if (hasUrl || explicitSearch || hasSocial || (hasCurrentOrRecentOrFutureYear && !hasOnlyOldHistoricalYear)) {
+    category = 'general_fresh';
+    volatility = hasSocial || /\b(agora|hoje)\b/i.test(norm) ? 'high' : 'medium';
+    contradictionCheck = hasCurrentOrRecentOrFutureYear;
+    reasons.push(hasUrl ? 'url' : explicitSearch ? 'explicit_search' : hasSocial ? 'social' : 'recent_or_future_year');
+  } else if (hasTemporalAnchorWords) {
+    category = 'general_fresh';
+    volatility = 'medium';
+    reasons.push('temporal_word');
+  }
+
+  // Avoid unnecessary searches for pure timeless general knowledge (even if user asks "qual é a capital...")
+  const isPureTimelessQuestion =
+    category === 'timeless' &&
+    !hasUrl &&
+    !explicitSearch &&
+    !hasCurrentOrRecentOrFutureYear;
+
+  // Special guard: historical past questions like "Quem ganhou a Copa de 1994?" or "Em que ano caiu o Muro de Berlim?" stay static/low
+  const isHistoricalFixedFact =
+    hasOnlyOldHistoricalYear &&
+    !hasRatings &&
+    !hasPrices &&
+    !hasVersionOrTech &&
+    !hasOfficeOrStatus &&
+    !explicitSearch &&
+    !hasUrl;
+
+  if (isHistoricalFixedFact) {
+    volatility = 'low';
+    contradictionCheck = false;
+  }
+
+  const needsSearch =
+    !isPureTimelessQuestion &&
+    !isHistoricalFixedFact &&
+    (category !== 'timeless' ||
+      Boolean(
+        options.useSearch &&
+          /\b(quem\s+(?:e|foi|ganhou|venceu)|o\s+que\s+(?:aconteceu|e)|qual\s+(?:foi|o|a)|quais\s+(?:os|as|sao)|novidades|atualizacao|filme|serie|jogo|preco|valor)\b/i.test(
+            norm
+          )
+      ));
+
+  return {
+    needsSearch,
+    volatility,
+    temporalScope,
+    category,
+    preferOfficialSources,
+    contradictionCheck,
+    referencedYears,
+    reasons,
+  };
+}
+
+export function getSearchCacheTtlMs(analysis: FreshnessAnalysis): number {
+  switch (analysis.volatility) {
+    case 'realtime':
+      return 60_000; // 1 min for live scores, FX, crypto, weather, breaking news
+    case 'high':
+      return 180_000; // 3 min for daily news, prices, ratings, stocks
+    case 'medium':
+      return 900_000; // 15 min for releases, software versions, officeholders
+    case 'low':
+      return 2_700_000; // 45 min for slow-changing factual references
+    default:
+      return 300_000;
+  }
+}
+
 export function classifyIntelligenceLevel(
   query: string,
   options: {
@@ -90,13 +357,18 @@ export function classifyIntelligenceLevel(
     persona?: string;
     hasNonAudioMedia?: boolean;
     useSearch?: boolean;
+    referenceDate?: Date;
   } = {}
 ): IntelligenceClassification {
   const raw = String(query || '').trim();
   const lower = raw.toLowerCase();
   const signals: string[] = [];
+  const freshness = analyzeFreshnessAndTemporalIntent(raw, {
+    referenceDate: options.referenceDate,
+    useSearch: options.useSearch,
+  });
 
-  if (!raw || options.isCasualSimple) {
+  if (!raw || (options.isCasualSimple && !freshness.needsSearch)) {
     return {
       level: 1,
       label: LEVEL_LABELS[1],
@@ -104,6 +376,7 @@ export function classifyIntelligenceLevel(
       needsVerification: false,
       shouldAvoidSearch: true,
       explicitXHigh: false,
+      freshness: { ...freshness, needsSearch: false },
       signals: ['casual_or_empty'],
     };
   }
@@ -133,11 +406,7 @@ export function classifyIntelligenceLevel(
     /\b(?:f[ií]sica\s+te[oó]rica|demonstra[çc][aã]o\s+formal|prova\s+rigorosa|teorema\s+de\s+|equa[çc][oõ]es\s+diferenciais|c[aá]lculo\s+variacional|transformada\s+de\s+(?:fourier|laplace)|espa[çc]o\s+de\s+hilbert|mec[aâ]nica\s+qu[aâ]ntica|relatividade\s+geral|otimiza[çc][aã]o\s+combinat[oó]ria|np[\s-]?completo|np[\s-]?hard|multidisciplinar|sistema\s+distribu[ií]do|arquitetura\s+completa|estudo\s+de\s+caso\s+complexo|an[aá]lise\s+(?:profunda|exaustiva|completa|rigorosa)|alta(?:mente)?\s+complex[ao]|verifique\s+se\s+.*contradiz)\b/i.test(
       raw
     );
-  const hasLiveSearchSignals =
-    /https?:\/\/\S+/i.test(raw) ||
-    /\b(?:not[ií]cias?|hoje|agora|ontem|atual(?:mente)?|recentemente|nesta\s+semana|nesse\s+m[eê]s|cota[çc][aã]o|d[oó]lar|euro|bitcoin|clima|tempo|previs[aã]o|temperatura|chuva|placar|jogo|resultado|lan[çc]amento|pesquis[ae]|google|redes?\s+sociais|reddit|youtube|bluesky|mastodon|2025|2026|2027|onde\s+fica|coordenadas)\b/i.test(
-      raw
-    );
+  const hasLiveSearchSignals = freshness.needsSearch;
 
   // Determine primary domain
   const domainCount = [hasMath, hasScience, hasProgramming, hasLogicOrPuzzle].filter(Boolean).length;
@@ -207,13 +476,14 @@ export function classifyIntelligenceLevel(
     signals.push('dev_persona');
   }
 
-  // Simple short definitions ("o que é X?", "quem foi X?", "capital do X?") stay Level 1
+  // Simple short definitions ("o que é X?", "quem foi X?", "capital do X?") stay Level 1 — ONLY when timeless
   const isSimpleFactOrDef =
     raw.length <= 75 &&
     !hasMath &&
     !hasProgramming &&
     !hasExtremeSignals &&
     !hasLogicOrPuzzle &&
+    !freshness.needsSearch &&
     /^(?:o\s+que\s+(?:[eé]|s[aã]o|significa)|qual\s+(?:[eé]\s+a\s+capital|[eé]\s+o\s+significado)|quem\s+(?:foi|[eé])|defina|traduza|sin[oô]nimo\s+de|como\s+se\s+diz|quanto\s+tempo)\b/i.test(
       raw
     );
@@ -225,9 +495,22 @@ export function classifyIntelligenceLevel(
     signals.push('simple_definition');
   } else if (score >= 4.2 || hasExtremeSignals || (domainCount >= 2 && raw.length >= 260)) {
     level = 4;
-  } else if (score >= 2.2 || (hasMath && raw.length >= 55) || (hasProgramming && raw.length >= 80)) {
+  } else if (
+    score >= 2.2 ||
+    (hasMath && raw.length >= 55) ||
+    (hasProgramming && raw.length >= 80) ||
+    (freshness.contradictionCheck && freshness.temporalScope === 'mixed')
+  ) {
     level = 3;
-  } else if (score >= 1.0 || hasAnalysisOrComparison || hasMath || hasScience || hasProgramming || raw.length >= 65) {
+  } else if (
+    score >= 1.0 ||
+    hasAnalysisOrComparison ||
+    hasMath ||
+    hasScience ||
+    hasProgramming ||
+    raw.length >= 65 ||
+    freshness.needsSearch
+  ) {
     level = 2;
   } else {
     level = 1;
@@ -243,18 +526,31 @@ export function classifyIntelligenceLevel(
     signals.push('explicit_deep_reasoning');
   }
 
-  // Avoid pointless web searches on pure math, logic, algorithms, or creative prompts
+  if (freshness.needsSearch) {
+    signals.push(`fresh:${freshness.category}:${freshness.temporalScope}`);
+  }
+
+  // Avoid pointless web searches on pure math, logic, algorithms, timeless definitions, or creative prompts
   const shouldAvoidSearch =
-    !hasLiveSearchSignals &&
-    (hasMath || hasLogicOrPuzzle || (hasProgramming && !/\b(?:vers[aã]o\s+atual|lan[çc]amento|changelog|documenta[çc][aã]o\s+atual|2025|2026|2027)\b/i.test(raw)));
+    !freshness.needsSearch &&
+    (isSimpleFactOrDef ||
+      hasMath ||
+      hasLogicOrPuzzle ||
+      (hasProgramming && !/\b(?:vers[aã]o\s+atual|lan[çc]amento|changelog|documenta[çc][aã]o\s+atual)\b/i.test(raw)));
 
   return {
     level,
     label: LEVEL_LABELS[level],
     domain,
-    needsVerification: level >= 3 || hasMath || hasLogicOrPuzzle,
-    shouldAvoidSearch: shouldAvoidSearch && !options.useSearch ? true : shouldAvoidSearch && !hasLiveSearchSignals && !/\b(?:pesquis|busqu|google|fontes|links)\b/i.test(lower),
+    needsVerification: level >= 3 || hasMath || hasLogicOrPuzzle || freshness.contradictionCheck,
+    shouldAvoidSearch:
+      freshness.needsSearch
+        ? false
+        : shouldAvoidSearch && !options.useSearch
+        ? true
+        : shouldAvoidSearch && !/\b(?:pesquis|busqu|google|fontes|links)\b/i.test(lower),
     explicitXHigh,
+    freshness,
     signals,
   };
 }
@@ -720,7 +1016,11 @@ export function evaluateMathTool(query: string): MathToolResult | null {
 export function buildAdaptiveIntelligenceDirective(
   cls: IntelligenceClassification,
   mathResult: MathToolResult | null,
-  hasExternalSearchSources: boolean
+  hasExternalSearchSources: boolean,
+  options: {
+    referenceDateLabel?: string;
+    groundingAvailable?: boolean;
+  } = {}
 ): string {
   const parts: string[] = [];
 
@@ -730,6 +1030,42 @@ export function buildAdaptiveIntelligenceDirective(
         mathResult.details ? ` (${mathResult.details})` : ''
       }\nUse este resultado exato como verdade verificada (não erre a aritmética) e explique os passos claramente se útil.`
     );
+  }
+
+  if (cls.freshness.needsSearch || cls.freshness.temporalScope !== 'timeless') {
+    const refLabel = options.referenceDateLabel || new Date().toLocaleDateString('pt-BR');
+    const scopeMap: Record<TemporalScope, string> = {
+      past: 'evento passado/já ocorrido',
+      present: 'estado atual / tempo real',
+      future: 'evento futuro / previsão / próximo lançamento',
+      mixed: 'comparação temporal (passado, presente e/ou futuro)',
+      timeless: 'atemporal',
+    };
+    const rules = [
+      `- Referência temporal absoluta: **${refLabel}**.`,
+      `- Escopo detectado: **${scopeMap[cls.freshness.temporalScope]}** (categoria: ${cls.freshness.category}).`,
+      `- Compare TODAS as datas encontradas com a data de hoje: datas anteriores a hoje **já ocorreram** (não fale como se fossem futuras); datas iguais a hoje estão ocorrendo agora; datas posteriores a hoje **ainda vão acontecer** (ou são previsões sujeitas a adiamento).`,
+      `- NUNCA apresente notícias, notas, preços, versões, cargos ou cronogramas antigos como se fossem "atuais". Sempre cite a data ou o ano da informação verificada quando relevante.`,
+    ];
+    if (cls.freshness.category === 'ratings') {
+      rules.push(
+        `- NOTAS & AVALIAÇÕES (Rotten Tomatoes, IMDb, Metacritic, etc.): informe **somente** números confirmados na pesquisa externa (diferenciando crítica/Tomatometer e público/Popcornmeter quando aplicável). Se não encontrar a nota atual exata, admita claramente que não conseguiu confirmar — NUNCA invente porcentagem ou nota.`
+      );
+    } else if (cls.freshness.category === 'releases') {
+      rules.push(
+        `- LANÇAMENTOS & ESTREIAS: confirme se o item **já foi lançado**, **foi adiado** ou **ainda vai estrear** em relação à data de hoje, priorizando fontes oficiais e estúdios/publicadoras.`
+      );
+    } else if (cls.freshness.contradictionCheck) {
+      rules.push(
+        `- VALIDAÇÃO CRUZADA: compare fontes diferentes; se houver contradição (datas, notas, placares, preços ou versões divergentes), **sinalize claramente a divergência** e priorize fontes oficiais e mais recentes.`
+      );
+    }
+    if (!hasExternalSearchSources && options.groundingAvailable === false) {
+      rules.push(
+        `- [ALERTA DE VERIFICAÇÃO AO VIVO]: A busca na internet em tempo real está temporariamente indisponível nesta tentativa. NÃO invente nem apresente dados recentes (notas atuais, preços de hoje, notícias de última hora ou datas de estreia não confirmadas) como certeza absoluta — avise claramente o usuário sobre essa limitação.`
+      );
+    }
+    parts.push(`[VERIFICAÇÃO TEMPORAL & ATUALIDADE OBRIGATÓRIA]:\n${rules.join('\n')}`);
   }
 
   if (cls.level >= 3) {
@@ -759,9 +1095,9 @@ Antes de emitir a resposta final (silenciosamente, SEM expor rascunhos privados)
     );
   }
 
-  if (hasExternalSearchSources) {
+  if (hasExternalSearchSources || cls.freshness.needsSearch) {
     parts.push(
-      `[TRANSPARÊNCIA DE PESQUISA]: Diferencie claramente o que veio de **fontes externas verificadas** do que é conhecimento geral próprio. Se as fontes divergirem ou trouxerem dados contraditórios, sinalize a divergência e priorize fontes mais confiáveis.`
+      `[TRANSPARÊNCIA DE FONTES]: Diferencie claramente o que veio de **fontes externas verificadas** do que é conhecimento geral próprio. Cite as fontes/referências consultadas para dados pesquisados e nunca invente links, avaliações ou estatísticas.`
     );
   }
 

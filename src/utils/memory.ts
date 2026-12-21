@@ -1,4 +1,4 @@
-import { Conversation, MemorizedConversation, UserProfile } from '../types/chat';
+import { Conversation, MemorizedConversation, MemoryNoteMeta, UserProfile } from '../types/chat';
 
 function normalizeText(str: string): string {
   return str
@@ -216,17 +216,42 @@ export function extractUserKnowledge(text: string, profile: UserProfile): UserPr
   const liked = [...profile.likedTopics];
   const disliked = [...profile.dislikedTopics];
   const notes = [...profile.notes];
+  const memoryMeta: Record<string, MemoryNoteMeta> = { ...(profile.memoryMeta || {}) };
 
-  const addUnique = (arr: string[], item: string, maxLen = 100) => {
+  const classifyNoteKind = (noteText: string): MemoryNoteMeta => {
+    const isTemp = /\b(hoje|agora|amanh[aã]|nesta\s+semana|esse\s+m[eê]s|estou\s+viajando|temporariamente|por\s+enquanto|provis[oó]rio|neste\s+momento|prova\s+amanh[aã]|reuni[aã]o\s+hoje)\b/i.test(
+      noteText
+    );
+    const now = Date.now();
+    return {
+      kind: isTemp ? 'temporary' : 'permanent',
+      updatedAt: now,
+      expiresAt: isTemp ? now + 7 * 24 * 60 * 60 * 1000 : null,
+    };
+  };
+
+  const addUnique = (arr: string[], item: string, maxLen = 100, replacePrefix?: string) => {
     const trimmed = item.trim().slice(0, maxLen);
     if (!trimmed) return;
     const normNew = normalizeText(trimmed);
+    if (replacePrefix) {
+      const normPrefix = normalizeText(replacePrefix);
+      for (let i = arr.length - 1; i >= 0; i--) {
+        if (normalizeText(arr[i]).startsWith(normPrefix)) {
+          delete memoryMeta[arr[i]];
+          arr.splice(i, 1);
+        }
+      }
+    }
     if (!arr.some((existing) => normalizeText(existing) === normNew)) {
       arr.unshift(trimmed);
+      if (arr === notes) {
+        memoryMeta[trimmed] = classifyNoteKind(trimmed);
+      }
     }
   };
 
-  // Name detection
+  // Name detection (replaces old name note when corrected)
   const nameMatch = clean.match(
     /\b(?:meu nome [eé]|me chamo|pode me chamar de|sou o|sou a)\s+([A-ZÀ-Ú][a-zà-ú]+(?:\s+[A-ZÀ-Ú][a-zà-ú]+)?)/i
   );
@@ -234,20 +259,36 @@ export function extractUserKnowledge(text: string, profile: UserProfile): UserPr
     const candidate = nameMatch[1].trim();
     if (candidate.length >= 2 && !/^(que|um|uma|de|do|da|muito)$/i.test(candidate)) {
       updatedName = candidate;
-      addUnique(notes, `Nome do usuário: ${candidate}`, 140);
+      addUnique(notes, `Nome do usuário: ${candidate}`, 140, 'Nome do usuário:');
     }
   }
 
-  // City / Location detection
+  // City / Location detection (replaces old city note when moved)
   const cityMatch = clean.match(
-    /\b(?:moro em|vivo em|sou de|estou em|minha cidade [eé])\s+([A-Za-zÀ-ÖØ-öø-ÿ\s'-]{2,32})/i
+    /\b(?:moro em|vivo em|sou de|estou morando em|mudei para|minha cidade [eé])\s+([A-Za-zÀ-ÖØ-öø-ÿ\s'-]{2,32})/i
   );
   if (cityMatch && cityMatch[1]) {
     const city = cityMatch[1].replace(/[.,!?]+$/, '').trim();
     if (city.length >= 2) {
       updatedCity = city;
-      addUnique(notes, `Localidade do usuário: ${city}`, 140);
+      addUnique(notes, `Localidade do usuário: ${city}`, 140, 'Localidade do usuário:');
     }
+  }
+
+  // Temporary context (trips, exams today, short-term plans — expires after 7 days)
+  const tempMatch = clean.match(
+    /\b(?:hoje\s+(?:eu\s+)?(?:vou|tenho|estou)|amanh[aã]\s+(?:eu\s+)?(?:vou|tenho)|estou\s+viajando\s+para|esta\s+semana\s+estou)\s+([^.!?\n]{4,80})/i
+  );
+  if (tempMatch && tempMatch[1]) {
+    addUnique(notes, `Contexto temporário: ${tempMatch[0].trim()}`, 140);
+  }
+
+  // Explicit correction learning ("na verdade...", "corrigindo...", "não uso mais...")
+  const correctionMatch = clean.match(
+    /\b(?:na verdade|corrigindo|agora\s+(?:eu\s+)?uso|n[aã]o\s+uso\s+mais|mudei\s+de)\s+([^.!?\n]{4,100})/i
+  );
+  if (correctionMatch && correctionMatch[1]) {
+    addUnique(notes, `Correção atualizada: ${correctionMatch[0].trim()}`, 140);
   }
 
   // Profession / studies / ongoing projects
@@ -312,6 +353,19 @@ export function extractUserKnowledge(text: string, profile: UserProfile): UserPr
     updatedVibe = 'technical';
   }
 
+  // Prune expired temporary notes
+  const now = Date.now();
+  const activeNotes = notes
+    .filter((n) => {
+      const meta = memoryMeta[n];
+      return !(meta && meta.kind === 'temporary' && meta.expiresAt && meta.expiresAt < now);
+    })
+    .slice(0, 50);
+  const prunedMeta: Record<string, MemoryNoteMeta> = {};
+  for (const n of activeNotes) {
+    if (memoryMeta[n]) prunedMeta[n] = memoryMeta[n];
+  }
+
   return {
     ...profile,
     name: updatedName,
@@ -319,7 +373,8 @@ export function extractUserKnowledge(text: string, profile: UserProfile): UserPr
     userVibe: updatedVibe,
     likedTopics: liked.slice(0, 30),
     dislikedTopics: disliked.slice(0, 30),
-    notes: notes.slice(0, 50),
+    notes: activeNotes,
+    memoryMeta: prunedMeta,
     slangTerms: slangResult.slangTerms,
     slangCounts: slangResult.slangCounts,
   };

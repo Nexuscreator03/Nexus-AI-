@@ -385,23 +385,65 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         };
         reader.readAsText(file);
       } else {
-        // Other document / binary files (e.g., .docx, .xlsx): try reading as DataURL + metadata fallback
+        // Office documents (.docx, .xlsx, .xls, .pptx) and other files: read & parse server-side
+        const isOfficeDoc = /\.(docx|xlsx|xls|pptx)$/i.test(lowerName);
         const reader = new FileReader();
-        reader.onload = () => {
+        reader.onload = async () => {
           const dataUrl = reader.result as string;
           const cleanBase64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
-          const newAttachment: Attachment = {
-            id: 'att-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+          const tempId = 'att-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+          const baseAttachment: Attachment = {
+            id: tempId,
             name: file.name,
             type: 'document',
             mimeType: file.type || 'application/octet-stream',
             size: file.size,
-            dataUrl,
+            dataUrl: '',
             base64Data: cleanBase64,
             source: 'local',
           };
           cyberAudio.playClick();
-          setAttachments((prev) => [...prev, newAttachment]);
+          setAttachments((prev) => [...prev, baseAttachment]);
+
+          if (isOfficeDoc) {
+            try {
+              const resp = await fetch('/api/files/parse', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  name: file.name,
+                  mimeType: file.type || 'application/octet-stream',
+                  base64Data: cleanBase64,
+                }),
+              });
+              if (resp.ok) {
+                const parsed = await resp.json();
+                if (parsed?.ok) {
+                  setAttachments((prev) =>
+                    prev.map((att) =>
+                      att.id === tempId
+                        ? {
+                            ...att,
+                            textContent: parsed.textContent || att.textContent,
+                            // Avoid keeping duplicate heavy binary once text is cleanly extracted
+                            base64Data: parsed.textContent ? '' : att.base64Data,
+                            parsedMeta: {
+                              format: parsed.format,
+                              summary: parsed.summary,
+                              sheets: parsed.sheets,
+                              slides: parsed.slides,
+                              words: parsed.words,
+                            },
+                          }
+                        : att
+                    )
+                  );
+                }
+              }
+            } catch {
+              // Silent fallback: server will parse base64Data automatically on send
+            }
+          }
         };
         reader.onerror = () => {
           setInputError(`Formato não suportado para "${file.name}".`);
@@ -719,9 +761,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   <p className="truncate font-semibold">
                     {att.type === 'audio' ? 'Mensagem de Áudio' : att.name}
                   </p>
-                  <p className="text-[10px] text-slate-400">
+                  <p className="text-[10px] text-slate-400 truncate">
                     {att.source === 'drive' ? 'Google Drive • ' : ''}
-                    {att.type === 'audio' && att.durationSec !== undefined
+                    {att.parsedMeta?.slides
+                      ? `${att.parsedMeta.slides} slides`
+                      : att.parsedMeta?.sheets?.length
+                      ? `${att.parsedMeta.sheets.length} ${att.parsedMeta.sheets.length === 1 ? 'aba' : 'abas'}`
+                      : att.parsedMeta?.words
+                      ? `Lido · ${att.parsedMeta.words} pal.`
+                      : att.type === 'audio' && att.durationSec !== undefined
                       ? `${formatTimer(att.durationSec)}`
                       : att.size
                       ? `${Math.max(1, Math.round(att.size / 1024))} KB`
