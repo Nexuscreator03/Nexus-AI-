@@ -12,9 +12,12 @@ function escapeHtml(raw: string): string {
 function formatInlineHtml(text: string): string {
   let out = escapeHtml(text);
   out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
-  out = out.replace(/==([^=]+)==/g, '<mark>$1</mark>');
-  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  out = out.replace(
+    /==(?:[a-zA-ZÀ-ÿ_-]+\s*:\s*)?([^=\n]+)==/g,
+    '<mark>$1</mark>'
+  );
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
   out = out.replace(
     /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
     '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
@@ -23,7 +26,7 @@ function formatInlineHtml(text: string): string {
 }
 
 function markdownToPrintableHtml(markdown: string): string {
-  const codeBlockRegex = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
+  const codeBlockRegex = /```([^\r\n`]*?)\r?\n([\s\S]*?)```/g;
   const parts: Array<{ type: 'text' | 'code'; lang?: string; content: string }> = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -32,11 +35,20 @@ function markdownToPrintableHtml(markdown: string): string {
     if (match.index > lastIndex) {
       parts.push({ type: 'text', content: markdown.slice(lastIndex, match.index) });
     }
-    parts.push({ type: 'code', lang: match[1] || 'código', content: match[2].trimEnd() });
+    parts.push({ type: 'code', lang: (match[1] || 'texto').trim(), content: match[2].trimEnd() });
     lastIndex = match.index + match[0].length;
   }
   if (lastIndex < markdown.length) {
-    parts.push({ type: 'text', content: markdown.slice(lastIndex) });
+    const tail = markdown.slice(lastIndex);
+    const openMatch = tail.match(/```([^\r\n`]*?)\r?\n([\s\S]+)$/);
+    if (openMatch && openMatch.index !== undefined) {
+      if (openMatch.index > 0) {
+        parts.push({ type: 'text', content: tail.slice(0, openMatch.index) });
+      }
+      parts.push({ type: 'code', lang: (openMatch[1] || 'texto').trim(), content: openMatch[2].trimEnd() });
+    } else {
+      parts.push({ type: 'text', content: tail });
+    }
   }
 
   return parts

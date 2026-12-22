@@ -111,7 +111,7 @@ function normalizeBlockTag(raw: string): string {
     .replace(/[\u0300-\u036f]/g, '');
 }
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
+const MarkdownRendererInner: React.FC<MarkdownRendererProps> = ({
   content,
   onPollVote,
   onAddReminder,
@@ -289,6 +289,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     </div>
   );
 };
+
+export const MarkdownRenderer = React.memo(MarkdownRendererInner);
 
 interface PollBlockProps {
   content: string;

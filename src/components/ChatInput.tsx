@@ -22,6 +22,7 @@ import { ThemeMode, Attachment } from '../types/chat';
 import { getThemeColors } from '../utils/themeStyles';
 import { CameraModal } from './CameraModal';
 import { GoogleDriveModal } from './GoogleDriveModal';
+import { decodeQrFromDataUrl } from '../utils/qrScanner';
 
 const MIC_PERM_KEY = 'nexus_mic_permission_v1';
 
@@ -345,8 +346,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             else if (lowerName.endsWith('.aac')) mime = 'audio/aac';
             else mime = 'audio/mpeg';
           }
+          const attId = 'att-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
           const newAttachment: Attachment = {
-            id: 'att-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+            id: attId,
             name: file.name,
             type: isImage ? 'image' : isAudio ? 'audio' : 'document',
             mimeType: mime,
@@ -357,6 +359,28 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           };
           cyberAudio.playClick();
           setAttachments((prev) => [...prev, newAttachment]);
+
+          // Silently check uploaded/pasted images for QR codes so Nexus runs real security checks
+          if (isImage) {
+            void decodeQrFromDataUrl(dataUrl).then((qrText) => {
+              if (!qrText) return;
+              setAttachments((prev) =>
+                prev.map((att) =>
+                  att.id === attId
+                    ? {
+                        ...att,
+                        textContent: `[QR CODE DECODIFICADO]: ${qrText}`,
+                        parsedMeta: {
+                          ...att.parsedMeta,
+                          format: 'qr',
+                          summary: `QR Code detectado (${qrText.slice(0, 80)})`,
+                        },
+                      }
+                    : att
+                )
+              );
+            });
+          }
         };
         reader.onerror = () => {
           setInputError(`Falha ao ler o arquivo "${file.name}".`);
@@ -469,14 +493,30 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setShowAttachMenu(false);
   };
 
-  const handleCameraCapture = (dataUrl: string, base64: string, presetPrompt?: string) => {
+  const handleCameraCapture = (
+    dataUrl: string,
+    base64: string,
+    presetPrompt?: string,
+    decodedQr?: string
+  ) => {
     const newAttachment: Attachment = {
       id: 'att-cam-' + Date.now(),
-      name: `Foto_Camera_${new Date().toLocaleTimeString().replace(/:/g, '-')}.jpg`,
+      name: decodedQr
+        ? `QR_Code_${new Date().toLocaleTimeString().replace(/:/g, '-')}.jpg`
+        : `Foto_Camera_${new Date().toLocaleTimeString().replace(/:/g, '-')}.jpg`,
       type: 'image',
       mimeType: 'image/jpeg',
       dataUrl,
       base64Data: base64,
+      ...(decodedQr
+        ? {
+            textContent: `[QR CODE DECODIFICADO]: ${decodedQr}`,
+            parsedMeta: {
+              format: 'qr',
+              summary: `QR Code detectado (${decodedQr.slice(0, 80)})`,
+            },
+          }
+        : {}),
       source: 'local',
     };
     setAttachments((prev) => [...prev, newAttachment]);

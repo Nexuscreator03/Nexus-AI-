@@ -442,3 +442,9 @@
     animation: none !important;
   }
 }
+
+/* Smooth scrolling & reduced paint cost for long conversations */
+.nexus-msg-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}

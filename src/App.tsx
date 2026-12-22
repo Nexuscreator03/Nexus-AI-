@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { User } from 'firebase/auth';
 import { ArrowDown, BellOff, BellRing, BookmarkCheck, Check, Maximize2, Volume2, TimerReset, Timer } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
@@ -7,16 +7,34 @@ import { ChatMessage } from './components/ChatMessage';
 import { ChatInput } from './components/ChatInput';
 import { WelcomeHero } from './components/WelcomeHero';
 import { ThinkingIndicator } from './components/ThinkingIndicator';
-import { AccountModal } from './components/AccountModal';
-import { RemindersModal, FocusSessionState } from './components/RemindersModal';
-import { ReminderAlarmOverlay } from './components/ReminderAlarmOverlay';
-import { FlashcardsModal } from './components/FlashcardsModal';
-import { NexusSite } from './components/NexusSite';
-import { AdminPanelView } from './components/AdminPanelView';
+import type { FocusSessionState } from './components/RemindersModal';
+import type { LiveTranscriptTurn } from './components/LiveVoiceModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { LiveVoiceModal, LiveTranscriptTurn } from './components/LiveVoiceModal';
-import { NexusAssistantOverlay } from './components/NexusAssistantOverlay';
-import { exportConversationToPdf } from './utils/pdfExport';
+
+const AccountModal = lazy(() =>
+  import('./components/AccountModal').then((m) => ({ default: m.AccountModal }))
+);
+const RemindersModal = lazy(() =>
+  import('./components/RemindersModal').then((m) => ({ default: m.RemindersModal }))
+);
+const ReminderAlarmOverlay = lazy(() =>
+  import('./components/ReminderAlarmOverlay').then((m) => ({ default: m.ReminderAlarmOverlay }))
+);
+const FlashcardsModal = lazy(() =>
+  import('./components/FlashcardsModal').then((m) => ({ default: m.FlashcardsModal }))
+);
+const NexusSite = lazy(() =>
+  import('./components/NexusSite').then((m) => ({ default: m.NexusSite }))
+);
+const AdminPanelView = lazy(() =>
+  import('./components/AdminPanelView').then((m) => ({ default: m.AdminPanelView }))
+);
+const LiveVoiceModal = lazy(() =>
+  import('./components/LiveVoiceModal').then((m) => ({ default: m.LiveVoiceModal }))
+);
+const NexusAssistantOverlay = lazy(() =>
+  import('./components/NexusAssistantOverlay').then((m) => ({ default: m.NexusAssistantOverlay }))
+);
 import {
   Conversation,
   Message,
@@ -1444,13 +1462,17 @@ export default function App() {
     }
   }, [activeId, activeMessageCount, isThinking]);
 
-  // Keep viewport completely still while assistant text streams; only toggle the manual scroll-down arrow
+  // Keep viewport completely still while assistant text streams; avoid forced layout thrash per chunk
   useEffect(() => {
     if (!isLastMsgStreaming) return;
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setShowScrollBottom(distanceFromBottom > 160);
+    const rafId = window.requestAnimationFrame(() => {
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const shouldShow = distanceFromBottom > 160;
+      setShowScrollBottom((prev) => (prev === shouldShow ? prev : shouldShow));
+    });
+    return () => window.cancelAnimationFrame(rafId);
   }, [activeLastContentLength, isLastMsgStreaming]);
 
   const handleSignInAccount = async () => {
@@ -2218,7 +2240,10 @@ export default function App() {
 
   const handleExportPdf = () => {
     if (!activeConversation || activeConversation.messages.length === 0) return;
-    exportConversationToPdf(activeConversation);
+    const conv = activeConversation;
+    void import('./utils/pdfExport').then(({ exportConversationToPdf }) => {
+      exportConversationToPdf(conv);
+    });
   };
 
   const handleSendMessage = async (
@@ -2470,6 +2495,22 @@ export default function App() {
       );
     };
 
+    const clearStreamingMessage = () => {
+      if (!placeholderInserted) return;
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== activeConvKey) return c;
+          return {
+            ...c,
+            messages: c.messages.map((m) =>
+              m.id === streamingMsgId ? { ...m, content: '' } : m
+            ),
+            updatedAt: Date.now(),
+          };
+        })
+      );
+    };
+
     const upsertStreamingMessage = (textValue: string) => {
       if (!textValue) return;
       placeholderInserted = true;
@@ -2518,8 +2559,10 @@ export default function App() {
         upsertStreamingMessage(targetBuffer);
         return;
       }
-      // Throttle repaints (~45ms) so heavy rich blocks/tables never stutter the main thread
-      const waitMs = Math.max(0, 45 - (nowMs - lastPaintAt));
+      // Adaptive repaint throttle so long tables/code blocks never freeze the main thread mid-stream
+      const intervalMs =
+        targetBuffer.length > 2500 ? 140 : targetBuffer.length > 900 ? 85 : 45;
+      const waitMs = Math.max(0, intervalMs - (nowMs - lastPaintAt));
       if (waitMs === 0 && revealTimerId === null) {
         revealedLength = targetBuffer.length;
         lastPaintAt = nowMs;
@@ -2773,10 +2816,14 @@ export default function App() {
                     finalVisualResults = parsed.items;
                     upsertStreamingVisuals(parsed.items);
                   } else if (parsed.type === 'reset') {
+                    stopRevealLoop();
                     streamAccumulated = '';
                     targetBuffer = '';
                     revealedLength = 0;
                     streamErrorMsg = null;
+                    if (placeholderInserted) {
+                      clearStreamingMessage();
+                    }
                   } else if (parsed.type === 'chunk' && typeof parsed.text === 'string' && parsed.text.length > 0) {
                     streamAccumulated += parsed.text;
                     enqueueStreamText(streamAccumulated);
@@ -3240,19 +3287,21 @@ export default function App() {
     return (
       <>
         <OfflineIndicator />
-        <AdminPanelView
-          authUser={authUser}
-          theme={theme}
-          viewportStyle={viewportStyle}
-          onBackToChat={() => {
-            setAllowSiteWhenSignedIn(false);
-            navigateToView('chat');
-          }}
-          onGoHome={() => {
-            setAllowSiteWhenSignedIn(true);
-            navigateToView('site');
-          }}
-        />
+        <Suspense fallback={<div className="min-h-screen w-full bg-[#050810]" />}>
+          <AdminPanelView
+            authUser={authUser}
+            theme={theme}
+            viewportStyle={viewportStyle}
+            onBackToChat={() => {
+              setAllowSiteWhenSignedIn(false);
+              navigateToView('chat');
+            }}
+            onGoHome={() => {
+              setAllowSiteWhenSignedIn(true);
+              navigateToView('site');
+            }}
+          />
+        </Suspense>
       </>
     );
   }
@@ -3261,16 +3310,18 @@ export default function App() {
     return (
       <>
         <OfflineIndicator />
-        <NexusSite
-          theme={theme}
-          onEnterChat={handleEnterChatFromSite}
-          onSaveEmail={handleSaveEmailFromSite}
-          onSignInWithGoogle={handleSignInFromSite}
-          isReturningAccount={hasRegisteredEmail}
-          isAuthLoading={isAuthLoading}
-          authError={authError}
-          viewportStyle={viewportStyle}
-        />
+        <Suspense fallback={<div className="min-h-screen w-full bg-[#050810]" />}>
+          <NexusSite
+            theme={theme}
+            onEnterChat={handleEnterChatFromSite}
+            onSaveEmail={handleSaveEmailFromSite}
+            onSignInWithGoogle={handleSignInFromSite}
+            isReturningAccount={hasRegisteredEmail}
+            isAuthLoading={isAuthLoading}
+            authError={authError}
+            viewportStyle={viewportStyle}
+          />
+        </Suspense>
       </>
     );
   }
@@ -3346,129 +3397,145 @@ export default function App() {
         </>
       )}
 
-      <AccountModal
-        isOpen={isAccountOpen}
-        onClose={() => setIsAccountOpen(false)}
-        onGoHome={() => {
-          setIsAccountOpen(false);
-          setAllowSiteWhenSignedIn(true);
-          navigateToView('site');
-        }}
-        onOpenAdmin={
-          isNexusAdminUser(authUser)
-            ? () => {
-                setIsAccountOpen(false);
-                navigateToView('admin');
-              }
-            : undefined
-        }
-        authUser={authUser}
-        isAuthLoading={isAuthLoading}
-        authError={authError}
-        onSignIn={handleSignInAccount}
-        onSignOut={handleSignOutAccount}
-        userProfile={userProfile}
-        onUpdateProfile={(updater) => setUserProfile((prev) => updater(prev))}
-        responsePrefs={responsePrefs}
-        onUpdateResponsePrefs={(updater) => setResponsePrefs((prev) => updater(prev))}
-        onResetResponsePrefs={() => setResponsePrefs(DEFAULT_RESPONSE_PREFS)}
-        theme={theme}
-        onThemeChange={handleThemeChange}
-      />
-
-      <RemindersModal
-        isOpen={isRemindersOpen}
-        onClose={() => setIsRemindersOpen(false)}
-        reminders={reminders}
-        onAddReminder={handleAddReminder}
-        onToggleReminder={handleToggleReminder}
-        onSnoozeReminder={handleSnoozeReminder}
-        onDeleteReminder={handleDeleteReminder}
-        onClearCompleted={handleClearCompletedReminders}
-        theme={theme}
-        isSynced={Boolean(authUser)}
-        voiceName={responsePrefs.voiceName}
-        focusSession={focusSession}
-        onFocusAction={(patch) => setFocusSession((prev) => ({ ...prev, ...patch }))}
-        onTestAlarm={() => {
-          const now = Date.now();
-          const demo: Reminder = {
-            id: 'test-preview',
-            title: 'Teste de alarme do Nexus AI',
-            notes: 'Toque corrente e voz personalizada funcionando!',
-            dueAt: now,
-            completed: false,
-            createdAt: now,
-            updatedAt: now,
-          };
-          setAlarmMuted(false);
-          setAlarmQueue((prev) => [demo, ...prev.filter((r) => r.id !== 'test-preview')]);
-        }}
-      />
-
-      <ReminderAlarmOverlay
-        reminder={activeAlarm}
-        queueCount={alarmQueue.length}
-        theme={theme}
-        voiceName={responsePrefs.voiceName || 'Kore'}
-        isSpeaking={alarmSpeaking}
-        isMuted={alarmMuted}
-        onDismiss={() => {
-          if (!activeAlarm) return;
-          cyberAudio.playClick();
-          handleDismissReminder(activeAlarm.id, activeAlarm.dueAt);
-        }}
-        onComplete={() => {
-          if (!activeAlarm) return;
-          cyberAudio.playLike();
-          if (activeAlarm.id.startsWith('focus-') || activeAlarm.id === 'test-preview') {
-            stopAllAudioForReminder(activeAlarm.id);
-            setAlarmQueue((prev) => prev.filter((r) => r.id !== activeAlarm.id));
-          } else {
-            handleToggleReminder(activeAlarm.id);
-          }
-        }}
-        onSnooze={(minutes) => {
-          if (!activeAlarm) return;
-          cyberAudio.playClick();
-          stopAllAudioForReminder(activeAlarm.id);
-          if (activeAlarm.id.startsWith('focus-') || activeAlarm.id === 'test-preview') {
-            handleAddReminder({
-              title: activeAlarm.title,
-              notes: activeAlarm.notes,
-              dueAt: Date.now() + minutes * 60_000,
-            });
-            setAlarmQueue((prev) => prev.filter((r) => r.id !== activeAlarm.id));
-          } else {
-            handleSnoozeReminder(activeAlarm.id, minutes);
-          }
-        }}
-        onReplayVoice={() => {
-          if (!activeAlarm) return;
-          cyberAudio.unlock();
-          unlockAudioContextSync();
-          void speakReminderAlert(
-            activeAlarm.title,
-            activeAlarm.notes,
-            responsePrefs.voiceName || 'Kore',
-            {
-              onStart: () => setAlarmSpeaking(true),
-              onEnd: () => setAlarmSpeaking(false),
+      {isAccountOpen && (
+        <Suspense fallback={null}>
+          <AccountModal
+            isOpen={isAccountOpen}
+            onClose={() => setIsAccountOpen(false)}
+            onGoHome={() => {
+              setIsAccountOpen(false);
+              setAllowSiteWhenSignedIn(true);
+              navigateToView('site');
+            }}
+            onOpenAdmin={
+              isNexusAdminUser(authUser)
+                ? () => {
+                    setIsAccountOpen(false);
+                    navigateToView('admin');
+                  }
+                : undefined
             }
-          );
-        }}
-        onToggleMute={() => {
-          cyberAudio.playClick();
-          setAlarmMuted((prev) => !prev);
-        }}
-      />
+            authUser={authUser}
+            isAuthLoading={isAuthLoading}
+            authError={authError}
+            onSignIn={handleSignInAccount}
+            onSignOut={handleSignOutAccount}
+            userProfile={userProfile}
+            onUpdateProfile={(updater) => setUserProfile((prev) => updater(prev))}
+            responsePrefs={responsePrefs}
+            onUpdateResponsePrefs={(updater) => setResponsePrefs((prev) => updater(prev))}
+            onResetResponsePrefs={() => setResponsePrefs(DEFAULT_RESPONSE_PREFS)}
+            theme={theme}
+            onThemeChange={handleThemeChange}
+          />
+        </Suspense>
+      )}
 
-      <FlashcardsModal
-        isOpen={isStudyOpen}
-        onClose={() => setIsStudyOpen(false)}
-        sourceContent={studySourceContent}
-        theme={theme}
-      />
+      {isRemindersOpen && (
+        <Suspense fallback={null}>
+          <RemindersModal
+            isOpen={isRemindersOpen}
+            onClose={() => setIsRemindersOpen(false)}
+            reminders={reminders}
+            onAddReminder={handleAddReminder}
+            onToggleReminder={handleToggleReminder}
+            onSnoozeReminder={handleSnoozeReminder}
+            onDeleteReminder={handleDeleteReminder}
+            onClearCompleted={handleClearCompletedReminders}
+            theme={theme}
+            isSynced={Boolean(authUser)}
+            voiceName={responsePrefs.voiceName}
+            focusSession={focusSession}
+            onFocusAction={(patch) => setFocusSession((prev) => ({ ...prev, ...patch }))}
+            onTestAlarm={() => {
+              const now = Date.now();
+              const demo: Reminder = {
+                id: 'test-preview',
+                title: 'Teste de alarme do Nexus AI',
+                notes: 'Toque corrente e voz personalizada funcionando!',
+                dueAt: now,
+                completed: false,
+                createdAt: now,
+                updatedAt: now,
+              };
+              setAlarmMuted(false);
+              setAlarmQueue((prev) => [demo, ...prev.filter((r) => r.id !== 'test-preview')]);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {activeAlarm && (
+        <Suspense fallback={null}>
+          <ReminderAlarmOverlay
+            reminder={activeAlarm}
+            queueCount={alarmQueue.length}
+            theme={theme}
+            voiceName={responsePrefs.voiceName || 'Kore'}
+            isSpeaking={alarmSpeaking}
+            isMuted={alarmMuted}
+            onDismiss={() => {
+              if (!activeAlarm) return;
+              cyberAudio.playClick();
+              handleDismissReminder(activeAlarm.id, activeAlarm.dueAt);
+            }}
+            onComplete={() => {
+              if (!activeAlarm) return;
+              cyberAudio.playLike();
+              if (activeAlarm.id.startsWith('focus-') || activeAlarm.id === 'test-preview') {
+                stopAllAudioForReminder(activeAlarm.id);
+                setAlarmQueue((prev) => prev.filter((r) => r.id !== activeAlarm.id));
+              } else {
+                handleToggleReminder(activeAlarm.id);
+              }
+            }}
+            onSnooze={(minutes) => {
+              if (!activeAlarm) return;
+              cyberAudio.playClick();
+              stopAllAudioForReminder(activeAlarm.id);
+              if (activeAlarm.id.startsWith('focus-') || activeAlarm.id === 'test-preview') {
+                handleAddReminder({
+                  title: activeAlarm.title,
+                  notes: activeAlarm.notes,
+                  dueAt: Date.now() + minutes * 60_000,
+                });
+                setAlarmQueue((prev) => prev.filter((r) => r.id !== activeAlarm.id));
+              } else {
+                handleSnoozeReminder(activeAlarm.id, minutes);
+              }
+            }}
+            onReplayVoice={() => {
+              if (!activeAlarm) return;
+              cyberAudio.unlock();
+              unlockAudioContextSync();
+              void speakReminderAlert(
+                activeAlarm.title,
+                activeAlarm.notes,
+                responsePrefs.voiceName || 'Kore',
+                {
+                  onStart: () => setAlarmSpeaking(true),
+                  onEnd: () => setAlarmSpeaking(false),
+                }
+              );
+            }}
+            onToggleMute={() => {
+              cyberAudio.playClick();
+              setAlarmMuted((prev) => !prev);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {isStudyOpen && (
+        <Suspense fallback={null}>
+          <FlashcardsModal
+            isOpen={isStudyOpen}
+            onClose={() => setIsStudyOpen(false)}
+            sourceContent={studySourceContent}
+            theme={theme}
+          />
+        </Suspense>
+      )}
 
       {focusSession.running && !isRemindersOpen && (
         <button
@@ -3632,43 +3699,51 @@ export default function App() {
         </div>
       )}
 
-      <LiveVoiceModal
-        isOpen={isLiveVoiceOpen}
-        onClose={handleCloseLiveVoice}
-        voiceName={responsePrefs.voiceName}
-        userName={userProfile.name || authUser?.displayName || undefined}
-        persona={persona}
-        slangTerms={userProfile.slangTerms}
-        theme={theme}
-      />
+      {isLiveVoiceOpen && (
+        <Suspense fallback={null}>
+          <LiveVoiceModal
+            isOpen={isLiveVoiceOpen}
+            onClose={handleCloseLiveVoice}
+            voiceName={responsePrefs.voiceName}
+            userName={userProfile.name || authUser?.displayName || undefined}
+            persona={persona}
+            slangTerms={userProfile.slangTerms}
+            theme={theme}
+          />
+        </Suspense>
+      )}
 
-      <NexusAssistantOverlay
-        isOpen={isAssistantOpen}
-        initialMode={assistantInitialMode}
-        theme={theme}
-        voiceName={responsePrefs.voiceName}
-        userName={userProfile.name || authUser?.displayName || undefined}
-        persona={persona}
-        slangTerms={userProfile.slangTerms}
-        onClose={(savedTurns) => {
-          setIsAssistantOpen(false);
-          if (savedTurns && savedTurns.length > 0) {
-            handleCloseLiveVoice(savedTurns);
-          }
-        }}
-        onOpenFullApp={(savedTurns) => {
-          setIsAssistantOpen(false);
-          if (savedTurns && savedTurns.length > 0) {
-            handleCloseLiveVoice(savedTurns);
-          }
-          navigateToView('chat');
-        }}
-        onSendText={(text) => {
-          setIsAssistantOpen(false);
-          navigateToView('chat');
-          void handleSendMessage(text);
-        }}
-      />
+      {isAssistantOpen && (
+        <Suspense fallback={null}>
+          <NexusAssistantOverlay
+            isOpen={isAssistantOpen}
+            initialMode={assistantInitialMode}
+            theme={theme}
+            voiceName={responsePrefs.voiceName}
+            userName={userProfile.name || authUser?.displayName || undefined}
+            persona={persona}
+            slangTerms={userProfile.slangTerms}
+            onClose={(savedTurns) => {
+              setIsAssistantOpen(false);
+              if (savedTurns && savedTurns.length > 0) {
+                handleCloseLiveVoice(savedTurns);
+              }
+            }}
+            onOpenFullApp={(savedTurns) => {
+              setIsAssistantOpen(false);
+              if (savedTurns && savedTurns.length > 0) {
+                handleCloseLiveVoice(savedTurns);
+              }
+              navigateToView('chat');
+            }}
+            onSendText={(text) => {
+              setIsAssistantOpen(false);
+              navigateToView('chat');
+              void handleSendMessage(text);
+            }}
+          />
+        </Suspense>
+      )}
 
       <Sidebar
         conversations={conversations}

@@ -15,6 +15,54 @@ export interface AppUpdateEntry {
  */
 export const BUILTIN_APP_UPDATES: AppUpdateEntry[] = [
   {
+    id: 'upd-2026-12-22-camera-qr-focus',
+    title: 'Leitor de QR Code com análise de segurança + Foco por toque na Câmera',
+    summary:
+      'O modo câmera agora detecta QR Codes em tempo real (e também em fotos enviadas da galeria ou print) com botão de 1 toque "Verificar segurança com o Nexus". Checagem real de HTTPS, encurtadores/redirecionamentos, falsificação de marca, phishing, redes Wi-Fi, códigos Pix (recebedor/valor/chave) e esquemas perigosos, enviando o link direto clicável apenas quando seguro. Adicionado toque na tela para focar com mira animada, botão de refoco, captura em alta nitidez, zoom e lanterna quando o aparelho oferece suporte.',
+    category: 'feature',
+    createdAt: Date.parse('2026-12-22T08:06:00-08:00'),
+  },
+  {
+    id: 'upd-2026-12-22-qr-ssrf-protection',
+    title: 'Proteção anti-SSRF na verificação de links de QR Code',
+    summary:
+      'Novo endpoint /api/qr/analyze e validação no servidor com bloqueio rigoroso de IPs privados, loopback, metadados de nuvem, esquemas não-HTTP e limite seguro de redirecionamentos (HEAD manual, até 4 saltos). Links classificados como perigosos nunca são exibidos como clicáveis.',
+    category: 'security',
+    createdAt: Date.parse('2026-12-22T08:05:00-08:00'),
+  },
+  {
+    id: 'upd-2026-12-22-streaming-anti-freeze',
+    title: 'Correção de travamentos no meio das respostas e streaming contínuo',
+    summary:
+      'Removido o bloqueio de até 1,4 s antes do primeiro trecho que esperava imagens; priorizado o streaming estável (gemini-3.1-flash-lite) em perguntas simples, intermediárias, avançadas (exceto Dev/L4) e buscas já carregadas para evitar quedas por alta demanda (503); aumentado o limite de silêncio no meio do texto (7,5 s -> 14 s); resgate automático convertido para streaming real; e suavizadas as atualizações de tela e rolagem em respostas longas (com limpeza correta no reset).',
+    category: 'fix',
+    createdAt: Date.parse('2026-12-22T08:01:00-08:00'),
+  },
+  {
+    id: 'upd-2026-12-22-performance-boost',
+    title: 'Melhorias de desempenho: failover rápido, modais sob demanda e gzip',
+    summary:
+      'Circuit breaker agora isola modelos instáveis já na 1ª falha temporária (pulando em 0 ms na próxima mensagem); desabafos emocionais não acionam busca na web à toa; modais pesados e exportação de PDF passaram a carregar sob demanda (~300 KB fora do pacote inicial); MarkdownRenderer memoizado com content-visibility nas mensagens antigas; compressão HTTP gzip no servidor (sem atrasar SSE) e cache de busca independente da ordem das palavras.',
+    category: 'improvement',
+    createdAt: Date.parse('2026-12-22T07:54:00-08:00'),
+  },
+  {
+    id: 'upd-2026-12-22-humor-greetings',
+    title: 'Humor natural, gírias, saudações criativas e correção de PDF/marcadores',
+    summary:
+      'O Nexus agora ri junto, entra na brincadeira com tiradas leves e criativas quando o usuário usa humor, memes ou gírias (mantendo empatia total em assuntos sensíveis e sobriedade no tom profissional), e usa saudações calorosas adaptadas ao horário do dia. Corrigidos vazamentos de prefixo de cor e blocos sem fechamento na exportação de PDF, limite de tokens de humor rápido e continuidade de gírias.',
+    category: 'feature',
+    createdAt: Date.parse('2026-12-22T07:48:00-08:00'),
+  },
+  {
+    id: 'upd-2026-12-22-rich-blocks-themes',
+    title: 'Correção de blocos de cópia, novos formatos ricos e troca instantânea de tema',
+    summary:
+      'Corrigidos marcadores ==cor:...== e vazamentos de "```Copiar"; blocos de cópia puros (poemas, cartas e textos prontos sem sujeira visual); novos blocos visuais (métricas, prós/contras, linha do tempo, barras de progresso, recolhíveis e citações destacadas); pesquisa paralela mais rápida e ampla; e troca de tema instantânea (incluindo Ultron sem atraso de animação).',
+    category: 'improvement',
+    createdAt: Date.parse('2026-12-22T07:20:00-08:00'),
+  },
+  {
     id: 'upd-2026-12-20-visual-admin',
     title: 'Fotos específicas de produtos + aba de Atualizações no Admin',
     summary:

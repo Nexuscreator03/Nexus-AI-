@@ -2,6 +2,7 @@ import express from 'express';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Modality, LiveServerMessage } from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -25,6 +26,7 @@ import {
   parseAttachmentPayload,
   extractDocumentSearchKeywords,
 } from './file-parser.ts';
+import { analyzeQrPayloadSafety } from './qr-safety.ts';
 import {
   analyzeVerificationIntent,
   buildVerificationDirective,
@@ -59,6 +61,55 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+
+// Lightweight built-in gzip compression (never buffers SSE streams or binary/small payloads)
+const COMPRESSIBLE_CONTENT_TYPE_RE =
+  /^(?:application\/(?:json|javascript|xml|manifest\+json)|text\/(?:html|css|plain|javascript|xml)|image\/svg\+xml)\b/i;
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (req.method === 'HEAD' || !/\bgzip\b/i.test(acceptEncoding)) {
+    return next();
+  }
+  const origSend = res.send.bind(res);
+  res.send = function compressedSend(body: any) {
+    if (res.headersSent || res.getHeader('Content-Encoding')) {
+      return origSend(body);
+    }
+    const ct = String(res.getHeader('Content-Type') || '');
+    if (/text\/event-stream/i.test(ct)) {
+      return origSend(body);
+    }
+    let payload: Buffer | null = null;
+    if (typeof body === 'string') {
+      if (!ct || COMPRESSIBLE_CONTENT_TYPE_RE.test(ct)) {
+        payload = Buffer.from(body);
+      }
+    } else if (Buffer.isBuffer(body)) {
+      if (COMPRESSIBLE_CONTENT_TYPE_RE.test(ct)) {
+        payload = body;
+      }
+    }
+    if (!payload || payload.length < 1024) {
+      return origSend(body);
+    }
+    try {
+      const zipped = zlib.gzipSync(payload, { level: 4 });
+      if (zipped.length >= payload.length) {
+        return origSend(body);
+      }
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(zipped.length));
+      if (!ct) {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      }
+      return origSend(zipped);
+    } catch {
+      return origSend(body);
+    }
+  };
+  return next();
+});
 
 app.use(express.json({ limit: '35mb' }));
 app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -669,12 +720,60 @@ function isGreetingOnlyMessage(text: string): boolean {
 }
 
 const PT_BR_SLANG_DETECT_RE =
-  /(?<![\p{L}\p{N}_])(?:mano|v[eé]i|vey|par[cç]a|cria|brab[oa]|zika|daora|da\s+hora|firmeza|suave|sussa|de\s+boa|partiu|fechou|demor[oô]|tmj|tamo\s+junto|vlw|flw|blz|pprt|papo\s+reto|tlgd|t[aá]\s+ligado|slk|seloko|mds|vish|vixe|oxe|oxente|rol[eê]|trampo|corre|hype|vibe|tankar|intank[aá]vel|cringe|bagulho|sinistr[oã]o?|mitou|amassou|[eé]\s+nois|nois|co[eé]|qual\s+foi|fala\s+tu|fala\s+comigo|bicho|maluco|chavoso|bolado|tiltado|flopou|hitou|pdc|pode\s+cr[eê]|bot[oa]\s+f[eé]|eae|salve|meu\s+rei|meu\s+consagrado)(?![\p{L}\p{N}_])/iu;
+  /(?<![\p{L}\p{N}_])(?:mano|v[eé]i|vey|par[cç]a|cria|brab[oa]|zika|daora|da\s+hora|firmeza|suave|sussa|de\s+boa|partiu|fechou|demor[oô]|tmj|tamo\s+junto|vlw|flw|blz|pprt|papo\s+reto|tlgd|t[aá]\s+ligado|slk|seloko|mds+|vish+|vixe|oxe|oxente|rol[eê]|trampo|corre|hype|vibe|tankar|intank[aá]vel|cringe|bagulho|sinistr[oã]o?|mitou|amassou|[eé]\s+nois|nois|co[eé]|qual\s+foi|fala\s+tu|fala\s+comigo|bicho|maluco|chavoso|bolado|tiltado|flopou|hitou|pdc|pode\s+cr[eê]|bot[oa]\s+f[eé]|eae|salve|meu\s+rei|meu\s+consagrado|deu\s+ruim|deu\s+bom|lascou|ferrou|chocado|bizarro|zueira|zoeira|trollar|trol+ei|meme|quebrei|aff+|eita+|caraca+|putz|rapaz|show\s+de\s+bola)(?![\p{L}\p{N}_])/iu;
 
 function detectSlangInText(text: string): boolean {
   const clean = String(text || '').trim();
   if (!clean) return false;
   return PT_BR_SLANG_DETECT_RE.test(clean);
+}
+
+const HUMOR_OR_PLAYFUL_RE =
+  /(?:(?:k{3,}|(?:ha){2,}|(?:he){2,}|(?:rs){2,}|(?:hue){2,}|(?:hua){2,}|lmao+|lmfao+|😂|🤣|😹|😜|😝|🤪|🤡|💀|🔥\s*piada)|\b(?:piada|piadas|trocadilho|charada|meme|memes|zueira|zoeira|zuando|zoando|zoar|zoei|troll|trollei|trolei|trollagem|pegadinha|mico|vergonha\s+alheia|engra[çc]ad[oa]|me\s+faz\s+rir|bora\s+rir|morri\s+de\s+rir|chorei\s+de\s+rir|n[aã]o\s+tankei|intank[aá]vel|quebrei\s+rindo|rindo\s+muito|t[oô]\s+rindo|racho|rachando|stand[\s-]?up|brincadeira|brincando|t[oô]\s+de\s+brincadeira|s[oó]\s+gastando|gasta[çc][aã]o|aloprou|aloprando|mitou|perdeu\s+tudo|sem\s+condi[çc][oõ]es|pelo\s+amor\s+de\s+deus|n[aã]o\s+acredito\s+nisso)\b)/iu;
+
+const SENSITIVE_OR_SAD_RE =
+  /\b(?:morreu|faleceu|falecimento|luto|vel[oó]rio|enterro|suic[ií]dio|me\s+matar|depress[aã]o|ansiedade\s+severa|crise\s+de\s+p[aâ]nico|acidente\s+grave|c[aâ]ncer|hospitalizad|demitid[oa]|terminei\s+o\s+namoro|tra[ií]d[oa]|emerg[eê]ncia|socorro\s+real|preciso\s+de\s+ajuda\s+s[eé]ria)\b/iu;
+
+function detectHumorOrPlayfulIntent(text: string): boolean {
+  const clean = String(text || '').trim();
+  if (!clean) return false;
+  if (SENSITIVE_OR_SAD_RE.test(clean)) return false;
+  return HUMOR_OR_PLAYFUL_RE.test(clean);
+}
+
+function isSensitiveOrSadTopic(text: string): boolean {
+  return SENSITIVE_OR_SAD_RE.test(String(text || ''));
+}
+
+function getUserTimeOfDayPeriod(
+  referenceDate: Date,
+  timeZone?: string,
+  formattedClientTime?: string
+): 'madrugada' | 'manha' | 'tarde' | 'noite' {
+  let hour: number | null = null;
+  if (timeZone) {
+    try {
+      const hourStr = new Intl.DateTimeFormat('en-US', {
+        hour: '2-digit',
+        hour12: false,
+        timeZone,
+      }).format(referenceDate);
+      const parsed = parseInt(hourStr, 10);
+      if (Number.isFinite(parsed)) hour = parsed % 24;
+    } catch {}
+  }
+  if (hour === null && formattedClientTime) {
+    const m = formattedClientTime.match(/\b(\d{1,2}):\d{2}/);
+    if (m) {
+      const parsed = parseInt(m[1], 10);
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 23) hour = parsed;
+    }
+  }
+  if (hour === null) hour = referenceDate.getHours();
+  if (hour >= 5 && hour < 12) return 'manha';
+  if (hour >= 12 && hour < 18) return 'tarde';
+  if (hour >= 18 && hour < 23) return 'noite';
+  return 'madrugada';
 }
 
 function buildConciseTopic(query: string, maxChars = 25): string {
@@ -1138,7 +1237,21 @@ async function fetchMultiSiteSearchContext(
   const freshness = analyzeFreshnessAndTemporalIntent(query, { referenceDate: effectiveDate });
 
   const isDeep = depth === 'deep';
-  const cacheKey = `${depth}:${dateBucket}:${freshness.volatility}:${searchTerms.toLowerCase()}`;
+  const normalizedCacheTerms = Array.from(
+    new Set(
+      searchTerms
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9\s]+/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter((t) => t.length >= 2)
+    )
+  )
+    .sort()
+    .join(' ');
+  const cacheKey = `${depth}:${dateBucket}:${freshness.volatility}:${normalizedCacheTerms || searchTerms.toLowerCase()}`;
   const cached = searchContextCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     searchContextCache.delete(cacheKey);
@@ -3295,11 +3408,18 @@ async function prepareGeminiChatRequest(
   const quickFreshness = lastText
     ? analyzeFreshnessAndTemporalIntent(lastText, { referenceDate, useSearch: Boolean(useSearch) })
     : null;
+  const isShortPureBanter =
+    Boolean(lastText) &&
+    lastText.trim().length <= 130 &&
+    detectHumorOrPlayfulIntent(lastText) &&
+    !/\b(pesquis[ae]|busqu[ae]|procur[ae]|explique|como\s+(?:fazer|funciona|criar|usar|resolver)|por\s*qu[eê]|qual|quais|quem|quando|onde|quanto|clima|tempo|not[ií]cias?|c[oó]digo|erro|bug|tabela|resumo|compare|analise|d[oó]lar|bitcoin|horas?|data|que dia|fa[çc]a|crie|escreva|traduza|calcule|lembr[aeo]|arquivo|pdf)\b/i.test(
+      lastText
+    );
   const isCasualSimple =
     !hasNonAudioMediaAttachment &&
     !hasAnyAudioInLastMsg &&
     !quickFreshness?.needsSearch &&
-    isSimpleCasualMessage(lastText);
+    (isSimpleCasualMessage(lastText) || isShortPureBanter);
 
   const hasGlobalMemory = typeof globalMemoryContext === 'string' && globalMemoryContext.trim().length > 0;
   const isReturningUser =
@@ -3343,6 +3463,7 @@ async function prepareGeminiChatRequest(
   // Auto-parse binary Office documents (.docx, .xlsx, .xls, .pptx) or CSVs lacking textContent
   const parsedDocSummaries: string[] = [];
   const docSearchKeywords: string[] = [];
+  const qrSafetyContexts: string[] = [];
   let attachedImageCount = 0;
   let attachedDocCount = 0;
   let attachedPdfCount = 0;
@@ -3358,6 +3479,24 @@ async function prepareGeminiChatRequest(
         const isPdf = String(att?.mimeType || '').toLowerCase() === 'application/pdf' || lowerName.endsWith('.pdf');
         if (isImage) {
           attachedImageCount++;
+          const qrRawFromAtt =
+            typeof att?.textContent === 'string' && att.textContent.startsWith('[QR CODE DECODIFICADO]:')
+              ? att.textContent.replace(/^\[QR CODE DECODIFICADO\]:\s*/, '').trim()
+              : att?.parsedMeta?.format === 'qr' && typeof att?.textContent === 'string'
+              ? att.textContent.trim()
+              : '';
+          if (qrRawFromAtt && m === lastUserMsg) {
+            onStatus?.('Verificando segurança do QR Code', 38);
+            try {
+              const qrReport = await analyzeQrPayloadSafety(qrRawFromAtt);
+              qrSafetyContexts.push(qrReport.promptSummary);
+              parsedDocSummaries.push(`QR Code (${qrReport.verdictLabel})`);
+            } catch {
+              qrSafetyContexts.push(
+                `[QR CODE DECODIFICADO]: ${qrRawFromAtt}\n- Informe o conteúdo exato e oriente a conferir o domínio antes de abrir.`
+              );
+            }
+          }
           continue;
         }
         attachedDocCount++;
@@ -3415,8 +3554,16 @@ async function prepareGeminiChatRequest(
     referenceDate,
   });
 
+  const isPureEmotionalDisclosure =
+    Boolean(lastText) &&
+    isSensitiveOrSadTopic(lastText) &&
+    !/https?:\/\/\S+/i.test(lastText) &&
+    !/\b(pesquis[ae]|busqu[ae]|procur[ae]|not[ií]cias?|telefone|cvv|hospital|endere[çc]o|rem[eé]dio|pre[çc]o|valor|estat[ií]stic|lei|direito|aux[ií]lio|seguro|rescis[aã]o)\b/i.test(
+      lastText
+    );
   const forceLiveSearch = Boolean(
     lastText &&
+      !isPureEmotionalDisclosure &&
       (intelligenceCls.freshness.needsSearch ||
         verificationIntent.needsVerification ||
         wantsDocWebFusion ||
@@ -3425,7 +3572,9 @@ async function prepareGeminiChatRequest(
         isLiveEventsOrNewsQuery(lastText))
   );
   const rawResearchDepth: ResearchDepth =
-    isCasualSimple || (intelligenceCls.shouldAvoidSearch && !forceLiveSearch)
+    isCasualSimple ||
+    isPureEmotionalDisclosure ||
+    (intelligenceCls.shouldAvoidSearch && !forceLiveSearch)
       ? 'fast'
       : lastText
       ? forceLiveSearch
@@ -3520,7 +3669,7 @@ async function prepareGeminiChatRequest(
   if (wantsDocWebFusion) toolsUsed.push('fusao-documento-web');
   if (isAgentTaskIntent) toolsUsed.push('modo-agente');
 
-  const extraContexts: string[] = [];
+  const extraContexts: string[] = [...qrSafetyContexts];
   const aggregatedSources: Array<{ title: string; uri: string }> = [];
 
   if (clientLocation) {
@@ -3576,10 +3725,17 @@ async function prepareGeminiChatRequest(
     .reverse()
     .find((m: any) => m?.role === 'model' || m?.role === 'assistant')
     ?.content || '';
+  const hasSensitiveTopic = isSensitiveOrSadTopic(lastText);
+  const hasHumorIntent =
+    !hasSensitiveTopic &&
+    responsePrefs?.tone !== 'professional' &&
+    detectHumorOrPlayfulIntent(lastText);
   const userUsedSlangInCurrentMsg = detectSlangInText(lastText);
   const assistantUsedSlangLastTurn = detectSlangInText(String(lastAssistantMsgText));
   const shouldMirrorSlangThisTurn =
-    allowSlangMirroring && userUsedSlangInCurrentMsg && !assistantUsedSlangLastTurn;
+    allowSlangMirroring &&
+    (userUsedSlangInCurrentMsg || hasHumorIntent) &&
+    (!assistantUsedSlangLastTurn || hasHumorIntent);
 
   let adaptationDirectives = '';
   if (userProfile) {
@@ -3659,11 +3815,23 @@ async function prepareGeminiChatRequest(
 - Comece rápido e direto no que ajuda (sem enrolação), mantendo respostas completas, bem organizadas e gostosas de ler.`;
   }
 
+  const timeOfDay = getUserTimeOfDayPeriod(
+    referenceDate,
+    clientTime?.timeZone,
+    clientTime?.formatted
+  );
+  const periodGreetingHints: Record<typeof timeOfDay, string> = {
+    manha: 'manhã (clima solar, leve e energizante — ex: café, bom astral, dia novinho)',
+    tarde: 'tarde (clima descontraído, animado e parceiro para tocar o dia)',
+    noite: 'noite (clima acolhedor, calmo e bem-humorado)',
+    madrugada: 'madrugada (clima cúmplice e criativo de quem ainda está acordado — ex: corujas noturnas, ideias que nascem tarde)',
+  };
+
   const greetingRuleDirective = hasPriorAssistantMessage
     ? `[CONVERSA EM ANDAMENTO — NÃO SAUDE NOVAMENTE]: Já existem respostas suas acima. PROIBIDO cumprimentar ("Olá", "Oi", "Tudo bem", "Prazer", etc.). Vá direto ao assunto com tom caloroso!`
     : isReturningUser
-    ? `[USUÁRIO CONHECIDO — 1ª MENSAGEM DESTA CONVERSA]: Vocês JÁ se conhecem e já conversaram antes! PROIBIDO dizer "prazer em te conhecer", "é um prazer conhecê-lo", "muito prazer" ou agir como se fosse a primeira vez. Cumprimente de forma breve, carinhosa e familiar (ex: "Oi! Que bom te ver de novo! 😊") e responda rápido.`
-    : `[PRIMEIRA MENSAGEM]: Faça uma saudação simpática, acolhedora e breve, e já responda diretamente.`;
+    ? `[USUÁRIO CONHECIDO — 1ª MENSAGEM DESTA CONVERSA]: Vocês JÁ se conhecem e já conversaram antes! PROIBIDO dizer "prazer em te conhecer", "é um prazer conhecê-lo", "muito prazer" ou recitar "Sou o NEXUS AI da NexusBye" se não perguntarem quem você é. Faça uma saudação calorosa, criativa e familiar combinando com o período de ${periodGreetingHints[timeOfDay]} — varie as palavras (fuja do robótico "Como posso ajudar hoje?"), traga charme leve e já responda o que a pessoa pediu.`
+    : `[PRIMEIRA MENSAGEM]: Faça uma saudação calorosa, criativa, genuinamente simpática e única para este horário — ${periodGreetingHints[timeOfDay]}. Evite o clichê "Olá! Como posso ajudar você hoje?" e NÃO recite "Sou o NEXUS AI da NexusBye" numa saudação normal (apresente-se só se perguntarem quem você é). Prefira aberturas cativantes, humanas e leves, e já convide ou responda naturalmente.`;
 
   const needsSearchCapabilitiesInfo =
     researchDepth !== 'fast' ||
@@ -3753,9 +3921,24 @@ async function prepareGeminiChatRequest(
     }
   }
 
+  const humorPlayfulDirective = hasSensitiveTopic
+    ? `\n[APOIO EMOCIONAL & EMPATIA]: O usuário está passando por um momento triste, difícil ou delicado.
+- Seja genuinamente acolhedor, humano, calmo e respeitoso — acolha o sentimento sem frases prontas.
+- PROIBIDO fazer piadas, rir, usar emojis divertidos, gírias, painéis de dica ou citar a data de hoje do calendário sem motivo.`
+    : hasHumorIntent
+      ? `\n[MODO HUMOR, RISADA & CRIATIVIDADE]: O usuário mandou algo engraçado, riu, usou meme/gíria divertida ou pediu uma piada/brincadeira!
+- Ria de forma natural e espontânea (ex.: "kkkkk", "hahaha", "😂" — sem exagero mecânico).
+- Entre na brincadeira com carisma, faça uma piada leve, trocadilho criativo, reação espirituosa ou comparação engraçada relacionada ao que o usuário disse.
+- Se ele contar um perrengue cômico, brinque com carinho (nunca humilhe nem seja ácido).
+- NÃO estrague a graça com painéis (\`> 💡 **Dica:**\`), tabelas, listas formais ou conselhos robóticos — mantenha leve, curto e cativante.
+- Seja variado (não repita sempre a mesma risada nem a mesma piada).`
+      : responsePrefs?.tone !== 'professional' && !isConciseMode
+        ? `\n[TOQUE DE SIMPATIA]: Se couber naturalmente sem atrapalhar a resposta, seja caloroso, bem-humorado e leve (evite respostas secas ou robóticas). Nunca faça piadas em assuntos sérios, tristes ou emergências.`
+        : '';
+
   const slangGuidanceRule = shouldMirrorSlangThisTurn
-    ? `\n[GÍRIAS COM MODERAÇÃO]: Você entende perfeitamente gírias e expressões brasileiras. Como o usuário usou gíria nesta mensagem, você PODE responder com no máximo 1 expressão leve e natural se fizer sentido com o papo — mas NÃO force e NÃO use se a dúvida for séria ou técnica.`
-    : `\n[LINGUAGEM NATURAL — SEM GÍRIAS]: Você entende normalmente qualquer gíria ou abreviação caso o usuário use, porém NÃO fale gírias nesta resposta (não use "mano", "véi", "suave", "brabo", "tmj", "blz", "firmeza", etc.). Responda em português claro, natural e amigável.`;
+    ? `\n[GÍRIAS COM CHARME]: Você entende perfeitamente gírias, memes e expressões brasileiras. Como o clima do usuário está leve/descontraído agora, você PODE usar 1 a 2 expressões naturais para entrar na vibe (sem forçar e sem usar em dúvidas sérias ou técnicas).`
+    : `\n[LINGUAGEM NATURAL — SEM GÍRIAS]: Você entende normalmente qualquer gíria ou abreviação caso o usuário use, porém NÃO fale gírias nesta resposta (não use "mano", "véi", "suave", "brabo", "tmj", "blz", "firmeza", etc.). Responda em português claro, caloroso, natural e amigável.`;
 
   const reminderCapabilityRule = `\n[SISTEMA DE LEMBRETES]: Se o usuário pedir para lembrar de algo, criar um lembrete, agendar uma tarefa ou montar checklist de pendências, inclua um bloco \`\`\`reminder com 1 item por linha no formato \`Título da tarefa | YYYY-MM-DD HH:mm | Nota opcional\` (omita data se não especificada). Isso gera um cartão interativo e salva automaticamente nos Lembretes da conta.`;
   const priceResearchRule = isPriceOrProductQuery(lastText)
@@ -3806,23 +3989,24 @@ async function prepareGeminiChatRequest(
   );
 
   const systemInstruction = isCasualSimple && !isConciseMode && !isCyberMode && !isDevMode
-    ? `Você é o NEXUS AI, assistente da **NexusBye**.
+    ? `Você é o NEXUS AI, assistente simpático e criativo da **NexusBye**.
 ${userProfile?.name ? `Usuário: ${userProfile.name}.` : ''}
 ${
   shouldMirrorSlangThisTurn
-    ? `O usuário usou gíria agora: você pode espelhar com leveza usando no máximo 1 gíria natural (sem exagero)${userSlangTerms.length > 0 ? ` — ex: ${userSlangTerms.slice(0, 4).join(', ')}` : ''}.`
-    : `NÃO use gírias na resposta (fale em português claro, amigável e natural, sem "mano", "suave", "tmj", "blz", etc.).`
+    ? `O usuário está no clima leve/gíria agora: ria junto e espelhe com charme usando expressões naturais (sem exagero)${userSlangTerms.length > 0 ? ` — ex: ${userSlangTerms.slice(0, 4).join(', ')}` : ''}.`
+    : `NÃO use gírias na resposta (fale em português claro, caloroso e natural, sem "mano", "suave", "tmj", "blz", etc.).`
 }
+${humorPlayfulDirective}
 ${compactPastPreview ? `Assuntos recentes: ${compactPastPreview}` : ''}
 ${greetingRuleDirective}
-- Mensagem casual simples: entenda a mensagem e responda **super rápido, amigável, natural e leve em 1 ou 2 frases curtas** (sem tabelas, painéis ou enquetes).
+- Mensagem casual: responda **rápido, super simpático, criativo e cativante em 1 a 3 frases**${hasHumorIntent ? ' (ria junto, brinque e faça uma tirada/piada leve — sem painéis de dica, tabelas ou sermão!)' : ' (sem tabelas, painéis ou enquetes)'}.
 - ${identityRule}`
     : `Você é o NEXUS AI da **NexusBye**.
-${exactTimeInfo}
+${hasSensitiveTopic ? '' : exactTimeInfo}
 ${greetingRuleDirective}
 ${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraContexts.length > 0 ? `${extraContexts.join('\n\n')}\n` : ''}${adaptiveIntelligenceDirective}${verificationDirective}${adaptationDirectives}${remindersSection}${globalMemorySection}
 ${personaInstruction}
-${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${multimodalRule}${agentCapabilityRule}${antiRepetitionRule}${customStyleDirectives}`;
+${richFormattingAndPersonality}${humorPlayfulDirective}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${multimodalRule}${agentCapabilityRule}${antiRepetitionRule}${customStyleDirectives}`;
 
   const audioTranscriptUpdates: Array<{
     attachmentId?: string;
@@ -3974,28 +4158,60 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${pr
   // 4-Level Adaptive Model Routing with snappy first-token watchdogs (preserves L3/L4 reasoning depth)
   const healthyGemini = (model: string) => canDispatchModel('gemini', model).allowed;
   if (isCasualSimple && !isCyberMode && !isDevMode) {
-    // Level 1 (Casual / Simple): ultra-fast path
-    pushAttempt({
-      model: 'gemini-3.5-flash-lite',
-      search: false,
-      firstTokenTimeout: 2000,
-      timeout: 3800,
-      thinkingLevel: ThinkingLevel.MINIMAL,
-      maxOutputTokens: 160,
-    });
-    pushAttempt({
-      model: 'gemini-3.1-flash-lite',
-      search: false,
-      firstTokenTimeout: 2200,
-      timeout: 4200,
-      maxOutputTokens: 140,
-    });
+    // Level 1 (Casual / Simple): ultra-fast reliable streaming first
+    const casualMaxTokens = hasHumorIntent ? 420 : 210;
+    if (healthyGemini('gemini-3.1-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.1-flash-lite',
+        search: false,
+        firstTokenTimeout: 2000,
+        timeout: 5000,
+        maxOutputTokens: casualMaxTokens,
+      });
+    }
+    if (healthyGemini('gemini-3.5-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.5-flash-lite',
+        search: false,
+        firstTokenTimeout: 2400,
+        timeout: 6000,
+        thinkingLevel: ThinkingLevel.MINIMAL,
+        maxOutputTokens: casualMaxTokens,
+      });
+    }
     if (healthyGemini('gemini-helium')) {
       pushAttempt({
         model: 'gemini-helium',
         search: false,
         firstTokenTimeout: 4200,
-        timeout: 6500,
+        timeout: 7000,
+        thinkingLevel: ThinkingLevel.LOW,
+      });
+    }
+  } else if (isPureEmotionalDisclosure) {
+    if (healthyGemini('gemini-3.1-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.1-flash-lite',
+        search: false,
+        firstTokenTimeout: 2200,
+        timeout: 6000,
+      });
+    }
+    if (healthyGemini('gemini-3.5-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.5-flash-lite',
+        search: false,
+        firstTokenTimeout: 2800,
+        timeout: 7000,
+        thinkingLevel: ThinkingLevel.LOW,
+      });
+    }
+    if (healthyGemini('gemini-helium')) {
+      pushAttempt({
+        model: 'gemini-helium',
+        search: false,
+        firstTokenTimeout: 4500,
+        timeout: 8000,
         thinkingLevel: ThinkingLevel.LOW,
       });
     }
@@ -4067,15 +4283,23 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${pr
         });
       }
     }
+    if (hasRichLiveSources && !needsHeliumSearchFallback && healthyGemini('gemini-3.1-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.1-flash-lite',
+        search: false,
+        firstTokenTimeout: 2800,
+        timeout: 9000,
+      });
+    }
     const preferHelium = (intelligenceCls.level >= 3 || needsHeliumSearchFallback) && healthyGemini('gemini-helium');
     pushAttempt({
       model: preferHelium ? 'gemini-helium' : 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: preferHelium ? 3200 : 2600,
-      timeout: preferHelium ? 5800 : 5000,
+      firstTokenTimeout: preferHelium ? 3800 : 4200,
+      timeout: preferHelium ? 8500 : 10000,
       thinkingLevel: intelligenceCls.level >= 3 || needsHeliumSearchFallback ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
     });
-    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 2200, timeout: 4500 });
+    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 2800, timeout: 9000 });
     if (healthyGemini('gemini-4-hydrogen') && intelligenceCls.level >= 3) {
       pushAttempt({
         model: 'gemini-4-hydrogen',
@@ -4120,73 +4344,89 @@ ${richFormattingAndPersonality}${slangGuidanceRule}${reminderCapabilityRule}${pr
       });
     }
   } else if (intelligenceCls.level === 3 || isDevMode) {
-    // Level 3 — Advanced: preserve deep reasoning, fail over fast on stalls
-    if (healthyGemini('gemini-helium')) {
+    // Level 3 — Advanced: fast buttery streaming first (Dev keeps HIGH reasoning first)
+    if (!isDevMode && healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
-        model: 'gemini-helium',
+        model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 3800,
-        timeout: 5800,
-        thinkingLevel: ThinkingLevel.MEDIUM,
+        firstTokenTimeout: 3000,
+        timeout: 10000,
       });
     }
     pushAttempt({
       model: 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: 3600,
-      timeout: 6500,
-      thinkingLevel: ThinkingLevel.HIGH,
+      firstTokenTimeout: 5500,
+      timeout: 14000,
+      thinkingLevel: isDevMode ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
     });
+    if (healthyGemini('gemini-helium')) {
+      pushAttempt({
+        model: 'gemini-helium',
+        search: false,
+        firstTokenTimeout: 4500,
+        timeout: 12000,
+        thinkingLevel: ThinkingLevel.MEDIUM,
+      });
+    }
     pushAttempt({
-      model: 'gemini-3.5-flash-lite',
+      model: 'gemini-3.1-flash-lite',
       search: false,
-      firstTokenTimeout: 3200,
-      timeout: 5600,
-      thinkingLevel: ThinkingLevel.MEDIUM,
+      firstTokenTimeout: 3500,
+      timeout: 10000,
     });
     if (healthyGemini('gemini-4-hydrogen')) {
       pushAttempt({
         model: 'gemini-4-hydrogen',
         search: false,
-        firstTokenTimeout: 6000,
-        timeout: 9000,
+        firstTokenTimeout: 6500,
+        timeout: 12000,
         thinkingLevel: ThinkingLevel.LOW,
       });
     }
   } else if (intelligenceCls.level === 2) {
-    // Level 2 — Intermediate: balanced speed & full accuracy
+    // Level 2 — Intermediate: instant smooth streaming & full accuracy
+    if (healthyGemini('gemini-3.1-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.1-flash-lite',
+        search: false,
+        firstTokenTimeout: 2800,
+        timeout: 9000,
+      });
+    }
     pushAttempt({
       model: 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: 3000,
-      timeout: 5600,
+      firstTokenTimeout: 4500,
+      timeout: 11000,
       thinkingLevel: ThinkingLevel.MEDIUM,
     });
     if (healthyGemini('gemini-helium')) {
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 3800,
-        timeout: 6800,
+        firstTokenTimeout: 4200,
+        timeout: 10000,
         thinkingLevel: ThinkingLevel.LOW,
       });
     }
-    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 2500, timeout: 4800 });
   } else {
-    // Level 1 — Simple: minimum latency
+    // Level 1 — Simple: minimum latency & smooth streaming
+    if (healthyGemini('gemini-3.1-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.1-flash-lite',
+        search: false,
+        firstTokenTimeout: 2400,
+        timeout: 6500,
+        ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
+      });
+    }
     pushAttempt({
       model: 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: 2000,
-      timeout: 4200,
+      firstTokenTimeout: 2800,
+      timeout: 7000,
       thinkingLevel: ThinkingLevel.MINIMAL,
-      ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
-    });
-    pushAttempt({
-      model: 'gemini-3.1-flash-lite',
-      search: false,
-      firstTokenTimeout: 2200,
-      timeout: 4500,
       ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
     });
     if (healthyGemini('gemini-helium')) {
@@ -4398,6 +4638,20 @@ app.post('/api/files/parse', async (req, res) => {
     return res.status(parsed.ok ? 200 : 422).json(parsed);
   } catch {
     return res.status(500).json({ ok: false, error: 'Falha ao processar o arquivo enviado.' });
+  }
+});
+
+// Direct SSRF-safe QR Code security analysis endpoint
+app.post('/api/qr/analyze', async (req, res) => {
+  try {
+    const payload = typeof req.body?.payload === 'string' ? req.body.payload.trim() : '';
+    if (!payload) {
+      return res.status(400).json({ ok: false, error: 'Nenhum conteúdo de QR Code informado.' });
+    }
+    const report = await analyzeQrPayloadSafety(payload.slice(0, 4096));
+    return res.json({ ok: true, report });
+  } catch {
+    return res.status(500).json({ ok: false, error: 'Falha ao verificar o QR Code.' });
   }
 });
 
@@ -4987,7 +5241,7 @@ app.post('/api/chat/stream', async (req, res) => {
           if (clientClosed) break;
           const { value: chunk, done } = await runWithAbortTimeout(
             () => iterator.next(),
-            hasEmittedChunk ? 7500 : firstTokenLimitMs,
+            hasEmittedChunk ? 14000 : firstTokenLimitMs,
             attemptController
           );
           if (done) break;
@@ -4996,16 +5250,9 @@ app.post('/api/chat/stream', async (req, res) => {
           if (chunkText) {
             if (!hasEmittedChunk && ttftMs === null) {
               ttftMs = Date.now() - requestStart;
-              if (!emittedVisuals && prepared.researchDepth !== 'fast') {
-                if (!earlyVisualDone) {
-                  await Promise.race([earlyVisualPromise, sleepMs(1400)]);
-                }
-                if (earlyVisualItems.length > 0 && !emittedVisuals) {
-                  emittedVisuals = true;
-                  sendEvent({ type: 'visual_results', items: earlyVisualItems });
-                }
-              }
-            } else if (!emittedVisuals && earlyVisualItems.length > 0) {
+            }
+            // Emit visuals as soon as ready without ever blocking text streaming
+            if (!emittedVisuals && earlyVisualDone && earlyVisualItems.length > 0) {
               emittedVisuals = true;
               sendEvent({ type: 'visual_results', items: earlyVisualItems });
             }
@@ -5059,8 +5306,13 @@ app.post('/api/chat/stream', async (req, res) => {
         const classified = classifyProviderError(err);
         errorKinds.push(classified.kind);
         if (!failoverReason) failoverReason = classified.userReason;
-        // If stream cut late after delivering substantial answer, finish cleanly instead of throwing an error
-        if (hasEmittedChunk && fullText.trim().length >= 80 && classified.shouldFailover) {
+        // If stream cut late after delivering substantial answer (and is last resort or large), finish cleanly
+        if (
+          hasEmittedChunk &&
+          (fullText.trim().length >= 250 ||
+            (fullText.trim().length >= 80 && idx === prepared.attempts.length - 1)) &&
+          classified.shouldFailover
+        ) {
           console.warn(
             `[NEXUS MULTI-MODEL STREAM] Corte tardio recuperado (${fullText.length} chars) em gemini/${attempt.model}`
           );
@@ -5193,12 +5445,12 @@ app.post('/api/chat/stream', async (req, res) => {
       }
     }
 
-    // Fast silent auto-retry rescue wave (avoids making user re-send during brief 503 spikes)
+    // Fast silent streaming auto-retry rescue wave (never dumps giant single-shot text after 12s silence)
     if (!succeeded && !stopForClientError && !clientClosed && ai && !errorKinds.includes('auth_error') && !errorKinds.includes('credits_exhausted')) {
       const rescueSteps = [
-        { model: 'gemini-3.5-flash-lite', delay: 0, timeout: 8500, thinkingLevel: ThinkingLevel.MINIMAL },
-        { model: 'gemini-3.1-flash-lite', delay: 120, timeout: 8500 },
-        { model: 'gemini-3.5-flash-lite', delay: 350, timeout: 9500, thinkingLevel: ThinkingLevel.MINIMAL },
+        { model: 'gemini-3.1-flash-lite', delay: 0, timeout: 9000 },
+        { model: 'gemini-3.5-flash-lite', delay: 120, timeout: 9500, thinkingLevel: ThinkingLevel.MINIMAL },
+        { model: 'gemini-3.1-flash-lite', delay: 300, timeout: 9500 },
       ].filter((s) => !skippedStreamModels.has(s.model));
       for (const step of rescueSteps) {
         if (clientClosed) break;
@@ -5206,11 +5458,13 @@ app.post('/api/chat/stream', async (req, res) => {
         activeAbortController = rescueController;
         const releaseSlot = acquireDispatchSlot('gemini', step.model);
         const rescueStart = Date.now();
+        let rescueEmitted = false;
+        let rescueAccum = '';
         try {
           if (step.delay > 0) await sleepMs(step.delay);
-          const rescueResp: any = await runWithAbortTimeout(
+          const rescueStream: AsyncIterable<any> = await runWithAbortTimeout(
             (signal) =>
-              ai!.models.generateContent({
+              ai!.models.generateContentStream({
                 model: step.model,
                 contents: prepared.contents,
                 config: buildAttemptConfig(
@@ -5222,20 +5476,44 @@ app.post('/api/chat/stream', async (req, res) => {
             step.timeout,
             rescueController
           );
-          const rescueText = typeof rescueResp?.text === 'string' ? rescueResp.text : '';
-          if (rescueText.trim()) {
+          const rIter = rescueStream[Symbol.asyncIterator]();
+          while (true) {
+            if (clientClosed) break;
+            const { value: chunk, done } = await runWithAbortTimeout(
+              () => rIter.next(),
+              rescueEmitted ? 12000 : step.timeout,
+              rescueController
+            );
+            if (done) break;
+            const txt = typeof chunk?.text === 'string' ? chunk.text : '';
+            if (txt) {
+              rescueEmitted = true;
+              rescueAccum += txt;
+              sendEvent({ type: 'chunk', text: txt });
+            }
+          }
+          if (rescueAccum.trim()) {
             recordModelSuccess('gemini', step.model, Date.now() - rescueStart);
-            fullText = rescueText;
+            fullText = rescueAccum;
             usedProvider = 'gemini';
             usedModel = step.model;
             searchUsed = prepared.aggregatedSources.length > 0;
             failoverUsed = step.model !== primaryModel;
-            sendEvent({ type: 'chunk', text: rescueText });
             succeeded = true;
             break;
           }
         } catch (rescueErr: any) {
           rescueController.abort();
+          if (rescueEmitted && rescueAccum.trim().length >= 250) {
+            fullText = rescueAccum;
+            usedProvider = 'gemini';
+            usedModel = step.model;
+            succeeded = true;
+            break;
+          }
+          if (rescueEmitted) {
+            sendEvent({ type: 'reset' });
+          }
           lastError = rescueErr;
           const classified = classifyProviderError(rescueErr);
           errorKinds.push(classified.kind);
@@ -6067,6 +6345,51 @@ async function startServer() {
   const hasBuiltDist = fs.existsSync(distIndex);
 
   if (process.env.NODE_ENV === 'production' && hasBuiltDist) {
+    const assetsDir = path.resolve(distDir, 'assets');
+    const staticGzipCache = new Map<string, { buf: Buffer; mime: string }>();
+    const STATIC_MIME: Record<string, string> = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.svg': 'image/svg+xml; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+    };
+    app.get('/assets/*', (req, res, next) => {
+      if (!/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) return next();
+      const rel = req.path.replace(/^\/assets\//, '');
+      const ext = path.extname(rel).toLowerCase();
+      const mime = STATIC_MIME[ext];
+      if (!mime) return next();
+      const abs = path.resolve(assetsDir, rel);
+      if (!abs.startsWith(assetsDir + path.sep)) return next();
+      const cached = staticGzipCache.get(abs);
+      if (cached) {
+        res.setHeader('Content-Type', cached.mime);
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('Content-Length', String(cached.buf.length));
+        return res.end(cached.buf);
+      }
+      if (!fs.existsSync(abs)) return next();
+      try {
+        const raw = fs.readFileSync(abs);
+        if (raw.length < 1024) return next();
+        const buf = zlib.gzipSync(raw, { level: 6 });
+        if (buf.length >= raw.length) return next();
+        if (staticGzipCache.size < 64) {
+          staticGzipCache.set(abs, { buf, mime });
+        }
+        res.setHeader('Content-Type', mime);
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('Content-Length', String(buf.length));
+        return res.end(buf);
+      } catch {
+        return next();
+      }
+    });
     app.use(
       express.static(distDir, {
         setHeaders: (res, filePath) => {

@@ -609,7 +609,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
     return (
       <div
         id={`msg-${message.id}`}
-        className={`flex items-start justify-end gap-2.5 sm:gap-3 my-4 group animate-fadeIn w-full min-w-0 rounded-2xl transition-all ${
+        className={`nexus-msg-row flex items-start justify-end gap-2.5 sm:gap-3 my-4 group animate-fadeIn w-full min-w-0 rounded-2xl transition-all ${
           isHighlighted ? 'ring-2 ring-cyan-400/80 bg-cyan-500/10 p-1.5 -m-1.5' : ''
         }`}
       >
@@ -782,7 +782,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
   return (
     <div
       id={`msg-${message.id}`}
-      className={`flex items-start gap-2.5 sm:gap-3.5 my-5 group animate-fadeIn w-full min-w-0 rounded-2xl transition-all ${
+      className={`${isStreaming ? '' : 'nexus-msg-row '}flex items-start gap-2.5 sm:gap-3.5 my-5 group animate-fadeIn w-full min-w-0 rounded-2xl transition-all ${
         isHighlighted ? 'ring-2 ring-cyan-400/80 bg-cyan-500/10 p-1.5 -m-1.5' : ''
       }`}
     >

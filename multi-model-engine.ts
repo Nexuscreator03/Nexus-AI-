@@ -706,17 +706,15 @@ export function recordModelFailure(
     return;
   }
 
-  // Transient 503/timeout trips after 2 consecutive failures for snappy failover
+  // Transient 503/timeout trips immediately on 1st hit so next request skips in 0ms (half-open probe after cooldown)
   mCircuit.consecutiveFailures += 1;
-  const threshold = 2;
-  if (mCircuit.consecutiveFailures >= threshold || mCircuit.state === 'half_open') {
-    const cooldownMs = Math.min(
-      12_000 * Math.pow(1.7, Math.max(0, mCircuit.consecutiveFailures - threshold)),
-      2 * 60 * 1000
-    );
-    mCircuit.state = 'open';
-    mCircuit.openUntil = now + cooldownMs;
-  }
+  const threshold = 1;
+  const cooldownMs = Math.min(
+    18_000 * Math.pow(1.8, Math.max(0, mCircuit.consecutiveFailures - threshold)),
+    3 * 60 * 1000
+  );
+  mCircuit.state = 'open';
+  mCircuit.openUntil = now + cooldownMs;
 }
 
 export function recordFailoverEvent(fromProvider: ProviderId): void {
