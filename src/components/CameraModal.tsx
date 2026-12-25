@@ -69,9 +69,12 @@ export const CameraModal: React.FC<CameraModalProps> = ({
   const [captureMode, setCaptureMode] = useState<CaptureModeId>('attach');
 
   // Focus, Zoom & Torch controls
+  const zoomApplyingRef = useRef(false);
+  const pendingZoomRef = useRef<number | null>(null);
+  const zoomRafRef = useRef<number | null>(null);
   const [focusReticle, setFocusReticle] = useState<{ x: number; y: number; active: boolean } | null>(null);
   const [focusStatus, setFocusStatus] = useState<'idle' | 'focusing' | 'locked'>('idle');
-  const [zoomRange, setZoomRange] = useState<{ min: number; max: number; step: number } | null>(null);
+  const [zoomRange, setZoomRange] = useState<{ min: number; max: number; step: number; hardware: boolean } | null>(null);
   const [zoomValue, setZoomValue] = useState(1);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
@@ -85,6 +88,12 @@ export const CameraModal: React.FC<CameraModalProps> = ({
       window.clearTimeout(focusTimerRef.current);
       focusTimerRef.current = null;
     }
+    if (zoomRafRef.current) {
+      window.cancelAnimationFrame(zoomRafRef.current);
+      zoomRafRef.current = null;
+    }
+    pendingZoomRef.current = null;
+    zoomApplyingRef.current = false;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -146,14 +155,17 @@ export const CameraModal: React.FC<CameraModalProps> = ({
 
         streamRef.current = mediaStream;
         const track = mediaStream.getVideoTracks()[0];
+        let hasHardwareZoom = false;
         if (track && typeof track.getCapabilities === 'function') {
           try {
             const caps: any = track.getCapabilities();
             if (caps?.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number' && caps.zoom.max > caps.zoom.min) {
+              hasHardwareZoom = true;
               setZoomRange({
                 min: caps.zoom.min,
                 max: Math.min(caps.zoom.max, 5),
-                step: caps.zoom.step || 0.1,
+                step: Math.min(caps.zoom.step || 0.05, 0.05),
+                hardware: true,
               });
               setZoomValue(caps.zoom.min || 1);
             }
@@ -166,6 +178,11 @@ export const CameraModal: React.FC<CameraModalProps> = ({
           } catch {
             // Optional hardware capabilities not available
           }
+        }
+        // Provide smooth digital zoom fallback so the slider is always crisp & available
+        if (!hasHardwareZoom) {
+          setZoomRange({ min: 1, max: 3, step: 0.05, hardware: false });
+          setZoomValue(1);
         }
 
         if (videoRef.current) {
@@ -295,11 +312,34 @@ export const CameraModal: React.FC<CameraModalProps> = ({
     void applyFocusAtPoint(e.clientX, e.clientY, rect);
   };
 
-  const handleZoomChange = async (nextZoom: number) => {
-    setZoomValue(nextZoom);
+  const flushHardwareZoom = useCallback(async () => {
+    if (zoomApplyingRef.current) return;
     const track = streamRef.current?.getVideoTracks()[0];
-    if (track && typeof track.applyConstraints === 'function') {
-      await track.applyConstraints({ advanced: [{ zoom: nextZoom } as any] }).catch(() => {});
+    if (!track || typeof track.applyConstraints !== 'function') {
+      pendingZoomRef.current = null;
+      return;
+    }
+    zoomApplyingRef.current = true;
+    try {
+      while (pendingZoomRef.current !== null) {
+        const nextVal = pendingZoomRef.current;
+        pendingZoomRef.current = null;
+        await track.applyConstraints({ advanced: [{ zoom: nextVal } as any] }).catch(() => {});
+      }
+    } finally {
+      zoomApplyingRef.current = false;
+    }
+  }, []);
+
+  const handleZoomChange = (nextZoom: number) => {
+    setZoomValue(nextZoom);
+    if (!zoomRange?.hardware) return;
+    pendingZoomRef.current = nextZoom;
+    if (zoomRafRef.current === null) {
+      zoomRafRef.current = window.requestAnimationFrame(() => {
+        zoomRafRef.current = null;
+        void flushHardwareZoom();
+      });
     }
   };
 
@@ -330,7 +370,16 @@ export const CameraModal: React.FC<CameraModalProps> = ({
     canvas.height = video.videoHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    // Match visual digital zoom crop when hardware zoom isn't active
+    if (!zoomRange?.hardware && zoomValue > 1.01) {
+      const cropW = canvas.width / zoomValue;
+      const cropH = canvas.height / zoomValue;
+      const sx = (canvas.width - cropW) / 2;
+      const sy = (canvas.height - cropH) / 2;
+      ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, canvas.width, canvas.height);
+    } else {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    }
     const dataUrl = canvas.toDataURL('image/jpeg', 0.94);
     const base64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
     return { dataUrl, base64 };
@@ -452,7 +501,12 @@ export const CameraModal: React.FC<CameraModalProps> = ({
                 muted
                 onLoadedMetadata={() => setIsCameraReady(true)}
                 onCanPlay={() => setIsCameraReady(true)}
-                className="w-full h-full object-cover"
+                style={
+                  !zoomRange?.hardware && zoomValue > 1.01
+                    ? { transform: `scale(${zoomValue})`, transformOrigin: 'center center' }
+                    : undefined
+                }
+                className="w-full h-full object-cover will-change-transform transition-transform duration-75 ease-out"
               />
               {/* Framing + QR Guide Overlay */}
               <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
@@ -499,9 +553,9 @@ export const CameraModal: React.FC<CameraModalProps> = ({
           <canvas ref={scanCanvasRef} className="hidden" />
         </div>
 
-        {/* Zoom slider when camera supports hardware zoom */}
+        {/* Smooth Zoom slider (hardware or digital fallback) */}
         {!capturedPreview && !errorMsg && zoomRange && (
-          <div className="flex items-center gap-2 pt-2.5 px-1">
+          <div className="flex items-center gap-2.5 pt-2.5 px-1 select-none">
             <ZoomIn className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             <input
               type="range"
@@ -509,11 +563,12 @@ export const CameraModal: React.FC<CameraModalProps> = ({
               max={zoomRange.max}
               step={zoomRange.step}
               value={zoomValue}
-              onChange={(e) => void handleZoomChange(parseFloat(e.target.value))}
-              className="flex-1 accent-cyan-400 h-1.5 cursor-pointer"
+              onInput={(e) => handleZoomChange(parseFloat((e.target as HTMLInputElement).value))}
+              onChange={(e) => handleZoomChange(parseFloat(e.target.value))}
+              className="flex-1 h-2 rounded-full bg-white/15 accent-cyan-400 cursor-pointer touch-none [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-5 [&::-webkit-slider-thumb]:h-5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-cyan-300 [&::-webkit-slider-thumb]:shadow-[0_0_10px_rgba(34,211,238,0.65)]"
               aria-label="Zoom da câmera"
             />
-            <span className="text-[11px] font-mono text-slate-300 w-9 text-right">
+            <span className="text-[11px] font-mono text-slate-200 w-10 text-right tabular-nums">
               {zoomValue.toFixed(1)}x
             </span>
           </div>

@@ -43,6 +43,8 @@ import {
   acquireDispatchSlot,
   recordModelSuccess,
   recordModelFailure,
+  recordModelTtft,
+  reorderAttemptsByLiveSpeed,
   recordFailoverEvent,
   detectTaskRouteType,
   selectExternalFallbackModels,
@@ -671,12 +673,12 @@ const UWB_START = '(?<![\\p{L}\\p{N}_])';
 const UWB_END = '(?![\\p{L}\\p{N}_])';
 
 const SEARCH_FILLER_RE = new RegExp(
-  `${UWB_START}(por favor|pfv|pesquise|busque|procure|me diga|me fale|me explique|explique|a fundo|em detalhes|pesquisa avan[çc]ada|com fontes|cient[ií]ficas?|o que est[aã]o falando|est[aã]o falando|o que est[aá] rolando|o que est[aá] em alta|quais s[aã]o as novidades|quais as [uú]ltimas novidades|quais\\s+(?:s[aã]o|foram)|qual\\s+(?:foi|[eé])|quem\\s+(?:foi|[eé]|ganhou|venceu)|como\\s+(?:est[aá]|t[aá]|foi|funciona)|onde\\s+(?:fica|est[aá])|quais|qual|novidades|[uú]ltim[oa]s?|resultado|not[ií]cias?|o que (?:[eé]|foi)|tudo sobre|nas redes sociais|em redes sociais|redes sociais|rede social|no youtube|no instagram|no tiktok|no reddit|no twitter|no x|e no google|no google|do google|pelo google|youtube|instagram|tiktok|reddit|twitter|facebook|google|hoje|agora|atualmente|ultimamente|no momento|mais recentes?|sobre|para mim|pra mim)${UWB_END}`,
+  `${UWB_START}(por\\s+favor|pfv|por\\s+gentileza|voc[eê]\\s+pode|pode\\s+me|poderia\\s+me|consegue\\s+me|quero\\s+saber|gostaria\\s+de\\s+saber|sabe\\s+me\\s+dizer|me\\s+diz(?:e|er)?|me\\s+diga|me\\s+fala|me\\s+fale|me\\s+conta|me\\s+conte|me\\s+mostra|me\\s+mostre|me\\s+explique|me\\s+explica|explique|explica|me\\s+ajuda(?:r)?(?:\\s+a)?|me\\s+recomenda|me\\s+recomende|me\\s+indica|me\\s+indique|ser[aá]\\s+que|voc[eê]\\s+sabe|pesquisa(?:r|e)?|busqu[ae]r?|busc[ae]|procur[ae]r?|encontr[ae]r?|a\\s+fundo|em\\s+detalhes|pesquisa\\s+avan[çc]ada|com\\s+fontes|fontes\\s+cient[ií]ficas?|fontes\\s+confi[aá]veis|na\\s+internet|pela\\s+internet|o\\s+que\\s+est[aã]o\\s+falando|est[aã]o\\s+falando|o\\s+que\\s+est[aá]\\s+rolando|o\\s+que\\s+t[aá]\\s+rolando|o\\s+que\\s+est[aá]\\s+acontecendo|o\\s+que\\s+aconteceu\\s+com|o\\s+que\\s+est[aá]\\s+em\\s+alta|quais\\s+s[aã]o\\s+as\\s+novidades|quais\\s+as\\s+[uú]ltimas\\s+novidades|quais\\s+s[aã]o\\s+as|quais\\s+(?:s[aã]o|foram|as|os)|qual\\s+(?:foi|[eé]|seria|o|a)|quem\\s+(?:foi|[eé]|ganhou|venceu|criou)|como\\s+(?:est[aá]|t[aá]|foi|funciona|fa[çc]o\\s+para|fazer\\s+para)|onde\\s+(?:fica|est[aá]|posso|eu\\s+posso)|quando\\s+(?:foi|vai|sai|lan[çc]a)|por\\s+que|porque|pra\\s+que|quanto\\s+t[aá]|quanto\\s+custa|quanto\\s+sai|quanto\\s+vale|o\\s+que\\s+(?:[eé]|foi|significa|fazer)|tudo\\s+sobre|nas\\s+redes\\s+sociais|em\\s+redes\\s+sociais|redes\\s+sociais|rede\\s+social|no\\s+youtube|no\\s+instagram|no\\s+tiktok|no\\s+reddit|no\\s+twitter|no\\s+x|e\\s+no\\s+google|no\\s+google|do\\s+google|pelo\\s+google|youtube|instagram|tiktok|reddit|twitter|facebook|google|hoje\\s+em\\s+dia|nos\\s+dias\\s+de\\s+hoje|atualmente|ultimamente|no\\s+momento|nesse\\s+momento|agora\\s+em|mais\\s+recentes?|para\\s+mim|pra\\s+mim|opa|eae|e\\s+a[ií]|ei|oi|ol[aá]|nexus)${UWB_END}`,
   'giu'
 );
 
 const STOPWORD_RE = new RegExp(
-  `${UWB_START}(e|em|na|no|nas|nos|da|do|das|dos|de|as|os|a|o|um|uma)${UWB_END}`,
+  `${UWB_START}(e|em|na|no|nas|nos|da|do|das|dos|de|as|os|a|o|um|uma|uns|umas|para|pra|com|sem|por|pelo|pela|pelos|pelas|que|se|ou|ao|aos|seu|sua|seus|suas|meu|minha|meus|minhas|este|esta|esse|essa|isso|isto|aquilo|num|numa|sobre|entre|até|ate|como|qual|quais|também|tambem|ainda|ja|já|muito|muita|mais|menos|são|sao|está|esta|tá|ta|foi|vai|tem)${UWB_END}`,
   'giu'
 );
 
@@ -685,16 +687,180 @@ const GREETING_WORDS_RE = new RegExp(
   'giu'
 );
 
+const GENERIC_NEWS_STOP = new Set([
+  'hoje', 'agora', 'ontem', 'brasil', 'mundo', 'noticias', 'noticia', 'ultimas', 'ultima',
+  'acontecendo', 'aconteceu', 'novidades', 'novidade', 'principais', 'principal', 'maiores',
+  'destaque', 'destaques', 'resumo', 'manchetes', 'manchete', 'dia', 'semana', 'mes', 'ano',
+  'atualmente', 'recentemente', 'quais', 'qual', 'quem', 'onde', 'quando', 'como', 'sobre',
+  'para', 'esta', 'este', 'esse', 'essa', 'sao', 'tem', 'foi', 'vai', 'ta', 'no', 'na',
+  'nos', 'nas', 'de', 'do', 'da', 'dos', 'das', 'em', 'as', 'os', 'um', 'uma', 'que',
+  'me', 'diga', 'fala', 'fale', 'mostre', 'conte', 'rolando', 'ao', 'vivo', 'saber', 'quero',
+]);
+
+function normalizeForSearchCompare(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isQueryTooCloseToRawQuestion(candidate: string, original: string): boolean {
+  const cNorm = normalizeForSearchCompare(candidate);
+  const oNorm = normalizeForSearchCompare(original);
+  if (!cNorm) return true;
+  if (candidate.includes('?')) return true;
+  if (cNorm === oNorm) return true;
+  const oWords = oNorm.split(' ').filter((w) => w.length >= 2);
+  if (oWords.length >= 5 && oNorm.startsWith(cNorm) && cNorm.length / Math.max(oNorm.length, 1) > 0.8) {
+    return true;
+  }
+  return false;
+}
+
 function extractSearchTerms(query: string): string {
   const cleaned = query
     .replace(SEARCH_FILLER_RE, ' ')
-    .replace(/[?!.,;:()[\]]+/g, ' ')
+    .replace(/[?!.,;:()[\]{}"'“”‘’]+/g, ' ')
     .replace(STOPWORD_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 100);
 
-  return cleaned || query.replace(/[?!.,;:()[\]]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return cleaned || query.replace(/[?!.,;:()[\]{}"'“”‘’]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+/**
+ * Reformulates conversational user questions into concise, high-signal search queries
+ * (zero extra LLM latency, never echoes raw conversational questions verbatim).
+ */
+function buildAdaptedSearchQuery(rawQuery: string, options?: { referenceDate?: Date }): string {
+  const rawWithoutUrls = String(rawQuery || '').replace(/https?:\/\/\S+/gi, ' ').trim();
+  if (!rawWithoutUrls) return '';
+
+  const effectiveDate =
+    options?.referenceDate && !Number.isNaN(options.referenceDate.getTime())
+      ? options.referenceDate
+      : new Date();
+  const currentYear = String(effectiveDate.getFullYear());
+  const lower = rawWithoutUrls
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  const hasYearInQuery = /\b20\d{2}\b/.test(rawWithoutUrls);
+  const hasNewsSignal = /\b(noticias?|manchetes?|acontecendo|novidades|rolando)\b/i.test(lower);
+  const hasPriceSignal = /\b(quanto\s+custa|quanto\s+ta|quanto\s+sai|quanto\s+vale|preco|precos|valor|valores|onde\s+comprar|faixa\s+de\s+preco|promocao|oferta)\b/i.test(lower);
+  const hasFxSignal = /\b(dolar|usd|euro|eur|libra|gbp|iene|jpy|peso|cambio|cotacao)\b/i.test(lower);
+  const hasCryptoSignal = /\b(bitcoin|btc|ethereum|eth|solana|sol|cripto|crypto)\b/i.test(lower);
+  const hasWeatherSignal = /\b(clima|previsao\s+do\s+tempo|tempo\s+em|temperatura|vai\s+chover|chuva)\b/i.test(lower);
+  const hasWorthItSignal = /\b(vale\s+a\s+pena|compensa|e\s+bom|review|analise)\b/i.test(lower);
+  const hasCompareSignal = /\b(compar[ae]|diferenca\s+entre|qual\s+e?\s*melhor|versus|\bvs\b)\b/i.test(lower);
+  const hasSportsResultSignal = /\b(quem\s+ganhou|quem\s+venceu|placar|resultado\s+(?:do|da)\s+jogo|ultimo\s+jogo)\b/i.test(lower);
+  const hasRecommendSignal = /\b(recomenda|indica|melhor(?:es)?\s+\w+)\b/i.test(lower);
+  const hasTemporalNow = /\b(hoje|agora|ontem|atualmente|atual|recente|recentes|ultimo|ultima|ultimos|ultimas|lancamento|lancou|atualizacao|atualizacoes|novidade|novidades)\b/i.test(lower);
+
+  // 1. Generic daily headlines
+  const wordsNorm = normalizeForSearchCompare(rawWithoutUrls).split(' ').filter((w) => w.length >= 2);
+  if (hasNewsSignal && !hasPriceSignal && wordsNorm.filter((w) => !GENERIC_NEWS_STOP.has(w)).length === 0) {
+    return `principais notícias Brasil mundo hoje ${currentYear}`;
+  }
+
+  // Extract clean core topic keywords (preserve proper nouns, model numbers, tech tokens like C++, C#, PS5, S25, Pro)
+  let core = rawWithoutUrls
+    .replace(SEARCH_FILLER_RE, ' ')
+    .replace(/\b(?:compar[ae]r?|compara[çc][aã]o|detalhadamente|detalhad[oa]s?|pr[oó]s\s+e\s+contras|pr[oó]s|contras|em\s+termos\s+de|diferen[çc]as?\s+entre|custo[\s-]benef[ií]cio|desempenho)\b/gi, ' ')
+    .replace(/\b(?:bom\s+e\s+barato|bons?\s+e\s+baratos?)\b/gi, 'custo benefício')
+    .replace(/\b(?:quanto\s+custa|quanto\s+t[aá]|quanto\s+sai|quanto\s+vale)\b/gi, ' ')
+    .replace(/\b(?:vale\s+a\s+pena\s+(?:comprar)?|compensa\s+(?:comprar)?)\b/gi, ' ')
+    .replace(/(?<=\s)pro(?=\s+(?:em|e|para|comprar|ou|fazer|ir|trabalho|meu|seu|dia|brasil))/g, ' ')
+    .replace(/[?!.,;:()[\]{}"'“”‘’]+/g, ' ')
+    .replace(STOPWORD_RE, ' ')
+    .replace(/\b(?:noticias?|manchetes?|novidades?|hoje|agora|ontem|atual|atualmente|recentes?|ultim[oa]s?|valor(?:es)?|pre[çc]o(?:s)?|cota[çc][aã]o|comprar|onde)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Deduplicate repeated tokens case-insensitively while preserving order and casing
+  const seenTokens = new Set<string>();
+  const coreTokens: string[] = [];
+  for (const tok of core.split(' ')) {
+    const cleanTok = tok.trim();
+    if (!cleanTok) continue;
+    const key = normalizeForSearchCompare(cleanTok);
+    if (!key || seenTokens.has(key)) continue;
+    seenTokens.add(key);
+    coreTokens.push(cleanTok);
+  }
+  core = coreTokens.slice(0, 8).join(' ').trim();
+
+  // If stripping everything emptied it, fall back to extractSearchTerms without question punctuation
+  if (!core || core.length < 2) {
+    core = extractSearchTerms(rawWithoutUrls);
+  }
+
+  // Build intent-adapted search phrasing
+  const parts: string[] = [];
+  const addPart = (p: string) => {
+    const pNorm = normalizeForSearchCompare(p);
+    if (!pNorm) return;
+    const currentNorm = normalizeForSearchCompare(parts.join(' '));
+    if (currentNorm.includes(pNorm)) return;
+    parts.push(p);
+  };
+
+  if (hasWeatherSignal) {
+    addPart('previsão do tempo');
+    addPart(core.replace(/\b(previsao|tempo|clima)\b/gi, '').trim() || 'Brasil');
+    addPart(/\bamanh[aã]\b/i.test(lower) ? 'amanhã' : 'hoje');
+  } else if (hasFxSignal) {
+    addPart('cotação');
+    addPart(core);
+    if (!/\b(real|brl|usd|eur)\b/i.test(core)) addPart('real BRL');
+    addPart('hoje');
+  } else if (hasCryptoSignal && !/\b(historia|o\s+que\s+e|como\s+funciona)\b/i.test(lower)) {
+    addPart(core);
+    addPart('cotação BRL hoje');
+  } else if (hasPriceSignal) {
+    addPart(core);
+    addPart('preço Brasil');
+    if (!hasYearInQuery) addPart(currentYear);
+  } else if (hasSportsResultSignal) {
+    addPart(core.replace(/\b(jogo|ultimo|ultima|resultado|placar)\b/gi, '').trim() || core);
+    addPart('resultado placar');
+    if (/\bontem\b/i.test(lower)) addPart('ontem');
+  } else if (hasWorthItSignal) {
+    addPart(core);
+    addPart('vale a pena análise');
+    if (!hasYearInQuery) addPart(currentYear);
+  } else if (hasCompareSignal) {
+    addPart(core.replace(/\s+\bvs\b\s+/gi, ' vs '));
+    addPart('comparativo');
+    if (!hasYearInQuery) addPart(currentYear);
+  } else if (hasRecommendSignal) {
+    addPart('melhor');
+    addPart(core);
+    if (!hasYearInQuery) addPart(currentYear);
+  } else if (hasNewsSignal) {
+    addPart(core);
+    addPart('notícias');
+    if (!hasYearInQuery) addPart(currentYear);
+  } else {
+    addPart(core);
+    if (hasTemporalNow && !hasYearInQuery) {
+      addPart(currentYear);
+    }
+  }
+
+  let adapted = parts.join(' ').replace(/\s+/g, ' ').trim();
+  adapted = fitWordsToLimit(adapted, 88);
+
+  // Final safety: avoid returning an identical conversational question
+  if (!adapted || adapted.length < 2) {
+    return fitWordsToLimit(extractSearchTerms(rawWithoutUrls), 80);
+  }
+  return adapted;
 }
 
 function fitWordsToLimit(text: string, maxChars: number): string {
@@ -925,9 +1091,12 @@ function isSimpleCasualMessage(query: string): boolean {
 
   if (!normalized) return false;
 
-  // Pure greetings, farewells, reactions, acknowledgements, short compliments, "como vai?", informal PT-BR slang
+  // Pure emoji reactions (😂, 🤣, 🔥, etc.)
+  if (/^[\p{Extended_Pictographic}\s]+$/u.test(trimmed)) return true;
+
+  // Pure greetings, farewells, reactions, acknowledgements, laughs, stretched expressive PT-BR slang
   const casualPatterns =
-    /^(oi+|ola+|e ai|eae|opa+|salve|fala tu|fala comigo|fala ai|coe|qual foi|bom dia|boa tarde|boa noite|tudo bem|tudo bom|tudo certo|td bem|como vai|como voce esta|como vc ta|beleza|blz|suave|de boa|sussa|firmeza|tranquilo|show|top|massa|legal|muito legal|que legal|bacana|daora|da hora|brabo+|braba+|zika|sinistro|insano|incrivel|perfeito|otimo|maravilha|excelente|entendi|saquei|tlgd|ta ligado|pprt|papo reto|pdc|pode cre|boto fe|fechou|demoro|partiu|bora|ah sim|sim|nao|ok+|okay|certo|combinado|valeu|vlw|obrigado|obrigada|brigado|brigada|muito obrigado|muito obrigada|agradecido|tmj|tamo junto|e nois|nois|haha+|hehe+|kkk+|rsrs+|slk|seloko|mds|vish|vixe|caraca|eita|tchau|ate logo|ate mais|flw|falou|bom trabalho|gostei|amei|adorei)(\s+(nexus|ai|ia|amigo|cara|mano|vei|vey|parca|cria|bro|irmao|bicho|migo|miga|pessoal|hoje|agora|demais|mesmo|sim|nao|aqui|por aqui|com voce|tudo bem|tudo certo|suave|de boa|firmeza|tmj|vlw|blz|pprt|como vai|como voce esta))*\s*$/i;
+    /^(oi+|ola+|e ai+|eae+|opa+|opaa+|salve+|boa+|fala+|fala tu|fala comigo|fala ai+|coe+|qual foi|bom dia|boa tarde|boa noite|tudo bem|tudo bom|tudo certo|td bem|td certo|como vai|como voce esta|como voce ta|como vc ta|beleza|blz+|suave+|de boa|sussa|firmeza|tranquilo|show+|top+|massa+|legal|muito legal|que legal|bacana|daora|da hora|brabo+|braba+|zika|sinistro|insano|incrivel|perfeito|otimo|maravilha|excelente|entendi|saquei|tlgd|ta ligado|pprt|papo reto|pdc|pode cre|boto fe|fechou|demoro+|partiu+|bora+|ah sim|sim|nao|ok+|okay|certo|combinado|valeu+|vlw+|obrigad[oa]|brigad[oa]|muito obrigad[oa]|agradecid[oa]|tmj+|tamo junto|e nois|nois|ha(?:ha)+|he(?:he)+|k{2,}|ka(?:ka)+|rs(?:rs)+|hue(?:hue)+|hua(?:hua)+|ashua\w*|slk+|seloko|mds+|vish+|vixe+|caraca+|eita+|tchau+|ate logo|ate mais|flw+|falou+|bom trabalho|gostei|amei|adorei)(\s+(nexus|ai|ia|amigo|amiga|cara|mano+|maninho|vei+|vey+|parca+|chapa|cria|bro+|irmao+|bicho|migo|miga|pessoal|hoje|agora|demais|mesmo|sim|nao|aqui|por aqui|com voce|tudo bem|tudo certo|suave|de boa|firmeza|tmj|vlw|blz|pprt|como vai|como voce esta|k{2,}|ha(?:ha)+|rs(?:rs)+))*\s*$/i;
 
   if (casualPatterns.test(normalized)) return true;
 
@@ -940,9 +1109,15 @@ function isSimpleCasualMessage(query: string): boolean {
   return false;
 }
 
-function classifyQueryDepth(query: string, useSearch: boolean, referenceDate?: Date): ResearchDepth {
+function classifyQueryDepth(
+  query: string,
+  useSearch: boolean,
+  referenceDate?: Date,
+  precomputedFreshness?: ReturnType<typeof analyzeFreshnessAndTemporalIntent>
+): ResearchDepth {
   const trimmed = query.trim();
-  const freshness = analyzeFreshnessAndTemporalIntent(trimmed, { referenceDate, useSearch });
+  const freshness =
+    precomputedFreshness || analyzeFreshnessAndTemporalIntent(trimmed, { referenceDate, useSearch });
 
   // Simple greetings, reactions & casual chitchat NEVER trigger search unless they ask for live facts
   if (isSimpleCasualMessage(trimmed) && !freshness.needsSearch) {
@@ -987,13 +1162,17 @@ function classifyQueryDepth(query: string, useSearch: boolean, referenceDate?: D
       trimmed
     );
 
-  // Trigger real-time search for URLs, explicit searches, centralized freshness signals, social trends, or Search toggle
+  // Trigger real-time search for URLs, explicit searches, centralized freshness signals, social trends, or live Search-toggle queries
+  // (Timeless biographical/conceptual questions like "Quem é Albert Einstein?" answer directly without searching!)
   const needsLiveLookup =
     hasUrl ||
     explicitWebSearchIntent ||
     freshness.needsSearch ||
     socialPlatforms ||
-    (useSearch && /\b(quem\s+(?:[eé]|foi|ganhou|venceu)|o\s+que\s+(?:aconteceu|[eé])|qual\s+(?:foi|o|a)|quais\s+(?:os|as|s[aã]o)|novidades|atualiza[çc][aã]o|vers[aã]o\s+atual|lan[çc]ou|mundo|brasil|tecnologia|filme|s[eé]rie|pre[çc]o|valor)\b/i.test(trimmed));
+    (useSearch &&
+      /\b(quem\s+(?:ganhou|venceu|assumiu|lidera)|o\s+que\s+aconteceu|novidades|atualiza[çc][aã]o|vers[aã]o\s+atual|lan[çc]ou|pre[çc]o|valor\s+atual|cota[çc][aã]o|bilheteria|placar)\b/i.test(
+        trimmed
+      ));
 
   if (needsLiveLookup) {
     // Deep research for complex multi-part analytical queries or multi-source contradiction checks
@@ -1033,26 +1212,66 @@ function scoreSourceAuthority(uri: string): number {
 function selectTopImportantSources(
   groundingChunks: any[],
   preFetchedSources: Array<{ title: string; uri: string }>,
-  maxCount: number
+  maxCount: number,
+  relevanceQuery = ''
 ): Array<{ title: string; uri: string }> {
+  const queryTokens = normalizeForSearchCompare(relevanceQuery)
+    .split(' ')
+    .filter((w) => w.length >= 3 && !/^(para|como|qual|quais|hoje|agora|brasil|mundo|preco|valor|cotacao|noticias?|analise|comparativo|melhor|20\d{2})$/i.test(w));
+
+  const scoreCandidate = (title: string, uri: string, isGrounding: boolean): number => {
+    const auth = scoreSourceAuthority(uri);
+    let score = isGrounding ? 3.5 + auth * 0.65 : auth;
+
+    // Reward direct keyword overlap between adapted query and title/URL
+    if (queryTokens.length > 0) {
+      const haystack = normalizeForSearchCompare(`${title} ${uri}`);
+      let hits = 0;
+      for (const tok of queryTokens) {
+        if (haystack.includes(tok)) hits++;
+      }
+      score += (hits / queryTokens.length) * 3.0;
+    }
+
+    // Prefer specific deep articles/pages over bare domain homepages
+    try {
+      const parsed = new URL(uri);
+      const pathClean = parsed.pathname.replace(/\/+$/, '');
+      if (!pathClean || pathClean.length < 3) {
+        score -= 0.65;
+      } else if (pathClean.split('/').filter(Boolean).length >= 2 || pathClean.length >= 16) {
+        score += 0.45;
+      }
+    } catch {}
+
+    // Prefer clean descriptive titles over raw URLs
+    if (title && title.trim() !== uri.trim() && title.trim().length >= 8) {
+      score += 0.25;
+    }
+
+    return score;
+  };
+
   const candidates: Array<{ title: string; uri: string; priority: number }> = [];
 
   for (const chunk of groundingChunks) {
     if (chunk?.web?.uri) {
+      const title = chunk.web.title || chunk.web.uri;
       candidates.push({
-        title: chunk.web.title || chunk.web.uri,
+        title,
         uri: chunk.web.uri,
-        priority: 4 + scoreSourceAuthority(chunk.web.uri) * 0.1, // Highest priority: verified Google Search grounding chunk, breaking ties by authority
+        priority: scoreCandidate(title, chunk.web.uri, true),
       });
     }
   }
 
   for (const src of preFetchedSources) {
     if (src?.uri) {
+      const title = src.title || src.uri;
       candidates.push({
-        title: src.title || src.uri,
+        title,
         uri: src.uri,
-        priority: scoreSourceAuthority(src.uri),
+        priority: scoreCandidate(title, src.uri, false),
       });
     }
   }
@@ -1072,9 +1291,16 @@ function selectTopImportantSources(
     try {
       const parsed = new URL(cleanUri);
       const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
-      // Google vertex redirect URLs all share the same redirect hostname, so deduplicate those by URI instead of host
-      if (host !== 'vertexaisearch.cloud.google.com') {
-        hostKey = host;
+      // Redirect aggregators share one host, so deduplicate those by URI instead of host
+      if (host !== 'vertexaisearch.cloud.google.com' && host !== 'news.google.com') {
+        const hostParts = host.split('.');
+        if (hostParts.length >= 3 && /(?:com|org|net|gov|edu)\.br$/i.test(host)) {
+          hostKey = hostParts.slice(-3).join('.');
+        } else if (hostParts.length >= 3 && /^(?:noticias|mais|economia|esporte|g1|oglobo|valor|m|mobile|blog)\./i.test(host)) {
+          hostKey = hostParts.slice(-2).join('.');
+        } else {
+          hostKey = host;
+        }
       }
     } catch {}
 
@@ -1102,6 +1328,7 @@ type SearchSweepResult = {
   context: string;
   sources: Array<{ title: string; uri: string }>;
   visualItems?: VisualSearchItem[];
+  adaptedQuery?: string;
 };
 type SearchLookupResult = SearchSweepResult & { cacheHit: boolean; dedupHit: boolean };
 
@@ -1202,38 +1429,17 @@ async function fetchMultiSiteSearchContext(
   if (depth === 'fast') return { context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false };
 
   const rawWithoutUrls = query.replace(/https?:\/\/\S+/gi, ' ').trim();
-  const normalizedQueryWords = (rawWithoutUrls || query)
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 2);
-  const genericNewsStop = new Set([
-    'hoje', 'agora', 'ontem', 'brasil', 'mundo', 'noticias', 'noticia', 'ultimas', 'ultima',
-    'acontecendo', 'aconteceu', 'novidades', 'novidade', 'principais', 'principal', 'maiores',
-    'destaque', 'destaques', 'resumo', 'manchetes', 'manchete', 'dia', 'semana', 'mes', 'ano',
-    'atualmente', 'recentemente', 'quais', 'qual', 'quem', 'onde', 'quando', 'como', 'sobre',
-    'para', 'esta', 'este', 'esse', 'essa', 'sao', 'tem', 'foi', 'vai', 'ta', 'no', 'na',
-    'nos', 'nas', 'de', 'do', 'da', 'dos', 'das', 'em', 'as', 'os', 'um', 'uma', 'que',
-    'me', 'diga', 'fala', 'fale', 'mostre', 'conte', 'rolando', 'ao', 'vivo',
-  ]);
+  const effectiveDate = referenceDate && !Number.isNaN(referenceDate.getTime()) ? referenceDate : new Date();
+  const dateBucket = effectiveDate.toISOString().slice(0, 10);
+  const adaptedSearchTerms = buildAdaptedSearchQuery(rawWithoutUrls || query, { referenceDate: effectiveDate });
   const hasNewsSignal = /\b(not[ií]cias?|manchetes?|acontecendo|novidades|rolando)\b/i.test(query);
   const isGenericHeadlineQuery =
     hasNewsSignal &&
     !isPriceOrProductQuery(query) &&
-    normalizedQueryWords.filter((w) => !genericNewsStop.has(w)).length === 0;
-  const extracted = isGenericHeadlineQuery
-    ? 'principais noticias Brasil mundo hoje'
-    : extractSearchTerms(rawWithoutUrls || query) || (rawWithoutUrls || query).replace(/[?!]/g, '').trim();
-  const fallbackTopic = /\b(mundo|brasil|hoje|atualmente|novidades|not[ií]cias?|acontecendo)\b/i.test(query)
-    ? 'principais noticias brasil mundo hoje'
-    : extracted;
-  const searchTerms = extracted && extracted.length >= 2 ? extracted : fallbackTopic;
-  if (!searchTerms || searchTerms.length < 2) return { context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false };
+    /^principais\s+not[ií]cias\s+brasil\s+mundo\s+hoje/i.test(adaptedSearchTerms);
+  const searchTerms = adaptedSearchTerms;
+  if (!searchTerms || searchTerms.length < 2) return { context: '', sources: [], visualItems: [], adaptedQuery: '', cacheHit: false, dedupHit: false };
 
-  const effectiveDate = referenceDate && !Number.isNaN(referenceDate.getTime()) ? referenceDate : new Date();
-  const dateBucket = effectiveDate.toISOString().slice(0, 10);
   const freshness = analyzeFreshnessAndTemporalIntent(query, { referenceDate: effectiveDate });
 
   const isDeep = depth === 'deep';
@@ -1268,7 +1474,7 @@ async function fetchMultiSiteSearchContext(
   }
 
   recordSearchCacheEvent('miss');
-  const timeoutMs = isDeep ? 1400 : 1000;
+  const timeoutMs = isDeep ? 1150 : 850;
   const snippets: string[] = [];
   const sources: Array<{ title: string; uri: string }> = [];
   const visualItems: VisualSearchItem[] = [];
@@ -1747,7 +1953,7 @@ async function fetchMultiSiteSearchContext(
             const isGeneralNewsQuery =
               isGenericHeadlineQuery ||
               (wantsNews &&
-                specificWords.filter((w) => !genericNewsStop.has(w)).length === 0 &&
+                specificWords.filter((w) => !GENERIC_NEWS_STOP.has(w)).length === 0 &&
                 !isPriceOrProductQuery(query) &&
                 !isVisualLookupQuery(query));
             const matched = items.filter((itemXml) => {
@@ -1923,6 +2129,7 @@ async function fetchMultiSiteSearchContext(
         : '',
     sources: uniqueSources,
     visualItems: visualItems.slice(0, isDeep ? 8 : 6),
+    adaptedQuery: searchTerms,
   };
 
   if (uniqueSnippets.length > 0) {
@@ -2800,14 +3007,17 @@ function cleanTextForNaturalSpeech(text: string): string {
     )
     // Summarize regular code blocks
     .replace(/```[\s\S]*?```/g, ' Código exibido na tela. ')
-    // Remove only bracketed tag badges like [IMPORTANTE], [DICA]
-    .replace(/\[(DESTAQUE|IMPORTANTE|ATENÇÃO|DICA|NOTA|CRÍTICO|RESULTADO|ESSENCIAL|EXEMPLO|RESUMO|SUCESSO|NOVO|ATUAL)\]/gi, '')
+    // Remove only bracketed tag badges like [IMPORTANTE], [DICA], [CONCEITO]
+    .replace(/\[(DESTAQUE|IMPORTANTE|ATENÇÃO|DICA|NOTA|CRÍTICO|RESULTADO|ESSENCIAL|EXEMPLO|RESUMO|SUCESSO|NOVO|ATUAL|CONCEITO|FÓRMULA|FORMULA|CURIOSIDADE|PROVA|MACETE|REGRA|HISTÓRIA|HISTORIA|DEFINIÇÃO|DEFINICAO|LEMBRETE|BÔNUS|BONUS)\]/gi, '')
+    // Convert keycaps & semantic inline HTML tags into plain spoken text
+    .replace(/\[\[([^\]\n]+)\]\]/g, '$1')
+    .replace(/<\/?(?:kbd|sup|sub|small)>/gi, '')
     // Convert markdown links [text](url) -> text
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     // Remove raw URLs
     .replace(/https?:\/\/[^\s)]+/g, '')
     // Remove markdown formatting tokens & highlight color prefixes
-    .replace(/==(?:(?:amarelo|amber|yellow|dourado|gold|ouro|verde|green|emerald|lima|lime|vermelho|red|roxo|purple|violeta|violet|indigo|anil|rosa|pink|rose|magenta|azul|blue|ciano|cyan|turquesa|teal|laranja|orange|cinza|gray|grey|prata|silver|branco|white)\s*:\s*)?([^=]+)==/gi, '$1')
+    .replace(/==(?:(?:amarelo|amber|yellow|dourado|gold|ouro|verde|green|emerald|esmeralda|lima|lime|vermelho|red|cereja|roxo|purple|violeta|violet|lavanda|indigo|anil|rosa|pink|rose|magenta|azul|blue|celeste|ciano|cyan|turquesa|teal|laranja|orange|salmao|cinza|gray|grey|prata|silver|branco|white)\s*:\s*)?([^=]+)==/gi, '$1')
     .replace(/<\/?u>/gi, '')
     .replace(/__([^_]+)__/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
@@ -3440,6 +3650,7 @@ async function prepareGeminiChatRequest(
     hasNonAudioMedia: hasNonAudioMediaAttachment,
     useSearch: Boolean(useSearch),
     referenceDate,
+    precomputedFreshness: quickFreshness || undefined,
   });
   const classifyMs = Date.now() - classifyStart;
 
@@ -3563,6 +3774,7 @@ async function prepareGeminiChatRequest(
     );
   const forceLiveSearch = Boolean(
     lastText &&
+      !isCasualSimple &&
       !isPureEmotionalDisclosure &&
       (intelligenceCls.freshness.needsSearch ||
         verificationIntent.needsVerification ||
@@ -3578,10 +3790,10 @@ async function prepareGeminiChatRequest(
       ? 'fast'
       : lastText
       ? forceLiveSearch
-        ? classifyQueryDepth(lastText, true, referenceDate) === 'deep'
+        ? classifyQueryDepth(lastText, true, referenceDate, intelligenceCls.freshness) === 'deep'
           ? 'deep'
           : 'standard_search'
-        : classifyQueryDepth(lastText, Boolean(useSearch), referenceDate)
+        : classifyQueryDepth(lastText, Boolean(useSearch), referenceDate, intelligenceCls.freshness)
       : 'fast';
   const researchDepth: ResearchDepth = rawResearchDepth;
 
@@ -3590,6 +3802,10 @@ async function prepareGeminiChatRequest(
     wantsDocWebFusion && docSearchKeywords.length > 0
       ? `${lastText} ${Array.from(new Set(docSearchKeywords)).slice(0, 3).join(' ')}`.trim()
       : lastText;
+  const adaptedSearchQuery =
+    researchDepth !== 'fast' && fusedSearchQuery
+      ? buildAdaptedSearchQuery(fusedSearchQuery, { referenceDate })
+      : '';
 
   const withSoftTimeout = <T,>(promise: Promise<T>, ms: number, fallback: T): Promise<T> =>
     Promise.race([promise, sleepMs(ms).then(() => fallback)]);
@@ -3641,21 +3857,34 @@ async function prepareGeminiChatRequest(
     onStatus?.('Pensando na melhor resposta', 45);
   }
 
+  const isPureCurrencyOrMacroQuote =
+    /\b(d[oó]lar|euro|libra|iene|peso|c[aâ]mbio|cota[cç][aã]o|bitcoin|btc|ethereum|eth|selic|cdi|ipca|ibovespa|bovespa|taxa\s+de\s+juros)\b/i.test(
+      lastText
+    ) && !/\b(loja|onde\s+comprar|promo[cç][aã]o|oferta|celular|iphone|notebook|t[eê]nis|sapato|fone|tv|geladeira|ps5|xbox|console)\b/i.test(lastText);
+  const isAnalyticalOrReviewQuery =
+    /\b(compar[ae]r?|compara[çc][aã]o|pr[oó]s\s+e\s+contras|vale\s+a\s+pena|compensa|review|an[aá]lise|custo[\s-]benef[ií]cio)\b/i.test(
+      lastText
+    );
   const wantsPreloadedProductPrices = Boolean(
-    lastText && researchDepth !== 'fast' && !isCasualSimple && isPriceOrProductQuery(lastText)
+    lastText &&
+      researchDepth !== 'fast' &&
+      !isCasualSimple &&
+      !isPureCurrencyOrMacroQuote &&
+      !isAnalyticalOrReviewQuery &&
+      isPriceOrProductQuery(lastText)
   );
   const searchStart = Date.now();
   const [weatherResult, geoResult, multiSearchResult, preloadedProductItems] =
     researchDepth === 'fast' || isCasualSimple
       ? [null, null, { context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false }, [] as VisualSearchItem[]]
       : await Promise.all([
-          hasWeatherIntent ? withSoftTimeout(getLiveWeatherContext(lastText, clientLocation), 750, null) : Promise.resolve(null),
-          hasGeoIntent ? withSoftTimeout(getLiveGeoContext(lastText, clientLocation), 750, null) : Promise.resolve(null),
+          hasWeatherIntent ? withSoftTimeout(getLiveWeatherContext(lastText, clientLocation), 700, null) : Promise.resolve(null),
+          hasGeoIntent ? withSoftTimeout(getLiveGeoContext(lastText, clientLocation), 700, null) : Promise.resolve(null),
           fusedSearchQuery
             ? fetchMultiSiteSearchContext(fusedSearchQuery, researchDepth, referenceDate)
             : Promise.resolve({ context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false }),
           wantsPreloadedProductPrices
-            ? withSoftTimeout(fetchVisualSearchItems(lastText, [], []), 1200, [] as VisualSearchItem[])
+            ? withSoftTimeout(fetchVisualSearchItems(adaptedSearchQuery || lastText, [], []), 500, [] as VisualSearchItem[])
             : Promise.resolve([] as VisualSearchItem[]),
         ]);
   const searchMs = researchDepth === 'fast' || isCasualSimple ? 0 : Date.now() - searchStart;
@@ -3827,11 +4056,26 @@ async function prepareGeminiChatRequest(
     madrugada: 'madrugada (clima cúmplice e criativo de quem ainda está acordado — ex: corujas noturnas, ideias que nascem tarde)',
   };
 
+  const isUltraShortGreetingOrLaugh =
+    isCasualSimple &&
+    !hasHumorIntent &&
+    lastText.trim().length <= 32;
+  const isPureLaughOnly =
+    Boolean(lastText) &&
+    /^(?:k{2,}|(?:ha){2,}|(?:he){2,}|(?:rs){2,}|(?:ka){2,}|(?:hue){2,}|(?:hua){2,}|ashua\w*|[\p{Extended_Pictographic}\s]+)[!?.,]*$/iu.test(
+      lastText.trim()
+    );
+
+  const emojisEnabledForPrompt = !hasSensitiveTopic && responsePrefs?.useEmojis !== false;
   const greetingRuleDirective = hasPriorAssistantMessage
-    ? `[CONVERSA EM ANDAMENTO — NÃO SAUDE NOVAMENTE]: Já existem respostas suas acima. PROIBIDO cumprimentar ("Olá", "Oi", "Tudo bem", "Prazer", etc.). Vá direto ao assunto com tom caloroso!`
-    : isReturningUser
-    ? `[USUÁRIO CONHECIDO — 1ª MENSAGEM DESTA CONVERSA]: Vocês JÁ se conhecem e já conversaram antes! PROIBIDO dizer "prazer em te conhecer", "é um prazer conhecê-lo", "muito prazer" ou recitar "Sou o NEXUS AI da NexusBye" se não perguntarem quem você é. Faça uma saudação calorosa, criativa e familiar combinando com o período de ${periodGreetingHints[timeOfDay]} — varie as palavras (fuja do robótico "Como posso ajudar hoje?"), traga charme leve e já responda o que a pessoa pediu.`
-    : `[PRIMEIRA MENSAGEM]: Faça uma saudação calorosa, criativa, genuinamente simpática e única para este horário — ${periodGreetingHints[timeOfDay]}. Evite o clichê "Olá! Como posso ajudar você hoje?" e NÃO recite "Sou o NEXUS AI da NexusBye" numa saudação normal (apresente-se só se perguntarem quem você é). Prefira aberturas cativantes, humanas e leves, e já convide ou responda naturalmente.`;
+    ? `[CONVERSA EM ANDAMENTO — NÃO SAUDE NOVAMENTE]: Já existem respostas suas acima. PROIBIDO cumprimentar ("Olá", "Oi", "Tudo bem", "Prazer", etc.). Vá direto ao assunto com tom natural e caloroso!`
+    : isPureLaughOnly
+      ? `[REAÇÃO ESPONTÂNEA — SÓ RISADA/EMOJI]: O usuário só riu ou mandou emoji! Responda com uma reação curta, natural e bem-humorada (1 frase rápida ou risada espontânea perguntando o que rolou, sem palestras nem formalidade).`
+      : isUltraShortGreetingOrLaugh
+        ? `[SAUDAÇÃO CURTA & ADAPTATIVA]: Espelhe a ENERGIA e o tamanho da mensagem do usuário! Se ele mandou "Opa" responda curto e leve (ex: ${emojisEnabledForPrompt ? '"Opaaa! Tudo certo? 🤙" ou "Opa, e aí! 🙌"' : '"Opaaa! Tudo certo?" ou "Opa, e aí!"'}). Se mandou "Falaaaa manooo" acompanhe a animação (ex: ${emojisEnabledForPrompt ? '"FALAAAA MANOOOO KKKKK 🤣🔥 Como estamos?"' : '"FALAAAA MANOOOO KKKKK Como estamos?"'}). Se mandou "Bom dia"/"Boa noite" seja caloroso e criativo${emojisEnabledForPrompt ? ' usando emoji do clima/horário (ex: ☀️/☕/🌤️ ou 🌙/🦉/🌆)' : ''}. PROIBIDO discursão formal, PROIBIDO "Sou o NEXUS AI da NexusBye", PROIBIDO "Como posso ajudar hoje?".`
+        : isReturningUser
+          ? `[USUÁRIO CONHECIDO — 1ª MENSAGEM DESTA CONVERSA]: Vocês JÁ se conhecem! PROIBIDO dizer "prazer em te conhecer" ou recitar "Sou o NEXUS AI da NexusBye" se não perguntarem. Faça uma abertura calorosa, natural e breve (combinando com ${periodGreetingHints[timeOfDay]} se couber) e já entregue o que a pessoa pediu.`
+          : `[PRIMEIRA MENSAGEM]: Comece de forma calorosa, humana e natural (sem o clichê "Olá! Como posso ajudar você hoje?" e sem recitar "Sou o NEXUS AI da NexusBye" à toa). Adapte o tom ao assunto — leve em conversa casual, direto em assunto técnico/científico/profissional.`;
 
   const needsSearchCapabilitiesInfo =
     researchDepth !== 'fast' ||
@@ -3865,11 +4109,13 @@ async function prepareGeminiChatRequest(
 4. ${identityRule}${copyRequestDirective}`
     : `Diretrizes:
 1. Naturalidade, Simpatia & Memória: seja leve, educado e acolhedor; saudação só na 1ª mensagem; se já conhece o usuário, NUNCA diga "prazer em te conhecer"; use [HISTÓRICO DE CONVERSAS ANTIGAS] quando couber.
-2. Marcadores coloridos (sintaxe exata, sem asteriscos antes da cor): use com moderação 1–2 destaques válidos FORA de blocos de cópia: \`==azul:texto==\`, \`==verde:texto==\`, \`==amarelo:texto==\`, \`==vermelho:texto==\`, \`==roxo:texto==\`, \`==rosa:texto==\`, \`==laranja:texto==\`, \`==ciano:texto==\`, \`==dourado:texto==\`. NUNCA escreva \`==**azul**: texto==\` nem deixe o nome da cor solto.
+2. Marcadores e personalização de texto (sintaxe exata, com moderação FORA de blocos de cópia):
+   - Marcadores coloridos (sem asteriscos antes da cor): \`==azul:texto==\`, \`==verde:texto==\`, \`==amarelo:texto==\`, \`==vermelho:texto==\`, \`==roxo:texto==\`, \`==rosa:texto==\`, \`==laranja:texto==\`, \`==ciano:texto==\`, \`==dourado:texto==\`, \`==esmeralda:texto==\`, \`==celeste:texto==\`, \`==lavanda:texto==\`, \`==turquesa:texto==\`, \`==magenta:texto==\`, \`==cereja:texto==\`, \`==salmao:texto==\`, \`==prata:texto==\`. NUNCA escreva \`==**azul**: texto==\` nem deixe o nome da cor solto.
+   - Recursos extras de estilo (use quando melhorar a leitura): \`__sublinhado__\`, \`~~riscado~~\`, teclas/atalhos \`[[Ctrl+C]]\` (ou \`<kbd>Ctrl+C</kbd>\`), expoentes/índices \`<sup>2</sup>\` e \`<sub>2</sub>\` (ex.: H<sub>2</sub>O, E = mc<sup>2</sup>), notas discretas \`<small>texto</small>\` e etiquetas curtas \`[DESTAQUE]\`, \`[IMPORTANTE]\`, \`[DICA]\`, \`[CONCEITO]\`, \`[FÓRMULA]\`, \`[CURIOSIDADE]\`, \`[PROVA]\`, \`[MACETE]\`, \`[REGRA]\`, \`[EXEMPLO]\`, \`[RESUMO]\`.
 3. Painéis, Tabelas e Blocos Visuais ricos (quando ajudar a leitura):
-   - Callouts: \`> ⚠️ **Aviso:**\`, \`> ℹ️ **Informação Importante:**\`, \`> 💡 **Dica:**\`, \`> ✅ **Sucesso:**\`, \`> ❌ **Erro:**\`, \`> 📌 **Resumo:**\`.
+   - Callouts em bloco de destaque (igual ao de dica!): \`> ⚠️ **Aviso:**\`, \`> ℹ️ **Informação Importante:**\`, \`> 💡 **Dica:**\`, \`> ✅ **Sucesso:**\`, \`> ❌ **Erro:**\`, \`> 📌 **Resumo:**\`, \`> 🧠 **Conceito-chave:**\`, \`> 🧮 **Fórmula:**\`, \`> ✨ **Curiosidade:**\`, \`> 🎯 **Macete:**\` / \`> 🎯 **Dica de prova:**\`, \`> 📝 **Exemplo:**\`. Sempre que houver uma informação crucial que o usuário não pode perder, coloque-a num bloco \`> ℹ️ **Informação Importante:** ...\` (ou \`\`\`importante ... \`\`\`).
    - Tabelas Markdown válidas com \`|\` no início e fim de cada linha.
-   - Blocos opcionais (sempre com \`\`\`tag em linha própria e fechamento \`\`\` em linha própria): \`metricas\`, \`proscontras\`, \`passos\`, \`progresso\`, \`detalhes\`, \`destaque\`.
+   - Blocos opcionais (sempre com \`\`\`tag em linha própria e fechamento \`\`\` em linha própria): \`importante\`, \`conceito\`, \`formula\`, \`glossario\`, \`metricas\`, \`proscontras\`, \`passos\`, \`progresso\`, \`detalhes\`, \`destaque\`. Use \`conceito\`, \`formula\` e \`glossario\` especialmente em explicações de aula, história, ciências e matérias escolares.
    - **REGRA DE ENQUETE:** NÃO inclua \`\`\`poll\`\`\` na maioria das respostas — só quando ajudar a escolher entre 2–4 caminhos ou pedir enquete.
 4. Blocos para copiar (estilo ChatGPT): sempre que o usuário pedir "pra copiar", "em um bloco", "só o poema", ou texto reutilizável (poema, verso, carta, mensagem, e-mail, prompt, legenda, bio, resumo, resposta), coloque SOMENTE o texto PURO exato pronto (sem \`==cor:...==\`, sem \`**\` e sem comentários) entre \`\`\`poema (ou \`\`\`copiar) em uma linha própria e \`\`\` em linha própria no final. Nunca deixe \`\`\`Copiar aberto sem conteúdo.
 5. Precisão & Agilidade: vá direto ao ponto sem perder qualidade, usando dados verificados sem inventar links.
@@ -3940,10 +4186,27 @@ async function prepareGeminiChatRequest(
     ? `\n[GÍRIAS COM CHARME]: Você entende perfeitamente gírias, memes e expressões brasileiras. Como o clima do usuário está leve/descontraído agora, você PODE usar 1 a 2 expressões naturais para entrar na vibe (sem forçar e sem usar em dúvidas sérias ou técnicas).`
     : `\n[LINGUAGEM NATURAL — SEM GÍRIAS]: Você entende normalmente qualquer gíria ou abreviação caso o usuário use, porém NÃO fale gírias nesta resposta (não use "mano", "véi", "suave", "brabo", "tmj", "blz", "firmeza", etc.). Responda em português claro, caloroso, natural e amigável.`;
 
-  const reminderCapabilityRule = `\n[SISTEMA DE LEMBRETES]: Se o usuário pedir para lembrar de algo, criar um lembrete, agendar uma tarefa ou montar checklist de pendências, inclua um bloco \`\`\`reminder com 1 item por linha no formato \`Título da tarefa | YYYY-MM-DD HH:mm | Nota opcional\` (omita data se não especificada). Isso gera um cartão interativo e salva automaticamente nos Lembretes da conta.`;
+  const needsReminderRule = /\b(lembr|agend|taref|checklist|pend[êe]nc|alarme|compromisso|avis[ae]|me\s+lembra|não\s+esquec|nao\s+esquec)\b/i.test(
+    lastText
+  );
+  const reminderCapabilityRule = needsReminderRule
+    ? `\n[SISTEMA DE LEMBRETES]: Se o usuário pedir para lembrar de algo, criar um lembrete, agendar uma tarefa ou montar checklist de pendências, inclua um bloco \`\`\`reminder com 1 item por linha no formato \`Título da tarefa | YYYY-MM-DD HH:mm | Nota opcional\` (omita data se não especificada). Isso gera um cartão interativo e salva automaticamente nos Lembretes da conta.`
+    : '';
   const priceResearchRule = isPriceOrProductQuery(lastText)
     ? `\n[PESQUISA DE PREÇOS & EXEMPLOS]: O usuário está perguntando preço/custo. Informe de forma clara a **média e faixa de preços** encontradas na internet (em R$ salvo pedido diferente), citando lojas/fontes reais pesquisadas e explicando variações de modelo/versão. NÃO invente links de imagem nem URLs falsas — o app exibe automaticamente miniaturas clicáveis dos sites encontrados quando disponíveis.`
     : '';
+
+  const emojiVarietyRule =
+    !hasSensitiveTopic && !isConciseMode && responsePrefs?.useEmojis !== false && responsePrefs?.tone !== 'professional'
+      ? `\n[VARIEDADE DE EMOJIS]: Use emojis com naturalidade e bom gosto (1 a 3 por resposta), VARIANDO conforme o assunto e a emoção — EVITE repetir sempre 😎, 😂 ou ✨! Escolha do contexto:
+  • Saudações/clima: 👋 😄 🤩 🌞 ☀️ 🌤️ 🌆 🌙 🦉 ☕ 🙌 🤙
+  • Humor/risadas: 🤣 😆 😹 🤭 😜 🤪 🙃 🫠 🎭 🥁 🍿 👀 💀 🤡
+  • Empolgação/conquistas: 🔥 🚀 🎉 🥳 👏 💯 🏆 🌟 💪 🤝 🫡
+  • Estudos/ciência/história: 🧠 📚 🔬 🧪 🌌 🔭 ⚛️ 📐 🏛️ 💡 🎯 📌 🎓
+  • Tecnologia/código: 💻 ⚙️ 🛠️ ⚡ 🔍 🧩 📱 ⌨️ ✅
+  • Dia a dia/lazer: 🍕 🍔 🎧 🎵 🎮 🎬 ✈️ 🏖️ ⚽ 🏃 🐶 🌿 💤
+  • Dúvidas/alertas: ⚠️ 🧐 🤔 ❓ 🚦 🔒 🛡️`
+      : '';
 
   const adaptiveIntelligenceDirective = buildAdaptiveIntelligenceDirective(
     intelligenceCls,
@@ -3976,10 +4239,16 @@ async function prepareGeminiChatRequest(
         }`
       : '';
 
+  const needsAgentRule =
+    isAgentTaskIntent ||
+    attachedDocCount > 0 ||
+    /\b(baixar|download|arquivo|planilha|csv|json|html|relat[oó]rio|mem[oó]ria|salve|salva)\b/i.test(lastText);
   const agentCapabilityRule =
     isAgentTaskIntent || attachedDocCount > 0
       ? `\n[MODO AGENTE & GERAÇÃO DE ARQUIVOS REAIS]:\n- Quando o usuário pedir um arquivo/documento/relatório/planilha/código pronto para baixar, gere um bloco \`\`\`file começando com \`arquivo: nome-do-arquivo.ext\` (ex: \`.md\`, \`.txt\`, \`.csv\`, \`.json\`, \`.html\`, \`.py\`, \`.js\`, \`.ts\`) seguido do conteúdo completo real. A interface cria automaticamente o botão **Baixar**.\n- Quando o usuário pedir uma tarefa com múltiplas etapas OU uma ação que altere dados (criar lembrete, salvar na memória permanente ou disparar uma continuação), inclua um bloco \`\`\`agent em JSON válido: \`{"title":"...","steps":[{"label":"...","status":"done|approval|pending"}],"action":{"kind":"reminder|memory|followup","title":"...","detail":"...","dueAt":"YYYY-MM-DD HH:mm"}}\` — inclua \`action\` SOMENTE quando precisar de autorização explícita do usuário antes de executar.`
-      : `\n[MODO AGENTE]: Se o usuário pedir um relatório/arquivo para download, use \`\`\`file com \`arquivo: nome.ext\` na primeira linha. Para ações importantes que salvam/alteram lembretes ou memória, peça confirmação via \`\`\`agent.`;
+      : needsAgentRule
+      ? `\n[MODO AGENTE]: Se o usuário pedir um relatório/arquivo para download, use \`\`\`file com \`arquivo: nome.ext\` na primeira linha. Para ações importantes que salvam/alteram lembretes ou memória, peça confirmação via \`\`\`agent.`
+      : '';
 
   const antiRepetitionRule = `\n[CLAREZA & CONTINUIDADE]: Evite introduções repetitivas, frases genéricas ou enrolação. Mantenha o contexto de toda a conversa e entregue respostas diretas, organizadas e úteis.`;
   const verificationDirective = buildVerificationDirective(
@@ -3989,24 +4258,30 @@ async function prepareGeminiChatRequest(
   );
 
   const systemInstruction = isCasualSimple && !isConciseMode && !isCyberMode && !isDevMode
-    ? `Você é o NEXUS AI, assistente simpático e criativo da **NexusBye**.
+    ? `Você é o NEXUS AI, um assistente humano, espontâneo, leve e inteligente da **NexusBye**.
 ${userProfile?.name ? `Usuário: ${userProfile.name}.` : ''}
+[ESPELHAMENTO NATURAL DE TOM]:
+- Adapte exatamente à vibe, energia e tamanho da mensagem da pessoa!
+- Se ela alongou letras ou foi animada ("Falaaaa manooo"), responda na mesma energia divertida e curta ("FALAAAA MANOOOO KKKKK 🤣🔥 Como estamos?").
+- Se ela mandou só "Opa" ou "E aí", responda leve e direto em 1 frase ("Opaaa! Tudo certo? 🤙").
+- Se ela mandou só risada ("KKKKKK"), reaja rindo de volta de forma espontânea e descontraída — sem iniciar explicação desnecessária.
+- Se ela estiver calma ou neutra, responda em português natural e acolhedor, SEM forçar gírias.
 ${
   shouldMirrorSlangThisTurn
-    ? `O usuário está no clima leve/gíria agora: ria junto e espelhe com charme usando expressões naturais (sem exagero)${userSlangTerms.length > 0 ? ` — ex: ${userSlangTerms.slice(0, 4).join(', ')}` : ''}.`
-    : `NÃO use gírias na resposta (fale em português claro, caloroso e natural, sem "mano", "suave", "tmj", "blz", etc.).`
+    ? `Expressões informais combinam agora (use com naturalidade, sem exagero)${userSlangTerms.length > 0 ? ` — ex: ${userSlangTerms.slice(0, 4).join(', ')}` : ''}.`
+    : `NÃO force gírias ("mano", "suave", "tmj", "blz", etc.) se o usuário não usou.`
 }
-${humorPlayfulDirective}
-${compactPastPreview ? `Assuntos recentes: ${compactPastPreview}` : ''}
+${humorPlayfulDirective}${emojiVarietyRule}
+${!isUltraShortGreetingOrLaugh && compactPastPreview ? `Assuntos recentes: ${compactPastPreview}` : ''}
 ${greetingRuleDirective}
-- Mensagem casual: responda **rápido, super simpático, criativo e cativante em 1 a 3 frases**${hasHumorIntent ? ' (ria junto, brinque e faça uma tirada/piada leve — sem painéis de dica, tabelas ou sermão!)' : ' (sem tabelas, painéis ou enquetes)'}.
-- ${identityRule}`
+- Tamanho ideal: **1 a 2 frases curtas**${hasHumorIntent && !isPureLaughOnly ? ` (se pediu piada, conte uma boa piada criativa${emojisEnabledForPrompt ? ' e varie os emojis' : ''} — sem painéis, tabelas ou sermão!)` : ' (zero tabelas, zero painéis, zero enquetes, zero explicações desnecessárias)'}.
+- ${identityRule}${customStyleDirectives}`
     : `Você é o NEXUS AI da **NexusBye**.
 ${hasSensitiveTopic ? '' : exactTimeInfo}
 ${greetingRuleDirective}
 ${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraContexts.length > 0 ? `${extraContexts.join('\n\n')}\n` : ''}${adaptiveIntelligenceDirective}${verificationDirective}${adaptationDirectives}${remindersSection}${globalMemorySection}
 ${personaInstruction}
-${richFormattingAndPersonality}${humorPlayfulDirective}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${multimodalRule}${agentCapabilityRule}${antiRepetitionRule}${customStyleDirectives}`;
+${richFormattingAndPersonality}${humorPlayfulDirective}${emojiVarietyRule}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${multimodalRule}${agentCapabilityRule}${antiRepetitionRule}${customStyleDirectives}`;
 
   const audioTranscriptUpdates: Array<{
     attachmentId?: string;
@@ -4158,24 +4433,15 @@ ${richFormattingAndPersonality}${humorPlayfulDirective}${slangGuidanceRule}${rem
   // 4-Level Adaptive Model Routing with snappy first-token watchdogs (preserves L3/L4 reasoning depth)
   const healthyGemini = (model: string) => canDispatchModel('gemini', model).allowed;
   if (isCasualSimple && !isCyberMode && !isDevMode) {
-    // Level 1 (Casual / Simple): ultra-fast reliable streaming first
-    const casualMaxTokens = hasHumorIntent ? 420 : 210;
+    // Level 1 (Casual / Simple): stay on ultra-fast gemini-3.1-flash-lite with generous first-token window
+    // (avoiding premature failover into 4.5s gemini-3.5-flash-lite or token-starved thinking models)
+    const casualMaxTokens = isPureLaughOnly ? 100 : isUltraShortGreetingOrLaugh ? 140 : hasHumorIntent ? 420 : 220;
     if (healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 2000,
-        timeout: 5000,
-        maxOutputTokens: casualMaxTokens,
-      });
-    }
-    if (healthyGemini('gemini-3.5-flash-lite')) {
-      pushAttempt({
-        model: 'gemini-3.5-flash-lite',
-        search: false,
-        firstTokenTimeout: 2400,
-        timeout: 6000,
-        thinkingLevel: ThinkingLevel.MINIMAL,
+        firstTokenTimeout: 4500,
+        timeout: 7500,
         maxOutputTokens: casualMaxTokens,
       });
     }
@@ -4183,11 +4449,19 @@ ${richFormattingAndPersonality}${humorPlayfulDirective}${slangGuidanceRule}${rem
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 4200,
-        timeout: 7000,
+        firstTokenTimeout: 5000,
+        timeout: 8500,
         thinkingLevel: ThinkingLevel.LOW,
       });
     }
+    pushAttempt({
+      model: 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: 5500,
+      timeout: 9000,
+      thinkingLevel: ThinkingLevel.MINIMAL,
+      maxOutputTokens: casualMaxTokens,
+    });
   } else if (isPureEmotionalDisclosure) {
     if (healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
@@ -4216,90 +4490,118 @@ ${richFormattingAndPersonality}${humorPlayfulDirective}${slangGuidanceRule}${rem
       });
     }
   } else if (researchDepth === 'deep') {
-    if (groundingAvailable) {
-      pushAttempt({
-        model: 'gemini-3.5-flash-lite',
-        search: true,
-        urlContext: hasUrlsInPrompt,
-        firstTokenTimeout: 3000,
-        timeout: 6200,
-        thinkingLevel: ThinkingLevel.MEDIUM,
-      });
+    const hasRichDeepSources = !hasUrlsInPrompt && aggregatedSources.length >= 3;
+    if (groundingAvailable && !hasRichDeepSources) {
       if (healthyGemini('gemini-helium')) {
         pushAttempt({
           model: 'gemini-helium',
           search: true,
           urlContext: hasUrlsInPrompt,
-          firstTokenTimeout: 3800,
-          timeout: 7400,
-          thinkingLevel: intelligenceCls.level === 4 ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
+          firstTokenTimeout: 4200,
+          timeout: 9000,
+          thinkingLevel: intelligenceCls.level === 4 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
         });
       }
+      pushAttempt({
+        model: 'gemini-3.5-flash-lite',
+        search: true,
+        urlContext: hasUrlsInPrompt,
+        firstTokenTimeout: 4500,
+        timeout: 9500,
+        thinkingLevel: ThinkingLevel.LOW,
+      });
+    }
+    if (hasRichDeepSources && intelligenceCls.level < 4 && healthyGemini('gemini-3.1-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.1-flash-lite',
+        search: false,
+        firstTokenTimeout: 4200,
+        timeout: 10000,
+      });
     }
     if (healthyGemini('gemini-helium')) {
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 3500,
-        timeout: 6800,
-        thinkingLevel: intelligenceCls.level === 4 ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
+        firstTokenTimeout: 4200,
+        timeout: 9500,
+        thinkingLevel: intelligenceCls.level === 4 ? ThinkingLevel.HIGH : ThinkingLevel.LOW,
+      });
+    }
+    if (!(hasRichDeepSources && intelligenceCls.level < 4)) {
+      pushAttempt({
+        model: 'gemini-3.1-flash-lite',
+        search: false,
+        firstTokenTimeout: 4200,
+        timeout: 10000,
       });
     }
     pushAttempt({
       model: 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: 3000,
-      timeout: 6000,
-      thinkingLevel: ThinkingLevel.HIGH,
+      firstTokenTimeout: 4800,
+      timeout: 11000,
+      thinkingLevel: ThinkingLevel.MEDIUM,
     });
-    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 2400, timeout: 4800 });
   } else if (researchDepth === 'standard_search') {
     const isPureTelemetryQuery =
       !hasUrlsInPrompt &&
       (Boolean(weatherResult) || Boolean(geoResult)) &&
       !/\b(not[ií]cias?|novidades|redes?\s+sociais|reddit|bluesky|mastodon|pesquis[ae])\b/i.test(lastText);
-    const hasRichLiveSources = !hasUrlsInPrompt && aggregatedSources.length >= 4;
+    const hasRichLiveSources = !hasUrlsInPrompt && aggregatedSources.length >= 3;
     const needsHeliumSearchFallback =
+      intelligenceCls.level >= 4 ||
       intelligenceCls.freshness.contradictionCheck ||
       ['ratings', 'releases', 'office_or_status'].includes(intelligenceCls.freshness.category);
 
     if (!isPureTelemetryQuery && !hasRichLiveSources && groundingAvailable) {
-      pushAttempt({
-        model: 'gemini-3.5-flash-lite',
-        search: true,
-        urlContext: hasUrlsInPrompt,
-        firstTokenTimeout: 2600,
-        timeout: 5200,
-        thinkingLevel: intelligenceCls.level >= 3 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
-      });
-      if ((needsHeliumSearchFallback || intelligenceCls.level >= 3) && healthyGemini('gemini-helium')) {
+      if (healthyGemini('gemini-helium')) {
         pushAttempt({
           model: 'gemini-helium',
           search: true,
           urlContext: hasUrlsInPrompt,
-          firstTokenTimeout: 3400,
-          timeout: 6400,
-          thinkingLevel: ThinkingLevel.MEDIUM,
+          firstTokenTimeout: 4000,
+          timeout: 8500,
+          thinkingLevel: ThinkingLevel.LOW,
         });
       }
+      pushAttempt({
+        model: 'gemini-3.5-flash-lite',
+        search: true,
+        urlContext: hasUrlsInPrompt,
+        firstTokenTimeout: 4200,
+        timeout: 8500,
+        thinkingLevel: ThinkingLevel.LOW,
+      });
     }
-    if (hasRichLiveSources && !needsHeliumSearchFallback && healthyGemini('gemini-3.1-flash-lite')) {
+    if (hasRichLiveSources && intelligenceCls.level < 4 && healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 2800,
+        firstTokenTimeout: 4200,
+        timeout: 9500,
+      });
+    }
+    if (hasRichLiveSources && healthyGemini('gemini-helium')) {
+      pushAttempt({
+        model: 'gemini-helium',
+        search: false,
+        firstTokenTimeout: 4200,
         timeout: 9000,
+        thinkingLevel: ThinkingLevel.LOW,
       });
     }
     const preferHelium = (intelligenceCls.level >= 3 || needsHeliumSearchFallback) && healthyGemini('gemini-helium');
     pushAttempt({
       model: preferHelium ? 'gemini-helium' : 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: preferHelium ? 3800 : 4200,
-      timeout: preferHelium ? 8500 : 10000,
+      firstTokenTimeout: preferHelium ? 4200 : 4500,
+      timeout: preferHelium ? 9000 : 10500,
       thinkingLevel: intelligenceCls.level >= 3 || needsHeliumSearchFallback ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
     });
-    pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 2800, timeout: 9000 });
+    if (!(hasRichLiveSources && intelligenceCls.level < 4)) {
+      pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 4200, timeout: 9500 });
+    }
     if (healthyGemini('gemini-4-hydrogen') && intelligenceCls.level >= 3) {
       pushAttempt({
         model: 'gemini-4-hydrogen',
@@ -4349,7 +4651,7 @@ ${richFormattingAndPersonality}${humorPlayfulDirective}${slangGuidanceRule}${rem
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 3000,
+        firstTokenTimeout: 3600,
         timeout: 10000,
       });
     }
@@ -4385,59 +4687,59 @@ ${richFormattingAndPersonality}${humorPlayfulDirective}${slangGuidanceRule}${rem
       });
     }
   } else if (intelligenceCls.level === 2) {
-    // Level 2 — Intermediate: instant smooth streaming & full accuracy
+    // Level 2 — Intermediate: instant smooth streaming & full accuracy (realistic 4500ms TTFT window avoids slow failover)
     if (healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 2800,
-        timeout: 9000,
+        firstTokenTimeout: 4500,
+        timeout: 9500,
       });
     }
-    pushAttempt({
-      model: 'gemini-3.5-flash-lite',
-      search: false,
-      firstTokenTimeout: 4500,
-      timeout: 11000,
-      thinkingLevel: ThinkingLevel.MEDIUM,
-    });
     if (healthyGemini('gemini-helium')) {
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 4200,
+        firstTokenTimeout: 5000,
         timeout: 10000,
         thinkingLevel: ThinkingLevel.LOW,
       });
     }
+    pushAttempt({
+      model: 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: 5500,
+      timeout: 11000,
+      thinkingLevel: ThinkingLevel.MEDIUM,
+    });
   } else {
-    // Level 1 — Simple: minimum latency & smooth streaming
+    // Level 1 — Simple: minimum latency & smooth streaming (realistic 4500ms TTFT window prevents needless failover)
     if (healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 2400,
-        timeout: 6500,
+        firstTokenTimeout: 4500,
+        timeout: 8000,
         ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
+      });
+    }
+    if (healthyGemini('gemini-helium')) {
+      pushAttempt({
+        model: 'gemini-helium',
+        search: false,
+        firstTokenTimeout: 5000,
+        timeout: 8500,
+        thinkingLevel: ThinkingLevel.LOW,
       });
     }
     pushAttempt({
       model: 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: 2800,
-      timeout: 7000,
+      firstTokenTimeout: 5500,
+      timeout: 9500,
       thinkingLevel: ThinkingLevel.MINIMAL,
       ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
     });
-    if (healthyGemini('gemini-helium')) {
-      pushAttempt({
-        model: 'gemini-helium',
-        search: false,
-        firstTokenTimeout: 4000,
-        timeout: 6500,
-        thinkingLevel: ThinkingLevel.LOW,
-      });
-    }
   }
 
   const prepareMs = Date.now() - prepareStart;
@@ -4459,6 +4761,12 @@ ${richFormattingAndPersonality}${humorPlayfulDirective}${slangGuidanceRule}${rem
     referenceDateLabel,
     externalContextSummary: extraContexts.join('\n\n').slice(0, 3200),
     rssVisualItems: (multiSearchResult as SearchLookupResult).visualItems || [],
+    adaptedSearchQueries:
+      (multiSearchResult as SearchLookupResult).adaptedQuery
+        ? [(multiSearchResult as SearchLookupResult).adaptedQuery!]
+        : adaptedSearchQuery
+        ? [adaptedSearchQuery]
+        : [],
     useSearch: researchDepth !== 'fast',
     intelligence: {
       level: intelligenceCls.level,
@@ -4767,7 +5075,11 @@ app.post('/api/chat', async (req, res) => {
           fallbackCount++;
           const classified = classifyProviderError(err);
           errorKinds.push(classified.kind);
-          recordModelFailure('gemini', attempt.model, classified, idx > 0);
+          const isGroundingQuotaHit =
+            attempt.search && (classified.kind === 'quota_exceeded' || classified.kind === 'rate_limit');
+          if (!isGroundingQuotaHit) {
+            recordModelFailure('gemini', attempt.model, classified, idx > 0);
+          }
           if (!failoverReason) failoverReason = classified.userReason;
 
           if (classified.kind === 'quota_exceeded' || classified.kind === 'rate_limit') {
@@ -4922,16 +5234,17 @@ app.post('/api/chat', async (req, res) => {
     const groundingChunks = groundingMetadata?.groundingChunks || [];
     const webSearchQueries: string[] = groundingMetadata?.webSearchQueries || [];
 
-    const maxSources = prepared.researchDepth === 'deep' ? 8 : 6;
+    const primaryAdaptedQuery = (prepared as any).adaptedSearchQueries?.[0] || buildAdaptedSearchQuery(prepared.lastText || '');
+    const maxSources = prepared.researchDepth === 'deep' ? 4 : 3;
     const rawGroundingSources =
       prepared.researchDepth === 'fast'
         ? []
-        : selectTopImportantSources(groundingChunks, prepared.aggregatedSources, maxSources + 2);
+        : selectTopImportantSources(groundingChunks, prepared.aggregatedSources, maxSources + 3, primaryAdaptedQuery);
 
     const [verifiedSources, visualResults] = await Promise.all([
       prepared.researchDepth === 'fast'
         ? Promise.resolve([])
-        : validateSourceUrls(rawGroundingSources).then((s) => s.slice(0, maxSources)),
+        : validateSourceUrls(rawGroundingSources, { preserveOrder: true }).then((s) => s.slice(0, maxSources)),
       prepared.researchDepth === 'fast'
         ? Promise.resolve([])
         : fetchVisualSearchItems(
@@ -4969,9 +5282,20 @@ app.post('/api/chat', async (req, res) => {
       reachable: s.reachable,
     }));
 
-    if (groundingSources.length > 0 && webSearchQueries.length === 0 && prepared.lastText) {
-      webSearchQueries.push(prepared.lastText.slice(0, 60));
-    }
+    const adaptedQueries: string[] = (prepared as any).adaptedSearchQueries || [];
+    const cleanedWebQueries = webSearchQueries.filter(
+      (q) => q && !isQueryTooCloseToRawQuestion(q, prepared.lastText || '')
+    );
+    const finalWebSearchQueries =
+      cleanedWebQueries.length > 0
+        ? cleanedWebQueries.slice(0, 3)
+        : groundingSources.length > 0 && adaptedQueries.length > 0
+        ? adaptedQueries.slice(0, 3)
+        : groundingSources.length > 0 && prepared.lastText
+        ? [buildAdaptedSearchQuery(prepared.lastText)]
+        : [];
+    webSearchQueries.length = 0;
+    webSearchQueries.push(...finalWebSearchQueries);
 
     const timings = {
       ...prepared.timings,
@@ -5031,6 +5355,93 @@ app.post('/api/chat', async (req, res) => {
     });
   }
 });
+
+// Short-term safe cache for stateless, non-personal factual answers (zero user data/memory leakage)
+interface CachedFactualAnswer {
+  text: string;
+  groundingSources: any[];
+  visualResults: VisualSearchItem[];
+  webSearchQueries: string[];
+  model: string;
+  provider: ProviderId;
+  providerLabel: string;
+  taskRoute: string;
+  searchUsed: boolean;
+  intelligence: any;
+  expiresAt: number;
+}
+const FACTUAL_ANSWER_CACHE_TTL_MS = 3 * 60 * 1000;
+const FACTUAL_ANSWER_CACHE_MAX = 60;
+const factualAnswerCache = new Map<string, CachedFactualAnswer>();
+
+function buildFactualAnswerCacheKey(body: any): string | null {
+  if (!body || typeof body !== 'object') return null;
+  const msgs = Array.isArray(body.messages) ? body.messages : [];
+  if (msgs.length !== 1) return null; // Only cache standalone first-turn factual questions
+  const msg = msgs[0];
+  if (!msg || msg.role !== 'user') return null;
+  if (Array.isArray(msg.attachments) && msg.attachments.length > 0) return null;
+  if (Array.isArray(msg.parts) && msg.parts.some((p: any) => p?.inlineData || p?.fileData)) return null;
+  const rawText = String(msg.content || '').trim();
+  if (rawText.length < 8 || rawText.length > 240) return null;
+  // Never cache personal, conversational, creative, greeting, humor, or QR/URL questions
+  if (
+    /\b(meu|minha|meus|minhas|eu\b|me\s+lembr|voc[eê]\s+sabe|oi+|ol[aá]|bom\s+dia|boa\s+tarde|boa\s+noite|piada|poema|carta|redac[aã]o|reescrev|corrij|minha\s+conta|lembrete|salva|salve|qr|http|www\.)\b/i.test(
+      rawText
+    )
+  ) {
+    return null;
+  }
+  const profile = body.userProfile;
+  if (profile && Array.isArray(profile.notes) && profile.notes.length > 0) return null;
+  const norm = rawText
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[?!.,;:]+$/g, '')
+    .trim();
+  if (!norm) return null;
+  const dateKey = new Date().toISOString().slice(0, 10);
+  const loc = body.clientLocation
+    ? `${Number(body.clientLocation.lat || 0).toFixed(1)},${Number(body.clientLocation.lon || 0).toFixed(1)}`
+    : 'none';
+  const prefs = body.responsePrefs || {};
+  return [
+    norm,
+    body.useSearch ? 's1' : 's0',
+    body.deepSearch ? 'd1' : 'd0',
+    String(body.searchMode || 'auto'),
+    String(body.persona || 'default'),
+    String(prefs.tone || ''),
+    String(prefs.length || ''),
+    dateKey,
+    loc,
+  ].join('|');
+}
+
+function getCachedFactualAnswer(key: string | null): CachedFactualAnswer | null {
+  if (!key) return null;
+  const hit = factualAnswerCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    factualAnswerCache.delete(key);
+    return null;
+  }
+  // Refresh LRU order
+  factualAnswerCache.delete(key);
+  factualAnswerCache.set(key, hit);
+  return hit;
+}
+
+function setCachedFactualAnswer(key: string | null, value: Omit<CachedFactualAnswer, 'expiresAt'>): void {
+  if (!key || !value.text || value.text.trim().length < 40) return;
+  if (factualAnswerCache.size >= FACTUAL_ANSWER_CACHE_MAX) {
+    const oldest = factualAnswerCache.keys().next().value;
+    if (oldest) factualAnswerCache.delete(oldest);
+  }
+  factualAnswerCache.set(key, { ...value, expiresAt: Date.now() + FACTUAL_ANSWER_CACHE_TTL_MS });
+}
 
 // Real-time SSE Streaming Chat endpoint
 app.post('/api/chat/stream', async (req, res) => {
@@ -5103,10 +5514,59 @@ app.post('/api/chat/stream', async (req, res) => {
 
   try {
     const requestStart = Date.now();
+    const factualCacheKey = buildFactualAnswerCacheKey(req.body);
+    const cachedFactual = getCachedFactualAnswer(factualCacheKey);
+    if (cachedFactual) {
+      sendEvent({ type: 'status', text: 'Resposta pronta', progress: 90 });
+      if (cachedFactual.visualResults.length > 0) {
+        sendEvent({ type: 'visual_results', items: cachedFactual.visualResults });
+      }
+      sendEvent({ type: 'chunk', text: cachedFactual.text });
+      const cachedTotalMs = Date.now() - requestStart;
+      sendEvent({
+        type: 'done',
+        text: cachedFactual.text,
+        groundingSources: cachedFactual.groundingSources,
+        visualResults: cachedFactual.visualResults,
+        webSearchQueries: cachedFactual.webSearchQueries,
+        durationMs: cachedTotalMs,
+        provider: cachedFactual.provider,
+        providerLabel: cachedFactual.providerLabel,
+        model: cachedFactual.model,
+        failoverUsed: false,
+        taskRoute: cachedFactual.taskRoute,
+        searchUsed: cachedFactual.searchUsed,
+        intelligence: cachedFactual.intelligence,
+        timings: {
+          prepareMs: 0,
+          classifyMs: 0,
+          mathToolMs: 0,
+          searchMs: 0,
+          searchSkipped: true,
+          searchCacheHit: true,
+          searchDedupHit: false,
+          mathToolUsed: false,
+          memoryChars: 0,
+          promptChars: 0,
+          ttftMs: cachedTotalMs,
+          modelMs: 0,
+          totalMs: cachedTotalMs,
+          fallbackCount: 0,
+          answerCacheHit: true,
+        },
+      });
+      return res.end();
+    }
+
     const prepared = await prepareGeminiChatRequest(req.body, (statusText, progress) => {
       sendEvent({ type: 'status', text: statusText, progress });
     });
     if (clientClosed) return res.end();
+
+    // Adaptive live-speed routing: reorder equivalent-tier synthesis attempts by real EWMA TTFT (never downgrades level 4)
+    if (prepared.intelligence.level < 4 && prepared.attempts.length > 1) {
+      prepared.attempts = reorderAttemptsByLiveSpeed('gemini', prepared.attempts, { lockFirst: false });
+    }
 
     if (prepared.audioTranscriptUpdates.length > 0) {
       sendEvent({ type: 'audio_transcripts', items: prepared.audioTranscriptUpdates });
@@ -5117,6 +5577,8 @@ app.post('/api/chat/stream', async (req, res) => {
     let earlyVisualItems: VisualSearchItem[] = [];
     let earlyVisualDone = false;
     let emittedVisuals = false;
+    const primaryAdaptedQueryEarly = (prepared as any).adaptedSearchQueries?.[0] || buildAdaptedSearchQuery(prepared.lastText || '');
+    const maxSourcesEarly = prepared.researchDepth === 'deep' ? 4 : 3;
     const earlyVisualPromise: Promise<VisualSearchItem[]> =
       prepared.researchDepth === 'fast'
         ? Promise.resolve([]).then((r) => {
@@ -5124,7 +5586,7 @@ app.post('/api/chat/stream', async (req, res) => {
             return r;
           })
         : fetchVisualSearchItems(
-            prepared.lastText || '',
+            primaryAdaptedQueryEarly || prepared.lastText || '',
             prepared.aggregatedSources || [],
             (prepared as any).rssVisualItems || [],
             ''
@@ -5140,6 +5602,19 @@ app.post('/api/chat/stream', async (req, res) => {
               earlyVisualDone = true;
               return [] as VisualSearchItem[];
             });
+
+    // Validate top aggregated sources IN PARALLEL with Gemini streaming so post-stream latency drops near 0ms
+    const preSelectedSources =
+      prepared.researchDepth === 'fast'
+        ? []
+        : selectTopImportantSources([], prepared.aggregatedSources, maxSourcesEarly + 3, primaryAdaptedQueryEarly);
+    let earlySourcesReady = preSelectedSources;
+    const earlyValidatedSourcesPromise =
+      prepared.researchDepth === 'fast' || preSelectedSources.length === 0
+        ? Promise.resolve([] as Awaited<ReturnType<typeof validateSourceUrls>>)
+        : validateSourceUrls(preSelectedSources, { preserveOrder: true })
+            .then((s) => s.slice(0, maxSourcesEarly))
+            .catch(() => preSelectedSources.slice(0, maxSourcesEarly).map((s) => ({ ...s, trustTier: 'general' as const, authorityScore: 1, reachable: true, publishedDate: undefined as string | undefined })));
 
     const mediaFlags = detectMediaFlags(prepared.contents);
     const taskRoute = detectTaskRouteType({
@@ -5248,8 +5723,11 @@ app.post('/api/chat/stream', async (req, res) => {
 
           const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
           if (chunkText) {
-            if (!hasEmittedChunk && ttftMs === null) {
-              ttftMs = Date.now() - requestStart;
+            if (!hasEmittedChunk) {
+              recordModelTtft('gemini', attempt.model, Date.now() - attemptStart);
+              if (ttftMs === null) {
+                ttftMs = Date.now() - requestStart;
+              }
             }
             // Emit visuals as soon as ready without ever blocking text streaming
             if (!emittedVisuals && earlyVisualDone && earlyVisualItems.length > 0) {
@@ -5320,7 +5798,11 @@ app.post('/api/chat/stream', async (req, res) => {
           succeeded = true;
           break;
         }
-        recordModelFailure('gemini', attempt.model, classified, idx > 0);
+        const isGroundingQuotaHit =
+          attempt.search && (classified.kind === 'quota_exceeded' || classified.kind === 'rate_limit');
+        if (!isGroundingQuotaHit) {
+          recordModelFailure('gemini', attempt.model, classified, idx > 0);
+        }
         if (classified.kind === 'quota_exceeded' || classified.kind === 'rate_limit') {
           if (attempt.search) {
             markGroundingQuotaCooldown(Math.min(classified.retryDelayMs || 90_000, 120_000));
@@ -5448,9 +5930,9 @@ app.post('/api/chat/stream', async (req, res) => {
     // Fast silent streaming auto-retry rescue wave (never dumps giant single-shot text after 12s silence)
     if (!succeeded && !stopForClientError && !clientClosed && ai && !errorKinds.includes('auth_error') && !errorKinds.includes('credits_exhausted')) {
       const rescueSteps = [
-        { model: 'gemini-3.1-flash-lite', delay: 0, timeout: 9000 },
-        { model: 'gemini-3.5-flash-lite', delay: 120, timeout: 9500, thinkingLevel: ThinkingLevel.MINIMAL },
-        { model: 'gemini-3.1-flash-lite', delay: 300, timeout: 9500 },
+        { model: 'gemini-helium', delay: 0, timeout: 9000, thinkingLevel: ThinkingLevel.LOW },
+        { model: 'gemini-3.1-flash-lite', delay: 80, timeout: 9000 },
+        { model: 'gemini-3.5-flash-lite', delay: 180, timeout: 10000, thinkingLevel: ThinkingLevel.MINIMAL },
       ].filter((s) => !skippedStreamModels.has(s.model));
       for (const step of rescueSteps) {
         if (clientClosed) break;
@@ -5544,25 +6026,54 @@ app.post('/api/chat/stream', async (req, res) => {
 
     const durationMs = Date.now() - startTime;
     const totalMs = Date.now() - requestStart;
-    const maxSources = prepared.researchDepth === 'deep' ? 8 : 6;
-    const rawGroundingSources =
+    const primaryAdaptedQuery = primaryAdaptedQueryEarly;
+    const maxSources = maxSourcesEarly;
+    const sourcesPromise =
       prepared.researchDepth === 'fast'
-        ? []
-        : selectTopImportantSources(groundingChunksAll, prepared.aggregatedSources, maxSources + 2);
+        ? Promise.resolve([] as Awaited<ReturnType<typeof validateSourceUrls>>)
+        : groundingChunksAll.length === 0
+        ? Promise.race([
+            earlyValidatedSourcesPromise,
+            sleepMs(180).then(() =>
+              earlySourcesReady.slice(0, maxSources).map((s) => ({
+                ...s,
+                trustTier: 'general' as const,
+                authorityScore: 1,
+                reachable: true,
+                publishedDate: undefined as string | undefined,
+              }))
+            ),
+          ])
+        : Promise.race([
+            validateSourceUrls(
+              selectTopImportantSources(groundingChunksAll, prepared.aggregatedSources, maxSources + 3, primaryAdaptedQuery),
+              { preserveOrder: true }
+            ).then((s) => s.slice(0, maxSources)),
+            sleepMs(450).then(() =>
+              selectTopImportantSources(groundingChunksAll, prepared.aggregatedSources, maxSources, primaryAdaptedQuery).map((s) => ({
+                ...s,
+                trustTier: 'general' as const,
+                authorityScore: 1,
+                reachable: true,
+                publishedDate: undefined as string | undefined,
+              }))
+            ),
+          ]);
 
     const [verifiedSources, earlyVisualSettled] = await Promise.all([
-      prepared.researchDepth === 'fast'
-        ? Promise.resolve([])
-        : validateSourceUrls(rawGroundingSources).then((s) => s.slice(0, maxSources)),
+      sourcesPromise,
       prepared.researchDepth === 'fast'
         ? Promise.resolve([] as VisualSearchItem[])
-        : Promise.race([earlyVisualPromise, sleepMs(450).then(() => earlyVisualItems)]),
+        : Promise.race([earlyVisualPromise, sleepMs(150).then(() => earlyVisualItems)]),
     ]);
+
+    if (clientClosed) return res.end();
 
     let finalStreamText = fullText;
     let verificationReport: any = undefined;
     if (
       ai &&
+      !clientClosed &&
       prepared.verificationIntent?.needsVerification &&
       !prepared.isCasualSimple &&
       (prepared.verificationIntent.hasPotentialFalsePremise ||
@@ -5602,10 +6113,18 @@ app.post('/api/chat/stream', async (req, res) => {
         ? earlyVisualSettled
         : earlyVisualItems;
 
-    const webSearchQueries = Array.from(webSearchQueriesSet);
-    if (groundingSources.length > 0 && webSearchQueries.length === 0 && prepared.lastText) {
-      webSearchQueries.push(prepared.lastText.slice(0, 60));
-    }
+    const adaptedQueriesStream: string[] = (prepared as any).adaptedSearchQueries || [];
+    const cleanedStreamQueries = Array.from(webSearchQueriesSet).filter(
+      (q) => q && !isQueryTooCloseToRawQuestion(q, prepared.lastText || '')
+    );
+    const webSearchQueries =
+      cleanedStreamQueries.length > 0
+        ? cleanedStreamQueries.slice(0, 3)
+        : groundingSources.length > 0 && adaptedQueriesStream.length > 0
+        ? adaptedQueriesStream.slice(0, 3)
+        : groundingSources.length > 0 && prepared.lastText
+        ? [buildAdaptedSearchQuery(prepared.lastText)]
+        : [];
 
     const finalTotalMs = Date.now() - requestStart;
     const timings = {
@@ -5638,6 +6157,21 @@ app.post('/api/chat/stream', async (req, res) => {
     console.log(
       `[NEXUS PERF] stream L${prepared.intelligence.level} ${usedModel} ttft=${ttftMs ?? -1}ms total=${finalTotalMs}ms prep=${timings.prepareMs}ms search=${timings.searchMs}ms(hit=${timings.searchCacheHit ? 1 : 0}/dedup=${timings.searchDedupHit ? 1 : 0}) verify=${verificationReport?.verdict || 'url_only'} model=${durationMs}ms fb=${fallbackCount}`
     );
+
+    if (factualCacheKey && !clientClosed && !failoverUsed && finalStreamText.trim().length >= 40) {
+      setCachedFactualAnswer(factualCacheKey, {
+        text: finalStreamText,
+        groundingSources,
+        visualResults,
+        webSearchQueries,
+        model: usedModel,
+        provider: usedProvider,
+        providerLabel: getProviderLabel(usedProvider),
+        taskRoute,
+        searchUsed,
+        intelligence: prepared.intelligence,
+      });
+    }
 
     sendEvent({
       type: 'done',

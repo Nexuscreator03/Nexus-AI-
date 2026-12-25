@@ -23,6 +23,7 @@ import { getThemeColors } from '../utils/themeStyles';
 import { CameraModal } from './CameraModal';
 import { GoogleDriveModal } from './GoogleDriveModal';
 import { decodeQrFromDataUrl } from '../utils/qrScanner';
+import { compressImageDataUrl } from '../utils/imageCompression';
 
 const MIC_PERM_KEY = 'nexus_mic_permission_v1';
 
@@ -360,26 +361,47 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           cyberAudio.playClick();
           setAttachments((prev) => [...prev, newAttachment]);
 
-          // Silently check uploaded/pasted images for QR codes so Nexus runs real security checks
+          // Silently check uploaded/pasted images for QR codes on full original resolution first,
+          // then compress heavy images (>180KB / >1600px) in the background for faster uploads
           if (isImage) {
-            void decodeQrFromDataUrl(dataUrl).then((qrText) => {
-              if (!qrText) return;
-              setAttachments((prev) =>
-                prev.map((att) =>
-                  att.id === attId
-                    ? {
-                        ...att,
-                        textContent: `[QR CODE DECODIFICADO]: ${qrText}`,
-                        parsedMeta: {
-                          ...att.parsedMeta,
-                          format: 'qr',
-                          summary: `QR Code detectado (${qrText.slice(0, 80)})`,
-                        },
-                      }
-                    : att
-                )
-              );
-            });
+            void decodeQrFromDataUrl(dataUrl)
+              .then((qrText) => {
+                if (!qrText) return;
+                setAttachments((prev) =>
+                  prev.map((att) =>
+                    att.id === attId
+                      ? {
+                          ...att,
+                          textContent: `[QR CODE DECODIFICADO]: ${qrText}`,
+                          parsedMeta: {
+                            ...att.parsedMeta,
+                            format: 'qr',
+                            summary: `QR Code detectado (${qrText.slice(0, 80)})`,
+                          },
+                        }
+                      : att
+                  )
+                );
+              })
+              .finally(() => {
+                if (file.size <= 180 * 1024) return;
+                void compressImageDataUrl(dataUrl, mime, file.size).then((res) => {
+                  if (!res.compressed) return;
+                  setAttachments((prev) =>
+                    prev.map((att) =>
+                      att.id === attId
+                        ? {
+                            ...att,
+                            dataUrl: res.dataUrl,
+                            base64Data: res.base64Data,
+                            mimeType: res.mimeType,
+                            size: res.size,
+                          }
+                        : att
+                    )
+                  );
+                });
+              });
           }
         };
         reader.onerror = () => {

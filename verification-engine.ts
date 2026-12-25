@@ -153,7 +153,7 @@ async function probeSingleUrl(uri: string): Promise<{ reachable: boolean; httpSt
       method: 'HEAD',
       redirect: 'manual',
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NexusVerify/1.0)' },
-      signal: AbortSignal.timeout(850),
+      signal: AbortSignal.timeout(500),
     });
     httpStatus = headRes.status;
     lastModified = headRes.headers.get('last-modified') || undefined;
@@ -169,7 +169,7 @@ async function probeSingleUrl(uri: string): Promise<{ reachable: boolean; httpSt
           'User-Agent': 'Mozilla/5.0 (compatible; NexusVerify/1.0)',
           Range: 'bytes=0-1024',
         },
-        signal: AbortSignal.timeout(850),
+        signal: AbortSignal.timeout(400),
       });
       httpStatus = getRes.status;
       lastModified = getRes.headers.get('last-modified') || lastModified;
@@ -196,7 +196,8 @@ async function probeSingleUrl(uri: string): Promise<{ reachable: boolean; httpSt
  * annotates authority tiers and publication/modification dates.
  */
 export async function validateSourceUrls(
-  sources: Array<{ title: string; uri: string }>
+  sources: Array<{ title: string; uri: string }>,
+  options?: { preserveOrder?: boolean }
 ): Promise<VerifiedSource[]> {
   if (!Array.isArray(sources) || sources.length === 0) return [];
 
@@ -233,10 +234,12 @@ export async function validateSourceUrls(
     })
   );
 
-  // Filter out confirmed dead URLs (404/410/5xx) and rank highest-authority first
+  // Filter out confirmed dead URLs (404/410/5xx) and rank highest-authority first (or preserve pre-ranked relevance+authority order)
   const alive = results.filter((r) => r.reachable);
   const finalSet = alive.length > 0 ? alive : results;
-  finalSet.sort((a, b) => b.authorityScore - a.authorityScore);
+  if (!options?.preserveOrder) {
+    finalSet.sort((a, b) => b.authorityScore - a.authorityScore);
+  }
   return finalSet;
 }
 
@@ -277,9 +280,13 @@ export function analyzeVerificationIntent(
     );
 
   const isScienceOrStats =
-    /\b(?:estudo\s+cient[ií]fico|artigo\s+cient[ií]fico|pesquisa\s+cient[ií]fica|evid[êe]ncia|estat[ií]stica|porcentagem|taxa\s+de|mortalidade|efic[aá]cia|ensaio\s+cl[ií]nico|meta-?an[aá]lise|paper|descoberta|f[ií]sica|medicina|sa[uú]de|vacina|clima|aquecimento\s+global|nas[ae]|oms|who|ibge|cpi|pib|infla[çc][aã]o)\b/i.test(
+    /\b(?:estudo\s+cient[ií]fico|artigo\s+cient[ií]fico|pesquisa\s+cient[ií]fica|evid[êe]ncia\s+cient[ií]fica|estat[ií]stica|estat[ií]sticas|porcentagem|taxa\s+de|mortalidade|efic[aá]cia|ensaio\s+cl[ií]nico|meta-?an[aá]lise|paper|descoberta\s+recente|nova\s+descoberta|aquecimento\s+global|ibge|oms|who|cpi|pib|infla[çc][aã]o)\b/i.test(
       raw
-    );
+    ) ||
+    (/\b(?:vacina|medicina|sa[uú]de|clima|f[ií]sica|nasa)\b/i.test(raw) &&
+      /\b(?:estudo|estudos|pesquisa|recente|atual|atualmente|202\d|dados|fonte|fontes|comprov|taxa|n[uú]meros?|descobert)\b/i.test(
+        raw
+      ));
 
   const needsCrossCheck =
     Boolean(options.needsSearch) || isComparisonOrBenchmark || hasPotentialFalsePremise || isScienceOrStats;

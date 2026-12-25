@@ -17,10 +17,10 @@ export const GroundingSources: React.FC<GroundingSourcesProps> = ({ sources, que
     return null;
   }
 
-  // Deduplicate sources by URI
-  const uniqueSources = (sources || []).filter(
-    (src, index, self) => index === self.findIndex((s) => s.uri === src.uri)
-  );
+  // Deduplicate sources by URI and show only the top 4 most important sources
+  const uniqueSources = (sources || [])
+    .filter((src, index, self) => index === self.findIndex((s) => s.uri === src.uri))
+    .slice(0, 4);
 
   const mainQuery = queries && queries.length > 0 ? queries[0] : '';
 

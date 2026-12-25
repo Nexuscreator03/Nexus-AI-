@@ -43,6 +43,7 @@ import {
   stopGlobalTts,
   unlockAudioContextSync,
 } from '../utils/browserTts';
+import { isStudyOrAcademicMessage } from '../utils/studyDetection';
 
 interface ChatMessageProps {
   message: Message;
@@ -55,6 +56,7 @@ interface ChatMessageProps {
   onSaveMemory?: (note: string, kind?: 'permanent' | 'temporary') => void;
   onQuickFollowUp?: (prompt: string) => void;
   onStudyMessage?: (content: string) => void;
+  previousUserPrompt?: string;
   reminders?: Reminder[];
   isBusy?: boolean;
   isStreaming?: boolean;
@@ -76,11 +78,14 @@ function computeReadingMeta(text: string): { words: number; minutes: number } {
 
 function cleanSpeechClientFallback(text: string): string {
   return text
-    .replace(/```(?:copiar|copy|bloco|poema|poem|verso|versos|carta|letra|musica|redacao|discurso|frase|frases|roteiro|post|tweet|whatsapp|zap|resposta|texto|text|txt|plain|mensagem|email|e-mail|prompt|resumo|legenda|bio|formula|lista)\r?\n([\s\S]*?)```/gi, ' $1 ')
+    .replace(/```(?:copiar|copy|bloco|poema|poem|verso|versos|carta|letra|musica|redacao|discurso|frase|frases|roteiro|post|tweet|whatsapp|zap|resposta|texto|text|txt|plain|mensagem|email|e-mail|prompt|resumo|legenda|bio|formula|equacao|importante|conceito|definicao|glossario|lista)\r?\n([\s\S]*?)```/gi, ' $1 ')
     .replace(/```[\s\S]*?```/g, ' Código exibido na tela. ')
+    .replace(/\[\[([^\]\n]+)\]\]/g, '$1')
+    .replace(/<\/?(?:kbd|sup|sub|small|u)>/gi, '')
+    .replace(/\[(?:DESTAQUE|IMPORTANTE|ATENÇÃO|DICA|NOTA|CRÍTICO|RESULTADO|ESSENCIAL|EXEMPLO|RESUMO|SUCESSO|NOVO|ATUAL|CONCEITO|FÓRMULA|FORMULA|CURIOSIDADE|PROVA|MACETE|REGRA|HISTÓRIA|HISTORIA|DEFINIÇÃO|DEFINICAO|LEMBRETE|BÔNUS|BONUS)\]/gi, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/https?:\/\/[^\s)]+/g, '')
-    .replace(/==([^=]+)==/g, '$1')
+    .replace(/==(?:[a-zA-ZÀ-ÿ_-]+\s*:\s*)?([^=]+)==/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/\*([^*]+)\*/g, '$1')
     .replace(/~~([^~]+)~~/g, '$1')
@@ -105,6 +110,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
   onSaveMemory,
   onQuickFollowUp,
   onStudyMessage,
+  previousUserPrompt,
   reminders = [],
   isBusy = false,
   isStreaming = false,
@@ -1035,7 +1041,10 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                   </button>
                 )}
 
-                {onStudyMessage && readingMeta && readingMeta.words >= 45 && (
+                {onStudyMessage &&
+                  readingMeta &&
+                  readingMeta.words >= 45 &&
+                  isStudyOrAcademicMessage(message.content, previousUserPrompt) && (
                   <button
                     type="button"
                     disabled={isBusy}

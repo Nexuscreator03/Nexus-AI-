@@ -126,7 +126,32 @@ export function analyzeFreshnessAndTemporalIntent(
     ) &&
     !/\b(pesquis|internet|google|not[ií]cia|pre[çc]o|cota[çc][aã]o|clima)\b/i.test(raw);
 
-  if (!raw || isPersonalMemoryRecall) {
+  const normEarly = raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[!?.,:;~"'()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Pure greetings, farewells, laughs, acknowledgements and pure joke requests NEVER hit web search
+  const isPureGreetingOrReaction =
+    raw.length <= 72 &&
+    !/https?:\/\/\S+/i.test(raw) &&
+    !/\b(noticia|noticias|clima|tempo|previsao|preco|dolar|bitcoin|placar|jogo|pesquis|busqu|procur)\b/i.test(normEarly) &&
+    (/^(?:oi+|ola+|e\s+ai+|eae+|opa+|opaa+|salve+|boa+|fala+|coe+|qual\s+foi|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|tudo\s+bom|tudo\s+certo|td\s+bem|como\s+vai|como\s+voce\s+(?:esta|ta)|como\s+vc\s+ta|beleza|blz+|suave+|de\s+boa|sussa|firmeza|tranquilo|show|top+|massa|legal|valeu+|vlw+|obrigad[oa]|brigad[oa]|tmj+|tamo\s+junto|tchau+|flw+|falou+|ate\s+(?:mais|logo)|ok+|okay|certo|fechou|bora+|partiu|sim|nao|k{2,}|(?:ha){2,}|(?:he){2,}|(?:rs){2,}|(?:ka){2,}|(?:hue){2,}|(?:hua){2,}|ashua\w*|slk+|mds+|eita+|vish+|vixe+|caraca+)(?:\s+(?:mano+|maninho|vei+|vey+|parca+|chapa|amigo|amiga|bro+|irmao+|nexus|ai|ia|tu|comigo|aqui|hoje|agora|demais|mesmo|tudo\s+bem|tudo\s+certo|suave|blz|tmj|flw|de\s+boa|k{2,}|(?:ha){2,}|(?:rs){2,}))*$/i.test(
+      normEarly
+    ) ||
+      /^[\p{Extended_Pictographic}\s]+$/u.test(raw));
+
+  const isPureJokeRequest =
+    raw.length <= 90 &&
+    /\b(conta|conte|fala|fale|manda|mande|faz|faca|me\s+da|quero)\s+(?:uma\s+|um\s+)?(?:piada|piadinha|trocadilho|charada|meme|cantada|historia\s+engracada)\b/i.test(
+      normEarly
+    ) &&
+    !/\b(pesquis|internet|google|noticia|atual|202\d)\b/i.test(normEarly);
+
+  if (!raw || isPersonalMemoryRecall || isPureGreetingOrReaction || isPureJokeRequest) {
     return {
       needsSearch: false,
       volatility: 'static',
@@ -258,7 +283,14 @@ export function analyzeFreshnessAndTemporalIntent(
     preferOfficialSources = true;
     contradictionCheck = true;
     reasons.push('releases');
-  } else if (hasNews || (/\b(hoje|agora|ontem)\b/i.test(norm) && !hasGeo)) {
+  } else if (
+    hasNews ||
+    (/\b(hoje|agora|ontem)\b/i.test(norm) &&
+      !hasGeo &&
+      /\b(acontec\w*|rolou|rolando|mundo|brasil|pais|governo|presidente|economia|mercado|jogo|partida|filme|serie|show|evento|eleic|chuv|tempo|clima|preco|valor|lanc\w*|novidad|saiu|abriu|fechou|morreu|faleceu|noticia|manchete|o\s+que\s+e|quais\s+sao)\b/i.test(
+        norm
+      ))
+  ) {
     category = 'news';
     volatility = /\b(agora|ao\s+vivo|tempo\s+real)\b/i.test(norm) ? 'realtime' : 'high';
     preferOfficialSources = true;
@@ -284,7 +316,12 @@ export function analyzeFreshnessAndTemporalIntent(
     volatility = hasSocial || /\b(agora|hoje)\b/i.test(norm) ? 'high' : 'medium';
     contradictionCheck = hasCurrentOrRecentOrFutureYear;
     reasons.push(hasUrl ? 'url' : explicitSearch ? 'explicit_search' : hasSocial ? 'social' : 'recent_or_future_year');
-  } else if (hasTemporalAnchorWords) {
+  } else if (
+    hasTemporalAnchorWords &&
+    /\b(atualmente|recentemente|ultimamente|neste\s+ano|esse\s+ano|nessa\s+semana|ano\s+passado|proximo\s+ano|ja\s+(?:aconteceu|saiu|lancou|comecou|terminou|passou)|ainda\s+(?:vai|nao\s+saiu|nao\s+lancou|esta)|em\s+breve|sera\s+que\s+ja|mais\s+recente|versao\s+atual|nova\s+versao|novo\s+lancamento|novos\s+lancamentos)\b/i.test(
+      norm
+    )
+  ) {
     category = 'general_fresh';
     volatility = 'medium';
     reasons.push('temporal_word');
@@ -318,7 +355,7 @@ export function analyzeFreshnessAndTemporalIntent(
     (category !== 'timeless' ||
       Boolean(
         options.useSearch &&
-          /\b(quem\s+(?:e|foi|ganhou|venceu)|o\s+que\s+(?:aconteceu|e)|qual\s+(?:foi|o|a)|quais\s+(?:os|as|sao)|novidades|atualizacao|filme|serie|jogo|preco|valor)\b/i.test(
+          /\b(quem\s+(?:ganhou|venceu|assumiu|lidera)|o\s+que\s+aconteceu|novidades|atualizacao|lancamento|bilheteria|placar|cotacao|preco|valor\s+atual)\b/i.test(
             norm
           )
       ));
@@ -358,15 +395,18 @@ export function classifyIntelligenceLevel(
     hasNonAudioMedia?: boolean;
     useSearch?: boolean;
     referenceDate?: Date;
+    precomputedFreshness?: FreshnessAnalysis;
   } = {}
 ): IntelligenceClassification {
   const raw = String(query || '').trim();
   const lower = raw.toLowerCase();
   const signals: string[] = [];
-  const freshness = analyzeFreshnessAndTemporalIntent(raw, {
-    referenceDate: options.referenceDate,
-    useSearch: options.useSearch,
-  });
+  const freshness =
+    options.precomputedFreshness ||
+    analyzeFreshnessAndTemporalIntent(raw, {
+      referenceDate: options.referenceDate,
+      useSearch: options.useSearch,
+    });
 
   if (!raw || (options.isCasualSimple && !freshness.needsSearch)) {
     return {

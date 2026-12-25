@@ -640,6 +640,89 @@ export function acquireDispatchSlot(provider: ProviderId, model: string): () => 
   };
 }
 
+interface LiveLatencyStat {
+  ewmaMs: number;
+  samples: number;
+  updatedAt: number;
+}
+
+const modelLiveLatency = new Map<string, LiveLatencyStat>();
+const LIVE_LATENCY_STALE_MS = 10 * 60 * 1000;
+
+export function recordModelTtft(provider: ProviderId, model: string, ttftMs: number): void {
+  if (!Number.isFinite(ttftMs) || ttftMs <= 0 || ttftMs > 30_000) return;
+  const key = `${provider}:${model}`;
+  const now = Date.now();
+  const prev = modelLiveLatency.get(key);
+  if (!prev || now - prev.updatedAt > LIVE_LATENCY_STALE_MS) {
+    modelLiveLatency.set(key, { ewmaMs: ttftMs, samples: 1, updatedAt: now });
+    return;
+  }
+  const alpha = 0.35;
+  modelLiveLatency.set(key, {
+    ewmaMs: prev.ewmaMs * (1 - alpha) + ttftMs * alpha,
+    samples: Math.min(prev.samples + 1, 50),
+    updatedAt: now,
+  });
+}
+
+export function getModelEwmaTtft(provider: ProviderId, model: string): { ewmaMs: number; samples: number } | null {
+  const entry = modelLiveLatency.get(`${provider}:${model}`);
+  if (!entry) return null;
+  if (Date.now() - entry.updatedAt > LIVE_LATENCY_STALE_MS) return null;
+  return { ewmaMs: Math.round(entry.ewmaMs), samples: entry.samples };
+}
+
+export function reorderAttemptsByLiveSpeed<T extends { model: string; search?: boolean; thinkingLevel?: any }>(
+  provider: ProviderId,
+  attempts: T[],
+  options?: { lockFirst?: boolean }
+): T[] {
+  if (attempts.length <= 1) return attempts;
+  const startIdx = options?.lockFirst ? 1 : 0;
+  // Only reorder contiguous non-search synthesis candidates with matching thinking weight (so quality tier never drops)
+  const head = attempts.slice(0, startIdx);
+  const rest = attempts.slice(startIdx);
+  const searchGroup: T[] = [];
+  const synthGroup: T[] = [];
+  for (const a of rest) {
+    if (a.search) searchGroup.push(a);
+    else synthGroup.push(a);
+  }
+  const score = (a: T): number => {
+    const stat = getModelEwmaTtft(provider, a.model);
+    if (!stat || stat.samples < 2) return Number.POSITIVE_INFINITY;
+    return stat.ewmaMs;
+  };
+  // Sort synthesis items by live EWMA only when both candidates have >= 2 recent samples AND diff >= 250ms
+  if (synthGroup.length >= 2) {
+    const firstNonSearch = synthGroup[0];
+    const hasHeavyThinking = (a: T) => {
+      const lv = String(a.thinkingLevel || '').toUpperCase();
+      return lv === 'HIGH' || lv === 'XHIGH';
+    };
+    if (!hasHeavyThinking(firstNonSearch)) {
+      const lightTier = synthGroup.filter((a) => !hasHeavyThinking(a));
+      const heavyTier = synthGroup.filter((a) => hasHeavyThinking(a));
+      if (lightTier.length >= 2 && lightTier.every((a) => Number.isFinite(score(a)))) {
+        const currentFirstScore = score(lightTier[0]);
+        lightTier.sort((a, b) => {
+          const sa = score(a);
+          const sb = score(b);
+          if (Math.abs(sa - sb) < 250) return 0;
+          return sa - sb;
+        });
+        // Preserve original order unless the fastest model beats current first by at least 250ms
+        if (score(lightTier[0]) > currentFirstScore - 250) {
+          return [...head, ...searchGroup, ...synthGroup];
+        }
+        return [...head, ...searchGroup, ...lightTier, ...heavyTier];
+      }
+    }
+  }
+  return attempts;
+}
+
 export function recordModelSuccess(provider: ProviderId, model: string, latencyMs: number): void {
   const m = getMetrics(provider);
   m.successes += 1;
@@ -689,32 +772,41 @@ export function recordModelFailure(
     return;
   }
 
-  // Model-level circuit trip for daily quota / model_not_found (up to 30m instant skip)
-  if (classified.kind === 'quota_exceeded' || classified.kind === 'model_not_found') {
+  // Model-level circuit trip for quota / model_not_found (keep quota cooldown bounded so bursts self-heal)
+  if (classified.kind === 'model_not_found') {
     mCircuit.state = 'open';
     mCircuit.consecutiveFailures += 1;
-    mCircuit.openUntil = now + Math.min(classified.retryDelayMs || 15 * 60 * 1000, 30 * 60 * 1000);
+    mCircuit.openUntil = now + 15 * 60 * 1000;
+    return;
+  }
+  if (classified.kind === 'quota_exceeded') {
+    mCircuit.state = 'open';
+    mCircuit.consecutiveFailures += 1;
+    mCircuit.openUntil = now + Math.min(classified.retryDelayMs || 90_000, 2 * 60 * 1000);
     return;
   }
 
-  // Short burst rate-limit trips immediately on 1st hit so concurrent/next requests skip in 0ms
+  // Short burst rate-limit uses a brief cooldown so healthy models recover fast
   if (classified.kind === 'rate_limit') {
     mCircuit.state = 'open';
     mCircuit.consecutiveFailures += 1;
-    const cooldownMs = Math.min(classified.retryDelayMs || 20_000, 90_000);
+    const cooldownMs = Math.min(classified.retryDelayMs || 12_000, 25_000);
     mCircuit.openUntil = now + cooldownMs;
     return;
   }
 
-  // Transient 503/timeout trips immediately on 1st hit so next request skips in 0ms (half-open probe after cooldown)
+  // Transient 503/timeout trips after 3 consecutive failures with short recovery window
+  // so two brief tail-latency spikes never lock out the fastest healthy model
   mCircuit.consecutiveFailures += 1;
-  const threshold = 1;
-  const cooldownMs = Math.min(
-    18_000 * Math.pow(1.8, Math.max(0, mCircuit.consecutiveFailures - threshold)),
-    3 * 60 * 1000
-  );
-  mCircuit.state = 'open';
-  mCircuit.openUntil = now + cooldownMs;
+  const threshold = 3;
+  if (mCircuit.consecutiveFailures >= threshold || mCircuit.state === 'half_open') {
+    const cooldownMs = Math.min(
+      8_000 * Math.pow(1.5, Math.max(0, mCircuit.consecutiveFailures - threshold)),
+      30_000
+    );
+    mCircuit.state = 'open';
+    mCircuit.openUntil = now + cooldownMs;
+  }
 }
 
 export function recordFailoverEvent(fromProvider: ProviderId): void {

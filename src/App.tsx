@@ -509,6 +509,8 @@ export default function App() {
   const [assistantInitialMode, setAssistantInitialMode] = useState<'voice' | 'text'>('voice');
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
+  const VISIBLE_MSG_STEP = 30;
+  const [visibleMsgCount, setVisibleMsgCount] = useState<number>(VISIBLE_MSG_STEP);
   const [locationEnabled, setLocationEnabled] = useState<boolean>(() => {
     return safeGetItem(LOCATION_ENABLED_KEY) === 'true';
   });
@@ -1673,6 +1675,18 @@ export default function App() {
     }
 
     if (targetMessageId) {
+      const targetConv = conversations.find((c) => c.id === id);
+      if (targetConv) {
+        const targetIdx = targetConv.messages.findIndex((m) => m.id === targetMessageId);
+        if (targetIdx >= 0) {
+          const needed = targetConv.messages.length - targetIdx + 2;
+          setVisibleMsgCount(Math.max(VISIBLE_MSG_STEP, needed));
+        } else {
+          setVisibleMsgCount(VISIBLE_MSG_STEP);
+        }
+      } else {
+        setVisibleMsgCount(VISIBLE_MSG_STEP);
+      }
       setHighlightedMsgId(targetMessageId);
       window.setTimeout(() => {
         const el = document.getElementById(`msg-${targetMessageId}`);
@@ -1684,6 +1698,7 @@ export default function App() {
         setHighlightedMsgId(null);
       }, 2800);
     } else {
+      setVisibleMsgCount(VISIBLE_MSG_STEP);
       setHighlightedMsgId(null);
     }
   };
@@ -3813,10 +3828,49 @@ export default function App() {
               />
             ) : (
               <div className="max-w-4xl mx-auto space-y-2 min-w-0 w-full">
-                {activeConversation.messages.map((message) => (
+                {activeConversation.messages.length > visibleMsgCount && (() => {
+                  const hiddenCount = activeConversation.messages.length - visibleMsgCount;
+                  return (
+                    <div className="flex justify-center pb-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const container = scrollContainerRef.current;
+                          const prevHeight = container ? container.scrollHeight : 0;
+                          const prevTop = container ? container.scrollTop : 0;
+                          setVisibleMsgCount((prev) => prev + VISIBLE_MSG_STEP);
+                          window.requestAnimationFrame(() => {
+                            if (container) {
+                              container.scrollTop = prevTop + (container.scrollHeight - prevHeight);
+                            }
+                          });
+                        }}
+                        className="px-3.5 py-1.5 rounded-full border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-[12px] font-medium text-slate-300 transition-colors cursor-pointer"
+                      >
+                        Mostrar {Math.min(VISIBLE_MSG_STEP, hiddenCount)} mensagens anteriores ({hiddenCount} ocultas)
+                      </button>
+                    </div>
+                  );
+                })()}
+                {(() => {
+                  const allMsgs = activeConversation.messages;
+                  const startIdx = Math.max(0, allMsgs.length - visibleMsgCount);
+                  return allMsgs.slice(startIdx).map((message, relIdx) => {
+                    const idx = startIdx + relIdx;
+                    let previousUserPrompt: string | undefined;
+                    if (message.role === 'model') {
+                      for (let j = idx - 1; j >= 0; j--) {
+                        if (allMsgs[j]?.role === 'user') {
+                          previousUserPrompt = allMsgs[j].content;
+                          break;
+                        }
+                      }
+                    }
+                    return (
                   <ChatMessage
                     key={message.id}
                     message={message}
+                    previousUserPrompt={previousUserPrompt}
                     onRetry={message.error ? handleRetryLast : undefined}
                     onRegenerate={!message.error && message.role === 'model' ? handleRegenerateMessage : undefined}
                     onEditMessage={message.role === 'user' ? handleEditMessage : undefined}
@@ -3863,7 +3917,9 @@ export default function App() {
                     voiceName={responsePrefs.voiceName}
                     theme={theme}
                   />
-                ))}
+                    );
+                  });
+                })()}
 
                 {isThinking && !isActivelyStreamingText && (
                   <ThinkingIndicator

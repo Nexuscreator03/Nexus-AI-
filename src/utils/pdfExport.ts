@@ -16,7 +16,14 @@ function formatInlineHtml(text: string): string {
     /==(?:[a-zA-ZÀ-ÿ_-]+\s*:\s*)?([^=\n]+)==/g,
     '<mark>$1</mark>'
   );
+  out = out.replace(/\[\[([^\]\n]+)\]\]/g, '<kbd>$1</kbd>');
+  out = out.replace(/&lt;kbd&gt;([^&]+)&lt;\/kbd&gt;/gi, '<kbd>$1</kbd>');
+  out = out.replace(/&lt;sup&gt;([^&]+)&lt;\/sup&gt;/gi, '<sup>$1</sup>');
+  out = out.replace(/&lt;sub&gt;([^&]+)&lt;\/sub&gt;/gi, '<sub>$1</sub>');
+  out = out.replace(/&lt;small&gt;([^&]+)&lt;\/small&gt;/gi, '<small>$1</small>');
   out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/__([^_\n]+)__/g, '<u>$1</u>');
+  out = out.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
   out = out.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
   out = out.replace(
     /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
@@ -54,6 +61,21 @@ function markdownToPrintableHtml(markdown: string): string {
   return parts
     .map((part) => {
       if (part.type === 'code') {
+        const l = (part.lang || '').toLowerCase();
+        if (['importante', 'alerta-info', 'info', 'conceito', 'definicao', 'formula', 'equacao', 'glossario'].includes(l)) {
+          const label =
+            l === 'conceito' || l === 'definicao'
+              ? 'Conceito-chave'
+              : l === 'formula' || l === 'equacao'
+              ? 'Fórmula'
+              : l === 'glossario'
+              ? 'Glossário'
+              : 'Informação Importante';
+          return `<blockquote><strong>${label}:</strong><br/>${part.content
+            .split('\n')
+            .map((line) => formatInlineHtml(line))
+            .join('<br/>')}</blockquote>`;
+        }
         return `<div class="code-box"><div class="code-lang">${escapeHtml(
           part.lang || 'código'
         )}</div><pre><code>${escapeHtml(part.content)}</code></pre></div>`;

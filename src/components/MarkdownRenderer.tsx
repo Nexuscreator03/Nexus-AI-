@@ -25,6 +25,11 @@ import {
   Quote,
   Sparkles,
   XCircle,
+  BookOpen,
+  Brain,
+  Target,
+  Sigma,
+  BookmarkCheck,
 } from 'lucide-react';
 
 import { copyTextToClipboard } from '../utils/clipboard';
@@ -247,6 +252,19 @@ const MarkdownRendererInner: React.FC<MarkdownRendererProps> = ({
           }
           if (lang === 'destaque' || lang === 'citacao' || lang === 'quote') {
             return <HighlightQuoteBlock key={index} content={part.content} theme={theme} />;
+          }
+          if (lang === 'importante' || lang === 'alerta-info' || lang === 'atencao' || lang === 'info') {
+            return <ImportantPanelBlock key={index} content={part.content} theme={theme} />;
+          }
+          if (lang === 'conceito' || lang === 'definicao') {
+            return <ConceptDefinitionBlock key={index} content={part.content} theme={theme} />;
+          }
+          if (lang === 'formula' || lang === 'equacao') {
+            return <FormulaCardBlock key={index} content={part.content} theme={theme} />;
+          }
+          if (lang === 'glossario') {
+            if (part.isIncomplete) return null;
+            return <GlossaryBlock key={index} content={part.content} theme={theme} />;
           }
           if (COPYABLE_BLOCK_LABELS[lang]) {
             return (
@@ -1038,6 +1056,184 @@ const HighlightQuoteBlock: React.FC<{ content: string; theme: ThemeMode }> = ({ 
   );
 };
 
+const ImportantPanelBlock: React.FC<{ content: string; theme: ThemeMode }> = ({ content, theme }) => {
+  const [copied, setCopied] = useState(false);
+  const pal = getBlockThemePalette(theme);
+  const rawLines = content.replace(/^\r?\n/, '').trimEnd().split('\n');
+  const firstRaw = (rawLines[0] || '').trim();
+  const hasCustomTitle =
+    rawLines.length > 1 &&
+    firstRaw.length > 0 &&
+    firstRaw.length <= 72 &&
+    (/^#+\s*/.test(firstRaw) || /^titulo\s*:\s*/i.test(firstRaw) || (/^\*\*[^*]+\*\*:?$/.test(firstRaw)));
+  const title = hasCustomTitle
+    ? firstRaw.replace(/^#+\s*/, '').replace(/^titulo\s*:\s*/i, '').replace(/^\*\*|\*\*:?$/g, '').replace(/^\[(.*)\]$/, '$1').trim()
+    : 'Informação Importante';
+  const body = (hasCustomTitle ? rawLines.slice(1).join('\n') : rawLines.join('\n')).trim();
+
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(`${title}\n${body}`);
+    if (ok) {
+      cyberAudio.playCopy();
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }
+  };
+
+  return (
+    <div
+      className="my-3 p-3.5 sm:p-4 rounded-xl border border-l-4 border-cyan-400/50 border-l-cyan-400 bg-gradient-to-br from-cyan-950/45 to-[#041022]/90 text-cyan-50 shadow-[0_0_20px_rgba(6,182,212,0.16)] flex items-start gap-3 min-w-0"
+    >
+      <div className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 border bg-cyan-500/15 border-cyan-400/40 text-cyan-300">
+        <BookmarkCheck className="w-4 h-4" />
+      </div>
+      <div className="flex-1 min-w-0 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-cyan-300">
+            {title}
+          </span>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className={`px-2 py-0.5 rounded-md border text-[10px] font-mono shrink-0 cursor-pointer transition-colors ${pal.btn}`}
+            title="Copiar informação"
+          >
+            {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+          </button>
+        </div>
+        <div className="text-[13px] sm:text-sm leading-relaxed break-words">
+          <FormattedText text={body} theme={theme} />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const ConceptDefinitionBlock: React.FC<{ content: string; theme: ThemeMode }> = ({ content, theme }) => {
+  const lines = content.replace(/^\r?\n/, '').trimEnd().split('\n');
+  const title = (lines[0] || 'Conceito-chave')
+    .replace(/^#+\s*/, '')
+    .replace(/^(conceito|termo|defini[cç][aã]o)\s*:\s*/i, '')
+    .replace(/^\[(.*)\]$/, '$1')
+    .trim();
+  const body = lines.slice(1).join('\n').trim();
+
+  return (
+    <div className="my-3 p-3.5 sm:p-4 rounded-xl border border-l-4 border-violet-400/45 border-l-violet-400 bg-gradient-to-br from-violet-950/40 to-[#0e0720]/90 text-violet-50 shadow-[0_0_20px_rgba(139,92,246,0.16)] flex items-start gap-3 min-w-0">
+      <div className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 border bg-violet-500/15 border-violet-400/40 text-violet-300">
+        <Brain className="w-4 h-4" />
+      </div>
+      <div className="flex-1 min-w-0 space-y-1">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border bg-violet-500/15 border-violet-400/35 text-violet-300">
+            Conceito
+          </span>
+          <span className="font-bold text-[14px] sm:text-[15px] tracking-tight break-words">
+            {parseInline(title)}
+          </span>
+        </div>
+        {body && (
+          <div className="text-[13px] sm:text-sm leading-relaxed break-words pt-0.5">
+            <FormattedText text={body} theme={theme} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const FormulaCardBlock: React.FC<{ content: string; theme: ThemeMode }> = ({ content, theme }) => {
+  const [copied, setCopied] = useState(false);
+  const lines = content
+    .replace(/^\r?\n/, '')
+    .trimEnd()
+    .split('\n')
+    .map((l) => l.trimEnd());
+  const firstNonEmptyIdx = lines.findIndex((l) => l.trim().length > 0);
+  const expr = firstNonEmptyIdx >= 0 ? lines[firstNonEmptyIdx].trim() : '';
+  const notes = firstNonEmptyIdx >= 0 ? lines.slice(firstNonEmptyIdx + 1).join('\n').trim() : '';
+
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(expr || content.trim());
+    if (ok) {
+      cyberAudio.playCopy();
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }
+  };
+
+  return (
+    <div className="my-3 rounded-xl border border-teal-400/40 bg-gradient-to-br from-teal-950/35 to-[#041416]/90 text-teal-50 shadow-[0_0_18px_rgba(45,212,191,0.14)] overflow-hidden min-w-0">
+      <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-teal-500/25 bg-teal-950/60">
+        <span className="inline-flex items-center gap-1.5 text-[10.5px] font-mono font-bold uppercase tracking-wider text-teal-300">
+          <Sigma className="w-3.5 h-3.5" />
+          Fórmula / Equação
+        </span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="px-2 py-0.5 rounded-md border border-teal-400/35 bg-teal-950/70 text-teal-200 hover:bg-teal-900/70 text-[10px] font-mono cursor-pointer transition-colors"
+          title="Copiar fórmula"
+        >
+          {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+        </button>
+      </div>
+      <div className="px-4 py-3.5 text-center overflow-x-auto">
+        <div className="font-['JetBrains_Mono',monospace] text-[15px] sm:text-[17px] font-bold tracking-wide whitespace-pre-wrap break-words text-teal-100">
+          {parseInline(expr)}
+        </div>
+      </div>
+      {notes && (
+        <div className="px-4 py-2.5 border-t border-teal-500/20 bg-black/20 text-slate-200 text-[12.5px] sm:text-[13px] leading-relaxed">
+          <FormattedText text={notes} theme={theme} />
+        </div>
+      )}
+    </div>
+  );
+};
+
+const GlossaryBlock: React.FC<{ content: string; theme: ThemeMode }> = ({ content, theme }) => {
+  const pal = getBlockThemePalette(theme);
+  const items = content
+    .replace(/^\r?\n/, '')
+    .split('\n')
+    .map((line) => line.replace(/^[-*•]\s*/, '').trim())
+    .filter(Boolean)
+    .map((line) => {
+      const sepMatch = line.match(/^([^:|—–]+?)\s*(?::|\||—|–)\s*(.+)$/);
+      if (sepMatch) {
+        return { term: sepMatch[1].replace(/\*\*/g, '').trim(), desc: sepMatch[2].trim() };
+      }
+      return { term: '', desc: line };
+    });
+
+  if (items.length === 0) return null;
+
+  return (
+    <div className={`my-3 border overflow-hidden ${pal.card}`}>
+      <div className={`flex items-center gap-2 px-3.5 py-2 border-b text-[11px] font-mono font-bold uppercase tracking-wider ${pal.header}`}>
+        <BookOpen className={`w-3.5 h-3.5 ${pal.accent}`} />
+        <span>Glossário Rápido</span>
+      </div>
+      <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+        {items.map((it, i) => (
+          <div
+            key={i}
+            className="p-2.5 rounded-lg border bg-white/[0.03] border-white/10 text-slate-200 text-[12.5px] leading-relaxed"
+          >
+            {it.term && (
+              <div className={`font-bold text-[12.5px] mb-0.5 ${pal.accent}`}>
+                {it.term}
+              </div>
+            )}
+            <div className="break-words">{parseInline(it.desc)}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 const RichTableBlock: React.FC<{
   headers: string[];
   rows: string[][];
@@ -1480,6 +1676,137 @@ const FormattedText: React.FC<FormattedTextProps> = ({ text, theme = 'cyber' }) 
       }
 
       if (
+        combinedLower.startsWith('[!conceito]') ||
+        combinedLower.startsWith('[!definicao]') ||
+        combinedLower.startsWith('[!definição]') ||
+        firstLine.toLowerCase().includes('**conceito-chave:**') ||
+        firstLine.toLowerCase().includes('**conceito:**') ||
+        firstLine.toLowerCase().includes('**definição:**') ||
+        firstLine.toLowerCase().includes('**definicao:**') ||
+        firstLine.includes('🧠')
+      ) {
+        const cleanedLines = [
+          firstLine.replace(/^\[!(conceito|definicao|definição)\]\s*/i, ''),
+          ...quoteLines.slice(1),
+        ];
+        elements.push(
+          <div
+            key={`callout-concept-${idx}`}
+            className="my-2.5 p-3.5 rounded-xl border border-violet-400/45 border-l-4 border-l-violet-400 bg-gradient-to-br from-violet-950/40 to-[#0e0720]/90 text-violet-100 text-[13px] sm:text-sm shadow-[0_0_16px_rgba(139,92,246,0.16)] flex items-start gap-2.5 min-w-0"
+          >
+            <Brain className="w-4 h-4 text-violet-300 shrink-0 mt-0.5" />
+            {renderQuoteInner(cleanedLines)}
+          </div>
+        );
+        idx = qIdx;
+        continue;
+      }
+
+      if (
+        combinedLower.startsWith('[!formula]') ||
+        combinedLower.startsWith('[!equacao]') ||
+        combinedLower.startsWith('[!equação]') ||
+        firstLine.toLowerCase().includes('**fórmula:**') ||
+        firstLine.toLowerCase().includes('**formula:**') ||
+        firstLine.toLowerCase().includes('**equação:**') ||
+        firstLine.includes('🧮')
+      ) {
+        const cleanedLines = [
+          firstLine.replace(/^\[!(formula|equacao|equação)\]\s*/i, ''),
+          ...quoteLines.slice(1),
+        ];
+        elements.push(
+          <div
+            key={`callout-formula-${idx}`}
+            className="my-2.5 p-3.5 rounded-xl border border-teal-400/45 border-l-4 border-l-teal-400 bg-gradient-to-br from-teal-950/40 to-[#041416]/90 text-teal-100 text-[13px] sm:text-sm shadow-[0_0_16px_rgba(45,212,191,0.14)] flex items-start gap-2.5 min-w-0"
+          >
+            <Sigma className="w-4 h-4 text-teal-300 shrink-0 mt-0.5" />
+            {renderQuoteInner(cleanedLines)}
+          </div>
+        );
+        idx = qIdx;
+        continue;
+      }
+
+      if (
+        combinedLower.startsWith('[!curiosidade]') ||
+        combinedLower.startsWith('[!sabia]') ||
+        firstLine.toLowerCase().includes('**curiosidade:**') ||
+        firstLine.toLowerCase().includes('**você sabia?:**') ||
+        firstLine.toLowerCase().includes('**você sabia:**') ||
+        firstLine.toLowerCase().includes('**fato histórico:**') ||
+        firstLine.toLowerCase().includes('**fato historico:**') ||
+        firstLine.includes('✨')
+      ) {
+        const cleanedLines = [
+          firstLine.replace(/^\[!(curiosidade|sabia)\]\s*/i, ''),
+          ...quoteLines.slice(1),
+        ];
+        elements.push(
+          <div
+            key={`callout-cur-${idx}`}
+            className="my-2.5 p-3.5 rounded-xl border border-amber-400/45 border-l-4 border-l-amber-400 bg-gradient-to-br from-amber-950/35 to-[#150e02]/90 text-amber-100 text-[13px] sm:text-sm shadow-[0_0_16px_rgba(251,191,36,0.15)] flex items-start gap-2.5 min-w-0"
+          >
+            <Sparkles className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+            {renderQuoteInner(cleanedLines)}
+          </div>
+        );
+        idx = qIdx;
+        continue;
+      }
+
+      if (
+        combinedLower.startsWith('[!regra]') ||
+        combinedLower.startsWith('[!macete]') ||
+        combinedLower.startsWith('[!prova]') ||
+        firstLine.toLowerCase().includes('**regra de ouro:**') ||
+        firstLine.toLowerCase().includes('**macete:**') ||
+        firstLine.toLowerCase().includes('**dica de prova:**') ||
+        firstLine.toLowerCase().includes('**cai na prova:**') ||
+        firstLine.includes('🎯')
+      ) {
+        const cleanedLines = [
+          firstLine.replace(/^\[!(regra|macete|prova)\]\s*/i, ''),
+          ...quoteLines.slice(1),
+        ];
+        elements.push(
+          <div
+            key={`callout-rule-${idx}`}
+            className="my-2.5 p-3.5 rounded-xl border border-fuchsia-400/50 border-l-4 border-l-fuchsia-400 bg-gradient-to-br from-fuchsia-950/40 to-[#14041a]/90 text-fuchsia-100 text-[13px] sm:text-sm shadow-[0_0_16px_rgba(217,70,239,0.16)] flex items-start gap-2.5 min-w-0"
+          >
+            <Target className="w-4 h-4 text-fuchsia-300 shrink-0 mt-0.5" />
+            {renderQuoteInner(cleanedLines)}
+          </div>
+        );
+        idx = qIdx;
+        continue;
+      }
+
+      if (
+        combinedLower.startsWith('[!exemplo]') ||
+        firstLine.toLowerCase().includes('**exemplo:**') ||
+        firstLine.toLowerCase().includes('**na prática:**') ||
+        firstLine.toLowerCase().includes('**aplicação:**') ||
+        firstLine.includes('📝')
+      ) {
+        const cleanedLines = [
+          firstLine.replace(/^\[!(exemplo)\]\s*/i, ''),
+          ...quoteLines.slice(1),
+        ];
+        elements.push(
+          <div
+            key={`callout-ex-${idx}`}
+            className="my-2.5 p-3.5 rounded-xl border border-sky-400/45 border-l-4 border-l-sky-400 bg-gradient-to-br from-sky-950/35 to-[#061224]/90 text-sky-100 text-[13px] sm:text-sm shadow-[0_0_16px_rgba(56,189,248,0.14)] flex items-start gap-2.5 min-w-0"
+          >
+            <BookOpen className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
+            {renderQuoteInner(cleanedLines)}
+          </div>
+        );
+        idx = qIdx;
+        continue;
+      }
+
+      if (
         combinedLower.startsWith('[!important]') ||
         combinedLower.startsWith('[!destaque]') ||
         combinedLower.startsWith('[!note]') ||
@@ -1490,6 +1817,10 @@ const FormattedText: React.FC<FormattedTextProps> = ({ text, theme = 'cyber' }) 
         firstLine.toLowerCase().includes('**importante:**') ||
         firstLine.toLowerCase().includes('**informação importante:**') ||
         firstLine.toLowerCase().includes('**informações importantes:**') ||
+        firstLine.toLowerCase().includes('**pontos importantes:**') ||
+        firstLine.toLowerCase().includes('**vale lembrar:**') ||
+        firstLine.toLowerCase().includes('**não esqueça:**') ||
+        firstLine.toLowerCase().includes('**nao esqueca:**') ||
         firstLine.toLowerCase().includes('**nota:**') ||
         firstLine.toLowerCase().includes('**nota importante:**') ||
         firstLine.toLowerCase().includes('**lembrete:**') ||
@@ -1535,7 +1866,7 @@ const FormattedText: React.FC<FormattedTextProps> = ({ text, theme = 'cyber' }) 
             ) : isQuadro ? (
               <Pin className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
             ) : (
-              <Info className="w-4 h-4 text-cyan-300 shrink-0 mt-0.5" />
+              <BookmarkCheck className="w-4 h-4 text-cyan-300 shrink-0 mt-0.5" />
             )}
             {renderQuoteInner(cleanedLines)}
           </div>
@@ -1735,6 +2066,16 @@ const HIGHLIGHT_COLOR_CLASSES: Record<string, string> = {
     'bg-white/15 text-white border-b-[2px] border-white/75',
   white:
     'bg-white/15 text-white border-b-[2px] border-white/75',
+  esmeralda:
+    'bg-emerald-400/20 text-emerald-100 border-b-[2px] border-emerald-300/90 shadow-[0_1px_8px_rgba(52,211,153,0.2)]',
+  celeste:
+    'bg-sky-400/20 text-sky-100 border-b-[2px] border-sky-300/90 shadow-[0_1px_8px_rgba(56,189,248,0.2)]',
+  cereja:
+    'bg-rose-500/20 text-rose-100 border-b-[2px] border-rose-400/90 shadow-[0_1px_8px_rgba(244,63,94,0.22)]',
+  lavanda:
+    'bg-violet-300/22 text-violet-100 border-b-[2px] border-violet-300/90 shadow-[0_1px_8px_rgba(167,139,250,0.2)]',
+  salmao:
+    'bg-orange-300/20 text-orange-100 border-b-[2px] border-rose-300/85 shadow-[0_1px_8px_rgba(251,146,60,0.18)]',
 };
 
 const HIGHLIGHT_COLOR_LABELS: Record<string, string> = {
@@ -1776,6 +2117,11 @@ const HIGHLIGHT_COLOR_LABELS: Record<string, string> = {
   silver: 'Prata',
   branco: 'Branco',
   white: 'Branco',
+  esmeralda: 'Esmeralda',
+  celeste: 'Celeste',
+  cereja: 'Cereja',
+  lavanda: 'Lavanda',
+  salmao: 'Salmão',
 };
 
 const COLOR_PREFIX_KEYS = Object.keys(HIGHLIGHT_COLOR_CLASSES).join('|');
@@ -1836,7 +2182,7 @@ function parseInline(text: string, depth = 0): React.ReactNode[] {
   let keyIndex = 0;
 
   const pattern =
-    /(`[^`\n]+`|==[^=\n]+==|\*\*[^\n]+?\*\*|__[^\n]+?__|<u>[^\n]+?<\/u>|~~[^\n]+?~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\[[^\]\n]+\]\([^)\n]+\)|\[(DESTAQUE|IMPORTANTE|ATENÇÃO|DICA|NOTA|CRÍTICO|RESULTADO|ESSENCIAL|EXEMPLO|RESUMO|SUCESSO|NOVO|ATUAL)\])/;
+    /(`[^`\n]+`|==[^=\n]+==|\[\[[^\]\n]+\]\]|<kbd>[^<\n]+<\/kbd>|<sup>[^<\n]+<\/sup>|<sub>[^<\n]+<\/sub>|<small>[^<\n]+<\/small>|\*\*[^\n]+?\*\*|__[^\n]+?__|<u>[^\n]+?<\/u>|~~[^\n]+?~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\[[^\]\n]+\]\([^)\n]+\)|\[(DESTAQUE|IMPORTANTE|ATENÇÃO|DICA|NOTA|CRÍTICO|RESULTADO|ESSENCIAL|EXEMPLO|RESUMO|SUCESSO|NOVO|ATUAL|CONCEITO|FÓRMULA|FORMULA|CURIOSIDADE|PROVA|MACETE|REGRA|HISTÓRIA|HISTORIA|DEFINIÇÃO|DEFINICAO|LEMBRETE|BÔNUS|BONUS)\])/;
 
   let safetyIterations = 0;
   while (remaining.length > 0) {
@@ -1862,6 +2208,39 @@ function parseInline(text: string, depth = 0): React.ReactNode[] {
     } else if (matchedStr.startsWith('==') && matchedStr.endsWith('==')) {
       const highlighted = matchedStr.slice(2, -2);
       parts.push(<CopyableMark key={keyIndex++} raw={highlighted} />);
+    } else if (
+      (matchedStr.startsWith('[[') && matchedStr.endsWith(']]')) ||
+      (matchedStr.startsWith('<kbd>') && matchedStr.endsWith('</kbd>'))
+    ) {
+      const keyLabel = matchedStr.startsWith('<kbd>')
+        ? matchedStr.slice(5, -6).trim()
+        : matchedStr.slice(2, -2).trim();
+      parts.push(
+        <kbd
+          key={keyIndex++}
+          className="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded-md border border-slate-400/50 border-b-2 border-b-slate-500/70 bg-slate-800/80 text-slate-100 font-['JetBrains_Mono',monospace] text-[11px] font-semibold leading-tight shadow-sm align-baseline"
+        >
+          {keyLabel}
+        </kbd>
+      );
+    } else if (matchedStr.startsWith('<sup>') && matchedStr.endsWith('</sup>')) {
+      parts.push(
+        <sup key={keyIndex++} className="text-[0.72em] leading-none align-super font-semibold text-cyan-200">
+          {matchedStr.slice(5, -6)}
+        </sup>
+      );
+    } else if (matchedStr.startsWith('<sub>') && matchedStr.endsWith('</sub>')) {
+      parts.push(
+        <sub key={keyIndex++} className="text-[0.72em] leading-none align-sub font-semibold text-cyan-200">
+          {matchedStr.slice(5, -6)}
+        </sub>
+      );
+    } else if (matchedStr.startsWith('<small>') && matchedStr.endsWith('</small>')) {
+      parts.push(
+        <small key={keyIndex++} className="text-[0.82em] text-slate-400 font-normal">
+          {parseInline(matchedStr.slice(7, -8), depth + 1)}
+        </small>
+      );
     } else if (matchedStr.startsWith('**') && matchedStr.endsWith('**')) {
       const boldText = matchedStr.slice(2, -2);
       parts.push(
@@ -1906,12 +2285,18 @@ function parseInline(text: string, depth = 0): React.ReactNode[] {
       let badgeStyle = 'bg-cyan-950/80 border-cyan-500/40 text-cyan-300';
       if (badgeText.includes('ATENÇÃO') || badgeText.includes('CRÍTICO')) {
         badgeStyle = 'bg-rose-950/80 border-rose-500/40 text-rose-300';
-      } else if (badgeText.includes('DICA') || badgeText.includes('RESULTADO') || badgeText.includes('SUCESSO')) {
+      } else if (badgeText.includes('DICA') || badgeText.includes('RESULTADO') || badgeText.includes('SUCESSO') || badgeText.includes('BÔNUS') || badgeText.includes('BONUS')) {
         badgeStyle = 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300';
-      } else if (badgeText.includes('DESTAQUE') || badgeText.includes('NOVO')) {
+      } else if (badgeText.includes('DESTAQUE') || badgeText.includes('NOVO') || badgeText.includes('CURIOSIDADE') || badgeText.includes('HISTÓRIA') || badgeText.includes('HISTORIA')) {
         badgeStyle = 'bg-amber-950/80 border-amber-500/40 text-amber-300';
-      } else if (badgeText.includes('ESSENCIAL') || badgeText.includes('EXEMPLO') || badgeText.includes('ATUAL')) {
+      } else if (badgeText.includes('ESSENCIAL') || badgeText.includes('EXEMPLO') || badgeText.includes('ATUAL') || badgeText.includes('CONCEITO') || badgeText.includes('DEFINIÇÃO') || badgeText.includes('DEFINICAO')) {
         badgeStyle = 'bg-purple-950/80 border-purple-500/40 text-purple-300';
+      } else if (badgeText.includes('FÓRMULA') || badgeText.includes('FORMULA')) {
+        badgeStyle = 'bg-teal-950/80 border-teal-500/40 text-teal-300';
+      } else if (badgeText.includes('PROVA') || badgeText.includes('MACETE') || badgeText.includes('REGRA')) {
+        badgeStyle = 'bg-fuchsia-950/80 border-fuchsia-500/40 text-fuchsia-300';
+      } else if (badgeText.includes('LEMBRETE')) {
+        badgeStyle = 'bg-sky-950/80 border-sky-500/40 text-sky-300';
       }
 
       parts.push(
