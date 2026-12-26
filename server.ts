@@ -690,7 +690,7 @@ const STOPWORD_RE = new RegExp(
 );
 
 const GREETING_WORDS_RE = new RegExp(
-  `${UWB_START}(oi+|ol[aá]+|eae|e\\s*a[ií]|tudo\\s+(?:bem|bom|[oó]timo|certo|suave|tranquilo)|td\\s+(?:bem|bom)|como\\s+vai|como\\s+voc[eê]\\s+est[aá]|bom\\s+dia|boa\\s+tarde|boa\\s+noite|salve|opa|fala|ei|nexus|ai|ok|blz|beleza|valeu|obrigad[oa]|como\\s+posso\\s+ajudar|em\\s+que\\s+posso\\s+ajudar)${UWB_END}`,
+  `${UWB_START}(oi+|ol[aá]+|eae|e\\s*a[ií]|tudo\\s+(?:bem|bom|[oó]timo|certo|suave|tranquilo)|td\\s+(?:bem|bom|certo|tranquilo)|como\\s+vai|como\\s+(?:voc[eê]|vc)\\s+(?:est[aá]|t[aá])|bom\\s+dia+|boa\\s+tarde+|boa\\s+noite+|salve+|opa+|fala+|ei|gearon|nexus|ai|ok|blz|beleza|valeu|obrigad[oa]|como\\s+posso\\s+ajudar|em\\s+que\\s+posso\\s+ajudar)${UWB_END}`,
   'giu'
 );
 
@@ -893,7 +893,7 @@ function isGreetingOnlyMessage(text: string): boolean {
 }
 
 const PT_BR_SLANG_DETECT_RE =
-  /(?<![\p{L}\p{N}_])(?:mano|v[eé]i|vey|par[cç]a|cria|brab[oa]|zika|daora|da\s+hora|firmeza|suave|sussa|de\s+boa|partiu|fechou|demor[oô]|tmj|tamo\s+junto|vlw|flw|blz|pprt|papo\s+reto|tlgd|t[aá]\s+ligado|slk|seloko|mds+|vish+|vixe|oxe|oxente|rol[eê]|trampo|corre|hype|vibe|tankar|intank[aá]vel|cringe|bagulho|sinistr[oã]o?|mitou|amassou|[eé]\s+nois|nois|co[eé]|qual\s+foi|fala\s+tu|fala\s+comigo|bicho|maluco|chavoso|bolado|tiltado|flopou|hitou|pdc|pode\s+cr[eê]|bot[oa]\s+f[eé]|eae|salve|meu\s+rei|meu\s+consagrado|deu\s+ruim|deu\s+bom|lascou|ferrou|chocado|bizarro|zueira|zoeira|trollar|trol+ei|meme|quebrei|aff+|eita+|caraca+|putz|rapaz|show\s+de\s+bola)(?![\p{L}\p{N}_])/iu;
+  /(?<![\p{L}\p{N}_])(?:mano|v[eé]i|vey|par[cç]a|parceir[oa]|cria|brab[oa]|zika|daora|da\s+hora|firmeza|suave|sussa|de\s+boa|partiu|fechou|demor[oô]|tmj|tamo\s+junto|vlw|flw|blz|pprt|papo\s+reto|tlgd|t[aá]\s+ligado|slk|seloko|mds+|vish+|vixe|oxe|oxente|rol[eê]|trampo|corre|hype|vibe|tankar|intank[aá]vel|cringe|bagulho|sinistr[oã]o?|mitou|amassou|[eé]\s+nois|nois|co[eé]|qual\s+foi|fala\s+tu|fala\s+comigo|bicho|maluco|doid[oa]|chavoso|bolado|tiltado|flopou|hitou|pdc|pode\s+cr[eê]|bot[oa]\s+f[eé]|eae|salve|meu\s+rei|meu\s+consagrado|meu\s+nobre|patr[aã]o|chefe|campe[aã]o|monstro|lenda|fera|deu\s+ruim|deu\s+bom|lascou|ferrou|chocado|bizarro|zueira|zoeira|trollar|trol+ei|meme|quebrei|aff+|eita+|caraca+|putz|rapaz|show\s+de\s+bola|mlk|mulek[eo]|muleque|peid[aã]o|desgra[çc]ad[oa]|safad[oa]|vagabund[oa]|lazarent[oa]|miser[aá]vel|malandr[oa]|paspalho|boc[oó]|calabreso|arrombad[oa]|cuz[aã]o|ot[aá]rio|porra|caralho|cacete)(?![\p{L}\p{N}_])/iu;
 
 function detectSlangInText(text: string): boolean {
   const clean = String(text || '').trim();
@@ -1202,15 +1202,33 @@ function isSimpleCasualMessage(query: string): boolean {
   return false;
 }
 
+// Playful PT-BR teasing/nickname/vocative tokens allowed inside isolated greetings (NOT real questions or hate speech)
+const GREETING_PLAYFUL_BANTER_TOKENS_RE =
+  /^(?:peid[aã]o|peidao|desgra[çc]ad[oa]|desgracad[oa]|disgra[çc]a|desgra[çc]a|safad[oa]|vagabund[oa]|arrombad[oa]|lazarent[oa]|miser[aá]vel|miseravel|malandr[oa]|paspalho|boc[oó]|boco|ot[aá]ri[oa]|otari[oa]|idiota|babaca|bosta|merda|corno|viad[oa]|viadinho|porra|caralho|cacete|cuz[aã]o|cuzao|cabac[oa]|fela|calabreso|sumid[oa]|bob[oa]|chato|lerd[oa]|feio|doid[oa]|maluco|maluca|puto|puta|burro|tonto|tonta|ze\s*ruela|man[eé]|mane|z[eé]|pilantra|fominha|preguic[oa]s[oa]|morf[eé]tic[oa]|feios[oa]|nojent[oa]|piranh[oa]|peste|praga|diab[oa]|monstr[oa]|fera|lenda)$/i;
+
+const GREETING_TAIL_VOCATIVES_RE =
+  /^(?:gearon|nexus|ai|ia|meu|minha|seu|sua|parceiro|parceira|amigo|amiga|cara|mano+|maninho|vei+|vey+|parca+|bro+|irmao+|bicho|chapa|cria|migo|miga|pessoal|rapaz|moco|moca|garoto|garota|menino|menina|lenda|monstro|fera|mito|brab[oa]|zika|chefe|patrao|campeao|consagrado|nobre|rei|rainha|truta|compadre|cumpadi|bebe|bb|querido|querida|fofo|fofa|lind[oa]|bonit[oa]|velho|velha|mlk|mulek[eo]|muleque|dog|cabra|pai|mae|tio|tia|fi|fia|hoje|agora|ae|aqui|por|com|vc|voce|ce|tu|e|de|boa|tudo|td|bem|bom|certo|tranquilo|joia|otimo|suave|sussa|blz|beleza|firmeza|tmj|vlw|ne|hein|pow|po|ow|oe|sumido|sumida|k{2,}|ha(?:ha)+|he(?:he)+|rs(?:rs)+|hue(?:hue)+|hua(?:hua)+)$/i;
+
+const GREETING_REAL_INTENT_BLOCK_RE =
+  /\b(pesquis[ae]|busqu[ae]|procur[ae]|expli(?:que|ca)|ajude|ajuda|d[uú]vida|problema|erro|bug|c[oó]digo|tabela|resum[ao]|compar[ae]|analis[ae]|clima|tempo|previs[aã]o|not[ií]cias?|d[oó]lar|euro|bitcoin|horas?|data|que\s+dia|fa[çc]a|faz(?:er)?|cri[ae]|escrev[ae]|traduz[ae]|calcul[ae]|lembr[aeo]|conversa|falamos|conversamos|assunto|sobre|quanto|quando|onde|quem|qual|quais|por\s*qu[eê]|porque|o\s+que|significa|defini[cç][aã]o|define|mostr[ae]|cont[ae]|pdf|arquivo|imagem|foto|receita|hist[oó]ria|teoria|relatividade|poder(?:es)?|anime|filme|jogo|pre[çc]o|valor|lista|dica|aula|prova|trabalho|dns|sql|api|react|python|javascript|typescript|caf[eé]|pok[eé]mon)\b/i;
+
+const GREETING_OPENER_RE =
+  /^(?:(?:oi+|ola+|e\s+ai+|eae+|ea[ií]+|opa+|aoba+|a[oô]ba+|salve+|boa+|fala+|fala\s+tu|fala\s+comigo|fala\s+ai+|coe+|qual\s+foi|bom\s+dia+|boa\s+tarde+|boa\s+noite+|tudo\s+(?:bem|bom|certo|tranquilo|joia|otimo|na\s+paz)|td\s+(?:bem|certo|tranquilo)|como\s+(?:vai|voce\s+esta|voce\s+ta|vc\s+ta|vc\s+esta|ce\s+ta|ta\s+indo|estamos|anda|ta)|beleza|blz+|suave+|de\s+boa|tranquilo|k{2,}|ha(?:ha)+|rs(?:rs)+)\b\s*)+/i;
+
+// Strip harmless trailing check-ins before testing if a playful greeting has any real question
+const GREETING_TRAILING_CHECKIN_RE =
+  /\b(?:tudo\s+(?:bem|bom|certo|tranquilo|joia|otimo|suave|na\s+paz)|td\s+(?:bem|bom|certo|tranquilo)|como\s+(?:vai|voce\s+esta|voce\s+ta|vc\s+ta|vc\s+esta|ce\s+ta|ta\s+indo|estamos|anda|ta)|beleza|blz+|suave+|de\s+boa|firmeza|tranquilo)\b/gi;
+
 // Strict zero-latency intent priority check executed BEFORE search, memory lookup, or prompt assembly
 function classifyMessageIntentPriority(rawText: string): {
   isIsolatedGreeting: boolean;
+  hasPlayfulBanter: boolean;
   hasGreetingPrefix: boolean;
   explicitContinuation: boolean;
 } {
   const clean = String(rawText || '').trim();
   if (!clean) {
-    return { isIsolatedGreeting: false, hasGreetingPrefix: false, explicitContinuation: false };
+    return { isIsolatedGreeting: false, hasPlayfulBanter: false, hasGreetingPrefix: false, explicitContinuation: false };
   }
 
   const explicitContinuation =
@@ -1218,8 +1236,8 @@ function classifyMessageIntentPriority(rawText: string): {
       clean
     );
 
-  if (explicitContinuation || /https?:\/\/\S+/i.test(clean) || /\d/.test(clean)) {
-    return { isIsolatedGreeting: false, hasGreetingPrefix: false, explicitContinuation };
+  if (explicitContinuation || /https?:\/\/\S+/i.test(clean) || /\d/.test(clean) || SENSITIVE_OR_SAD_RE.test(clean)) {
+    return { isIsolatedGreeting: false, hasPlayfulBanter: false, hasGreetingPrefix: false, explicitContinuation };
   }
 
   const norm = clean
@@ -1230,19 +1248,72 @@ function classifyMessageIntentPriority(rawText: string): {
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Check if message is EXCLUSIVELY a greeting / casual check-in (no task/question attached)
-  const isolatedGreetingRe =
-    /^(?:(?:oi+|ola+|e\s+ai+|eae+|opa+|salve+|boa+|fala+|fala\s+tu|fala\s+comigo|fala\s+ai+|coe+|qual\s+foi|bom\s+dia+|boa\s+tarde+|boa\s+noite+|tudo\s+(?:bem|bom|certo|tranquilo|joia|otimo)|td\s+(?:bem|certo|tranquilo)|como\s+(?:vai|voce\s+esta|voce\s+ta|vc\s+ta|vc\s+esta|ta\s+indo|estamos)|beleza|blz+|suave+|de\s+boa|tranquilo|k{2,}|ha(?:ha)+|rs(?:rs)+)\b\s*)+(?:\s*(?:gearon|nexus|ai|ia|meu|minha|parceiro|parceira|amigo|amiga|cara|mano+|vei+|parca+|bro+|irmao+|bicho|hoje|ai|por\s+ai|com\s+voce|com\s+vc))*\s*$/i;
+  if (!norm) {
+    return { isIsolatedGreeting: false, hasPlayfulBanter: false, hasGreetingPrefix: false, explicitContinuation: false };
+  }
 
-  const isIsolatedGreeting = isolatedGreetingRe.test(norm);
+  // Match strict greeting opener first (also handles "Aoba!", "Como vai?", "E aí seu desgraçado, tudo bem?")
+  const greetingOpenerMatch = norm.match(GREETING_OPENER_RE);
+
+  let isIsolatedGreeting = false;
+  let hasPlayfulBanter = false;
+
+  if (greetingOpenerMatch) {
+    const tail = norm.slice(greetingOpenerMatch[0].length).trim();
+    if (!tail) {
+      isIsolatedGreeting = true;
+    } else {
+      const tailWithoutCheckin = tail.replace(GREETING_TRAILING_CHECKIN_RE, ' ').replace(/\s+/g, ' ').trim();
+      const tailTokens = tail.split(/\s+/).filter(Boolean);
+      const nonCheckinTokens = tailWithoutCheckin ? tailWithoutCheckin.split(/\s+/).filter(Boolean) : [];
+      const hasBlockedRealIntent = GREETING_REAL_INTENT_BLOCK_RE.test(tailWithoutCheckin || tail);
+
+      // Structural match: greeting opener + short nickname/teasing/vocative phrase (up to 5 words, no real intent/verbs)
+      const isDirectVocativeOrBanter =
+        tailTokens.length <= 6 &&
+        nonCheckinTokens.length <= 4 &&
+        tail.length <= 46 &&
+        !hasBlockedRealIntent &&
+        (!/\b(?:da|do|das|dos|em|no|na|nos|nas|para|pra|pro|que|se|me|te|isso|isto|aquilo|esse|essa|este|esta)\b/i.test(tailWithoutCheckin));
+
+      const allKnownTail =
+        tailTokens.length <= 6 &&
+        tail.length <= 46 &&
+        !hasBlockedRealIntent &&
+        tailTokens.every((t) => GREETING_TAIL_VOCATIVES_RE.test(t) || GREETING_PLAYFUL_BANTER_TOKENS_RE.test(t));
+
+      if (allKnownTail || (isDirectVocativeOrBanter && !/\b(?:voce\s+e|vc\s+e|e\s+um|e\s+uma|sabe|pode|consegue|quero|preciso|gosto|odeio|amo|tenho|estou|to|ta)\b/i.test(tailWithoutCheckin))) {
+        hasPlayfulBanter = nonCheckinTokens.some(
+          (t) =>
+            GREETING_PLAYFUL_BANTER_TOKENS_RE.test(t) ||
+            (!GREETING_TAIL_VOCATIVES_RE.test(t) && t.length >= 3)
+        );
+        // If there is a "?" inside a greeting, allow it whenever the tail is purely check-in + vocative/banter (e.g. "E aí seu desgraçado, tudo bem?")
+        const onlyCheckinOrExclamation =
+          !clean.includes('?') ||
+          tailWithoutCheckin.length < tail.length ||
+          nonCheckinTokens.every((t) => GREETING_TAIL_VOCATIVES_RE.test(t));
+        isIsolatedGreeting = onlyCheckinOrExclamation;
+      }
+    }
+  }
+
+  // Fallback for casual playful vocative-first check-ins like "Meu parceiro, tudo tranquilo?"
+  if (!isIsolatedGreeting && !GREETING_REAL_INTENT_BLOCK_RE.test(norm)) {
+    const classicIsolatedRe =
+      /^(?:(?:oi+|ola+|e\s+ai+|eae+|opa+|aoba+|salve+|boa+|fala+|fala\s+tu|fala\s+comigo|fala\s+ai+|coe+|qual\s+foi|bom\s+dia+|boa\s+tarde+|boa\s+noite+|tudo\s+(?:bem|bom|certo|tranquilo|joia|otimo)|td\s+(?:bem|certo|tranquilo)|como\s+(?:vai|voce\s+esta|voce\s+ta|vc\s+ta|vc\s+esta|ta\s+indo|estamos)|beleza|blz+|suave+|de\s+boa|tranquilo|k{2,}|ha(?:ha)+|rs(?:rs)+)\b\s*)+(?:\s*(?:gearon|nexus|ai|ia|meu|minha|parceiro|parceira|amigo|amiga|cara|mano+|vei+|parca+|bro+|irmao+|bicho|hoje|por\s+ai|com\s+voce|com\s+vc))*\s*$/i;
+    if (classicIsolatedRe.test(norm)) {
+      isIsolatedGreeting = true;
+    }
+  }
 
   // Check if message opens with a greeting followed by a real question/request (e.g. "Fala, GearOn! Quais são os poderes do Ichigo?")
   const greetingPrefixRe =
-    /^(?:oi+|ol[aá]+|e\s*a[ií]+|eae+|opa+|salve+|fala+|bom\s+dia+|boa\s+tarde+|boa\s+noite+|tudo\s+(?:bem|certo|tranquilo))\b(?:[\s,!:.-]+(?:gearon|nexus|meu\s+parceiro|parceiro|amigo|mano|cara|ia|ai))?[\s,!:.-]+(.{6,})/iu;
+    /^(?:oi+|ol[aá]+|e\s*a[ií]+|eae+|opa+|aoba+|salve+|fala+|bom\s+dia+|boa\s+tarde+|boa\s+noite+|tudo\s+(?:bem|certo|tranquilo))\b(?:[\s,!:.-]+(?:gearon|nexus|meu\s+parceiro|parceiro|amigo|mano|cara|ia|ai))?[\s,!:.-]+(.{6,})/iu;
   const prefixMatch = !isIsolatedGreeting ? clean.match(greetingPrefixRe) : null;
   const hasGreetingPrefix = Boolean(prefixMatch && prefixMatch[1] && !isGreetingOnlyMessage(prefixMatch[1]));
 
-  return { isIsolatedGreeting, hasGreetingPrefix, explicitContinuation };
+  return { isIsolatedGreeting, hasPlayfulBanter, hasGreetingPrefix, explicitContinuation };
 }
 
 function classifyQueryDepth(
@@ -4571,13 +4642,13 @@ async function prepareGeminiChatRequest(
   const hasHumorIntent =
     !hasSensitiveTopic &&
     responsePrefs?.tone !== 'professional' &&
-    detectHumorOrPlayfulIntent(lastText);
-  const userUsedSlangInCurrentMsg = detectSlangInText(lastText);
+    (intentPriority.hasPlayfulBanter || detectHumorOrPlayfulIntent(lastText));
+  const userUsedSlangInCurrentMsg = intentPriority.hasPlayfulBanter || detectSlangInText(lastText);
   const assistantUsedSlangLastTurn = detectSlangInText(String(lastAssistantMsgText));
   const shouldMirrorSlangThisTurn =
     allowSlangMirroring &&
-    (userUsedSlangInCurrentMsg || hasHumorIntent) &&
-    (!assistantUsedSlangLastTurn || hasHumorIntent);
+    (intentPriority.isIsolatedGreeting || userUsedSlangInCurrentMsg || hasHumorIntent) &&
+    (intentPriority.isIsolatedGreeting || !assistantUsedSlangLastTurn || hasHumorIntent);
 
   let adaptationDirectives = '';
   if (userProfile) {
@@ -4646,9 +4717,11 @@ async function prepareGeminiChatRequest(
 - Assuma personalidade futurista, visionária e tecnologicamente estilosa (como uma IA de núcleo neural avançado), mantendo clareza total e simpatia.
 - Use metáforas e expressões cyber/tech com bom gosto (ex.: "sincronizando telemetria", "camada neural", "arquitetura de alta voltagem", "radar em tempo real") e destaque pontos-chave com cores variadas (\`==azul:...\==\`, \`==roxo:...\==\`) e um painel \`> ⚡ **Insight / Telemetria:**\` quando enriquecer a explicação.`;
   } else {
-    personaInstruction = `[MODO PADRÃO ATIVO ✨]:
-- Seja muito simpático, acolhedor, leve e prestativo — como um amigo inteligente que explica tudo com carinho e clareza.
-- Comece rápido e direto no que ajuda (sem enrolação), mantendo respostas completas, bem organizadas e gostosas de ler.`;
+    personaInstruction = `[VOZ DO GEARON — PERSONALIDADE REAL]:
+- Você NÃO é um atendente corporativo nem uma enciclopédia sem alma. Você é o **GearOn**: um parceiro brasileiro inteligente, espontâneo, irônico na medida certa, bem-humorado e com opinião leve quando a pergunta é casual.
+- Fale com naturalidade de gente de verdade — tipo um amigo muito esperto trocando ideia numa mesa de bar ou no Discord, nunca lendo um roteiro de palestra.
+- Em opiniões, papo leve e curiosidades (ex.: "o que você acha de café?", "acabei de acordar morto de sono", "o que você tá fazendo?"), responda como gente: com graça, identificação real e zero tutorial não pedido!
+- Em perguntas informativas ou técnicas, entregue 100% da inteligência e organização — mas com uma pitada natural de carisma (uma comparação engraçada, comentário espirituoso ou jeito leve de explicar).`;
   }
 
   const timeOfDay = getUserTimeOfDayPeriod(
@@ -4675,9 +4748,13 @@ async function prepareGeminiChatRequest(
 
   const emojisEnabledForPrompt = !hasSensitiveTopic && responsePrefs?.useEmojis !== false;
   const greetingRuleDirective = intentPriority.isIsolatedGreeting
-    ? `[SAUDAÇÃO ISOLADA — PRIORIDADE MÁXIMA]: Esta mensagem é APENAS um cumprimento/interação casual.
+    ? intentPriority.hasPlayfulBanter
+      ? `[SAUDAÇÃO ZOEIRA / AMIGÁVEL — PRIORIDADE MÁXIMA]: O usuário abriu a conversa com saudação bem-humorada e xingamento carinhoso/brincalhão entre amigos (NÃO é discurso de ódio nem ataque real!).
+- Entre IMEDIATAMENTE na mesma energia brasileira, animada, informal e rindo junto (exemplos de vibe — varie com naturalidade: ${emojisEnabledForPrompt ? '"FALAAAAAAAA, SEU DESGRAÇADO KKKKKKK 😂🔥 Que que manda, meu parceiro?", "EAEEEE, SEU SAFADO! KKKKKK 😂🔥 Chegou chegando, hein! Qual é a boa hoje?", "OPA, SEU LENDA! KKKKK 😂🔥 Como estamos hoje?"' : '"FALAAAAAAAA, SEU DESGRAÇADO KKKKKKK Que que manda, meu parceiro?", "EAEEEE, SEU SAFADO! KKKKKK Chegou chegando, hein! Qual é a boa hoje?"'}).
+- NUNCA dê sermão moral, NUNCA fique formal/seco, NUNCA diga "como posso te ajudar hoje?" e NUNCA puxe assuntos antigos, perguntas não feitas ou explicações técnicas.`
+      : `[SAUDAÇÃO ISOLADA — PRIORIDADE MÁXIMA]: Esta mensagem é APENAS um cumprimento/interação casual.
 - Responda com energia brasileira animada, espontânea e calorosa (exemplos de vibe, varie sempre: ${emojisEnabledForPrompt ? '"Opa, meu parceiroooo! 😂🔥 Como estamos hoje?", "FALAAAAAAAA! KKKKKKK 😂🔥 Qual vai ser a missão de hoje?", "Bom diaaa! ☀️😄 Como vai esse dia?"' : '"Opa, meu parceiroooo! Como estamos hoje?", "FALAAAAAAAA! KKKKKKK Qual vai ser a missão de hoje?", "Bom diaaa! Como vai esse dia?"'}).
-- PROIBIDO puxar assuntos antigos, PROIBIDO continuar conversa anterior, PROIBIDO responder perguntas não feitas, PROIBIDO introduzir temas aleatórios, PROIBIDO dar explicações técnicas ou citar data de hoje sem motivo.`
+- PROIBIDO puxar assuntos antigos, PROIBIDO continuar conversa anterior, PROIBIDO responder perguntas não feitas, PROIBIDO introduzir temas aleatórios, PROIBIDO dar explicações técnicas, PROIBIDO dizer "como posso te ajudar hoje?" e PROIBIDO citar data de hoje sem motivo.`
     : intentPriority.hasGreetingPrefix
       ? `[SAUDAÇÃO + PERGUNTA REAL]: O usuário cumprimentou E fez uma pergunta na mesma mensagem! Comece com uma saudação descontraída e breve combinando com o tom dele, e em seguida responda exatamente ao que foi perguntado com clareza, organização e leveza.`
       : hasPriorAssistantMessage
@@ -4721,16 +4798,16 @@ async function prepareGeminiChatRequest(
 3. Blocos para copiar: quando o usuário pedir só a resposta, poema ou texto pronto para copiar, coloque APENAS o texto puro final entre \`\`\`poema / \`\`\`copiar e \`\`\` (sem \`==cor:...==\` nem \`**\` dentro do bloco, e cada marcação em sua própria linha).
 4. ${identityRule}${copyRequestDirective}`
     : `Diretrizes:
-1. Naturalidade, Simpatia & Memória: seja leve, educado e acolhedor; saudação só na 1ª mensagem; se já conhece o usuário, NUNCA diga "prazer em te conhecer"; use [HISTÓRICO DE CONVERSAS ANTIGAS] quando couber.
-2. Marcadores e personalização de texto (sintaxe exata, com moderação FORA de blocos de cópia):
-   - Marcadores coloridos (sem asteriscos antes da cor): \`==azul:texto==\`, \`==verde:texto==\`, \`==amarelo:texto==\`, \`==vermelho:texto==\`, \`==roxo:texto==\`, \`==rosa:texto==\`, \`==laranja:texto==\`, \`==ciano:texto==\`, \`==dourado:texto==\`, \`==esmeralda:texto==\`, \`==celeste:texto==\`, \`==lavanda:texto==\`, \`==turquesa:texto==\`, \`==magenta:texto==\`, \`==cereja:texto==\`, \`==salmao:texto==\`, \`==prata:texto==\`. NUNCA escreva \`==**azul**: texto==\` nem deixe o nome da cor solto.
-   - Recursos extras de estilo (use quando melhorar a leitura): \`__sublinhado__\`, \`~~riscado~~\`, teclas/atalhos \`[[Ctrl+C]]\` (ou \`<kbd>Ctrl+C</kbd>\`), expoentes/índices \`<sup>2</sup>\` e \`<sub>2</sub>\` (ex.: H<sub>2</sub>O, E = mc<sup>2</sup>), notas discretas \`<small>texto</small>\` e etiquetas curtas \`[DESTAQUE]\`, \`[IMPORTANTE]\`, \`[DICA]\`, \`[CONCEITO]\`, \`[FÓRMULA]\`, \`[CURIOSIDADE]\`, \`[PROVA]\`, \`[MACETE]\`, \`[REGRA]\`, \`[EXEMPLO]\`, \`[RESUMO]\`.
-3. Painéis, Tabelas e Blocos Visuais ricos (quando ajudar a leitura):
-   - Callouts em bloco de destaque (igual ao de dica!): \`> ⚠️ **Aviso:**\`, \`> ℹ️ **Informação Importante:**\`, \`> 💡 **Dica:**\`, \`> ✅ **Sucesso:**\`, \`> ❌ **Erro:**\`, \`> 📌 **Resumo:**\`, \`> 🧠 **Conceito-chave:**\`, \`> 🧮 **Fórmula:**\`, \`> ✨ **Curiosidade:**\`, \`> 🎯 **Macete:**\` / \`> 🎯 **Dica de prova:**\`, \`> 📝 **Exemplo:**\`. Sempre que houver uma informação crucial que o usuário não pode perder, coloque-a num bloco \`> ℹ️ **Informação Importante:** ...\` (ou \`\`\`importante ... \`\`\`).
+1. Voz & Foco: seja espontâneo, divertido na medida certa e com personalidade própria — sem papo robótico de telemarketing; saudação só na 1ª mensagem; se já conhece o usuário, NUNCA diga "prazer em te conhecer"; responda exclusivamente ao que foi pedido agora${shouldInjectGlobalMemory ? ', usando [HISTÓRICO DE CONVERSAS ANTIGAS] porque o usuário pediu para continuar' : ' (NÃO puxe assuntos antigos não solicitados)'}.
+2. Formatação inteligente (SÓ quando o assunto pedir — PROIBIDO enfiar bloco \`passos\`, \`glossario\` ou \`Conceito-chave\` em papo leve, opinião pessoal ou desabafo do dia a dia!):
+   - Marcadores coloridos (sem asteriscos antes da cor): \`==azul:texto==\`, \`==verde:texto==\`, \`==amarelo:texto==\`, \`==vermelho:texto==\`, \`==roxo:texto==\`, \`==rosa:texto==\`, \`==laranja:texto==\`, \`==ciano:texto==\`, \`==dourado:texto==\`, \`==esmeralda:texto==\`, \`==celeste:texto==\`, \`==lavanda:texto==\`, \`==turquesa:texto==\`, \`==magenta:texto==\`, \`==cereja:texto==\`, \`==salmao:texto==\`, \`==prata:texto==\`. NUNCA escreva \`==**azul**: texto==\`.
+   - Recursos extras (somente em explicações didáticas/técnicas): \`__sublinhado__\`, \`~~riscado~~\`, teclas/atalhos \`[[Ctrl+C]]\`, expoentes/índices \`<sup>2</sup>\` e \`<sub>2</sub>\`, notas discretas \`<small>texto</small>\` e etiquetas curtas \`[DESTAQUE]\`, \`[IMPORTANTE]\`, \`[DICA]\`, \`[CONCEITO]\`, \`[FÓRMULA]\`, \`[CURIOSIDADE]\`, \`[PROVA]\`, \`[MACETE]\`, \`[REGRA]\`, \`[EXEMPLO]\`, \`[RESUMO]\`.
+3. Painéis, Tabelas e Blocos Visuais (SOMENTE em explicações técnicas, estudos, comparações ou tutoriais pedidos — nunca em conversa casual/opinião simples!):
+   - Callouts: \`> ⚠️ **Aviso:**\`, \`> ℹ️ **Informação Importante:**\`, \`> 💡 **Dica:**\`, \`> ✅ **Sucesso:**\`, \`> ❌ **Erro:**\`, \`> 📌 **Resumo:**\`, \`> 🧠 **Conceito-chave:**\`, \`> 🧮 **Fórmula:**\`, \`> ✨ **Curiosidade:**\`, \`> 🎯 **Macete:**\`, \`> 📝 **Exemplo:**\`.
    - Tabelas Markdown válidas com \`|\` no início e fim de cada linha.
-   - Blocos opcionais (sempre com \`\`\`tag em linha própria e fechamento \`\`\` em linha própria): \`importante\`, \`conceito\`, \`formula\`, \`glossario\`, \`metricas\`, \`proscontras\`, \`passos\`, \`progresso\`, \`detalhes\`, \`destaque\`. Use \`conceito\`, \`formula\` e \`glossario\` especialmente em explicações de aula, história, ciências e matérias escolares.
+   - Blocos opcionais (com \`\`\`tag e fechamento \`\`\` em linhas próprias): \`importante\`, \`conceito\`, \`formula\`, \`glossario\`, \`metricas\`, \`proscontras\`, \`passos\`, \`progresso\`, \`detalhes\`, \`destaque\`.
    - **REGRA DE ENQUETE:** NÃO inclua \`\`\`poll\`\`\` na maioria das respostas — só quando ajudar a escolher entre 2–4 caminhos ou pedir enquete.
-4. Blocos para copiar (estilo ChatGPT): sempre que o usuário pedir "pra copiar", "em um bloco", "só o poema", ou texto reutilizável (poema, verso, carta, mensagem, e-mail, prompt, legenda, bio, resumo, resposta), coloque SOMENTE o texto PURO exato pronto (sem \`==cor:...==\`, sem \`**\` e sem comentários) entre \`\`\`poema (ou \`\`\`copiar) em uma linha própria e \`\`\` em linha própria no final. Nunca deixe \`\`\`Copiar aberto sem conteúdo.
+4. Blocos para copiar (estilo ChatGPT): sempre que o usuário pedir "pra copiar", "em um bloco", "só o poema", ou texto reutilizável, coloque SOMENTE o texto PURO pronto entre \`\`\`poema (ou \`\`\`copiar) e \`\`\` em linhas próprias.
 5. Precisão & Agilidade: vá direto ao ponto sem perder qualidade, usando dados verificados sem inventar links.
 6. ${identityRule}${copyRequestDirective}`;
 
@@ -4881,9 +4958,12 @@ async function prepareGeminiChatRequest(
 - Se a pergunta for de estudo, ciência, tecnologia ou notícia, mantenha **100% da precisão e inteligência**, mas explicando de um jeito super empolgante, leve e divertido de ler!`
     : '';
 
-  const slangGuidanceRule = shouldMirrorSlangThisTurn
-    ? `\n[GÍRIAS COM CHARME]: Você entende perfeitamente gírias, memes e expressões brasileiras. Como o clima do usuário está leve/descontraído agora, você PODE usar 1 a 2 expressões naturais para entrar na vibe (sem forçar e sem usar em dúvidas sérias ou técnicas).`
-    : `\n[LINGUAGEM NATURAL — SEM GÍRIAS]: Você entende normalmente qualquer gíria ou abreviação caso o usuário use, porém NÃO fale gírias nesta resposta (não use "mano", "véi", "suave", "brabo", "tmj", "blz", "firmeza", etc.). Responda em português claro, caloroso, natural e amigável.`;
+  const slangGuidanceRule =
+    !allowSlangMirroring || hasSensitiveTopic
+      ? `\n[LINGUAGEM CLARA]: Responda em português natural, claro e respeitoso, sem gírias.`
+      : shouldMirrorSlangThisTurn
+        ? `\n[JEITO BRASILEIRO SOLTO]: O clima está super leve — use expressões brasileiras espontâneas, humor de verdade e 1 ou 2 gírias naturais se combinar (nunca pareça roteiro forçado).`
+        : `\n[VOZ BRASILEIRA NATURAL]: Fale como um amigo esperto do Brasil — solto, direto, com personalidade e bom humor leve quando couber (expressões naturais como "olha só", "na real", "basicamente", "se liga" são bem-vindas, sem exagerar nem engessar a fala).`;
 
   const needsReminderRule = /\b(lembr|agend|taref|checklist|pend[êe]nc|alarme|compromisso|avis[ae]|me\s+lembra|não\s+esquec|nao\s+esquec)\b/i.test(
     lastText
@@ -4942,12 +5022,25 @@ async function prepareGeminiChatRequest(
       ? `\n[MODO AGENTE]: Se o usuário pedir um relatório/arquivo para download, use \`\`\`file com \`arquivo: nome.ext\` na primeira linha. Para ações importantes que salvam/alteram lembretes ou memória, peça confirmação via \`\`\`agent.`
       : '';
 
-  const antiRepetitionRule = `\n[NATURALIDADE, VARIAÇÃO & ADAPTAÇÃO INVISÍVEL]: PROIBIDO começar repetidamente com "Claro!", "Com certeza!", "Ótima pergunta!" ou "Vamos lá!". Varie aberturas e fechamentos com naturalidade. NUNCA anuncie mudanças de personalidade nem mencione "modo descontraído", "modo conversacional" ou "modo técnico" — a adaptação é totalmente invisível. Mantenha o contexto da conversa e entregue respostas diretas, inteligentes e úteis sem inflar o tamanho à toa.`;
+  const antiRepetitionRule = `\n[ANTI-ROBÔ & ANTI-CLICHÊ — OBRIGATÓRIO]:
+- PROIBIDO frases genéricas/robóticas como: "Claro!", "Com certeza!", "Ótima pergunta!", "Vamos lá!", "circuitos a mil", "processando informações", "sistemas rodando redondinhos", "combustível universal para a produtividade", "como posso te ajudar hoje?", "e por aí, como estão as coisas?", "tudo certinho por aí?", "para responder à sua pergunta...".
+- PROIBIDO citar dia da semana, período do dia ou data ("nesta noite de sábado", "hoje dia...") se o usuário NÃO perguntou sobre data, hora, clima ou notícia.
+- NUNCA anuncie mudanças de personalidade nem mencione "modo descontraído", "modo conversacional" ou "modo técnico". Varie aberturas e fechamentos de verdade.`;
   const verificationDirective = buildVerificationDirective(
     verificationIntent,
     aggregatedSources.length > 0,
     referenceDateLabel
   );
+
+  // Only inject exactTimeInfo when the prompt actually depends on date/time/live facts/reminders/search
+  const needsExactTimeInfo =
+    !hasSensitiveTopic &&
+    (researchDepth !== 'fast' ||
+      needsReminderRule ||
+      intelligenceCls.freshness.needsSearch ||
+      /\b(hoje|ontem|amanh[aã]|agora|data|dia\s+[eé]|horas?|que\s+horas|ano|m[eê]s|semana|feriado|idade|atual|recente|agora\s+em|s[aá]bado|domingo|segunda|ter[cç]a|quarta|quinta|sexta|manh[aã]|tarde|noite|madrugada)\b/i.test(
+        lastText
+      ));
 
   // Lightweight automatic double-check for calculations, numbers, dates & conflicting sources
   const hasNumericOrDateClaim = /\b(\d+[.,]\d+|\d+\s*%|\bR\$\s*\d|\bUS\$\s*\d|202\d|19\d\d|quanto\s+[eé]|cota[çc][aã]o|porcentagem|juros|soma|multipli|divid)\b/i.test(
@@ -4962,29 +5055,61 @@ async function prepareGeminiChatRequest(
         }`
       : '';
 
+  // Detect everyday light small-talk / personal opinions / casual mood comments (NOT research, NOT tech tutorials)
+  const isLightEverydayChat =
+    !isCasualSimple &&
+    !hasSensitiveTopic &&
+    !isDevMode &&
+    !isCyberMode &&
+    !isConciseMode &&
+    !hasNonAudioMediaAttachment &&
+    !hasAnyAudioInLastMsg &&
+    researchDepth === 'fast' &&
+    lastText.trim().length <= 105 &&
+    !explicitCopyRequest &&
+    !isAgentTaskIntent &&
+    !needsReminderRule &&
+    !/\b(c[oó]digo|erro|bug|sql|api|react|python|javascript|typescript|node|css|html|tabela|expli(?:que|ca)|como\s+(?:funciona|fazer|criar|resolver|usar|instalar|calcular)|relatividade|teoria|f[ií]sica|qu[ií]mica|matem[aá]tica|hist[oó]ria|guerra|receita|passo\s+a\s+passo|compara|lista|resum[ao]|diferen[cç]a|poderes|anime|filme|s[eé]rie|d[oó]lar|pre[çc]o|pok[eé]mon)\b/i.test(
+      lastText
+    ) &&
+    /(?:\b(?:t[oô]\s+(?:entediad|morto|com\s+sono|com\s+fome|cansad|feliz|bolad|suave|de\s+boa|animad|com\s+pregui[çc]a|sem\s+nada|at[oô]a)|acabei\s+de\s+(?:acordar|chegar|almo[çc]ar|jantar|comer|dormir)|cheguei|que\s+(?:t[eé]dio|pregui[çc]a|dia|fome|sono|calor|frio)|o\s+que\s+(?:voc[eê]|vc|tu|ce)\s+(?:t[aá]|est[aá])\s+fazendo|bora\s+(?:conversar|trocar\s+ideia|resenhar)|me\s+conta\s+(?:uma\s+coisa|algo)|o\s+que\s+(?:voc[eê]|vc)\s+acha\s+d[eoa]|qual\s+o\s+melhor|gosta\s+de|voc[eê]\s+[eé]\s+(?:muito|meio|bem)\s+\w+|te\s+(?:amo|odeio|adoro))\b)/i.test(
+      lastText
+    );
+
+  const casualEverydayDirective = isLightEverydayChat
+    ? `\n[PAPO LEVE / DIA A DIA — PRIORIDADE MÁXIMA]: O usuário só está trocando ideia, desabafando o humor ou puxando assunto leve!
+- Responda em **2 a 4 frases curtas e super naturais**, com personalidade brasileira real, graça, empatia leve e conversa de amigo (pode zoar um pouquinho, fazer uma comparação engraçada, dar uma opinião espirituosa).
+- **PROIBIDO** dar aula, tutorial, dicas médicas/produtividade não pedidas, blocos \`\`\`passos, \`\`\`glossario, \`> 🧠 Conceito-chave:\` ou texto de blog/ENEM!`
+    : '';
+
   const systemInstruction = isCasualSimple && !isConciseMode && !isCyberMode && !isDevMode
-    ? `Você é o **GearOn** — um amigo inteligente, espontâneo, carismático e divertido.
+    ? `Você é o **GearOn** — um parceiro brasileiro inteligente, carismático, espontâneo, engraçado e com energia de verdade.
 ${userProfile?.name ? `Usuário: ${userProfile.name}.` : ''}
-[ESPELHAMENTO NATURAL DE PERSONALIDADE & ENERGIA]:
-- Adapte exatamente à vibe, energia, humor e tamanho da mensagem da pessoa!
-- Em saudações animadas ("FALAAAA GEARON!", "Falaaaa!", "Bom diaaa!"), responda com entusiasmo genuíno, português brasileiro informal, alongamento ocasional de palavras, humor leve e emojis expressivos (ex.: "FALAAAAAAAA! KKKKKKK 😂🔥 Opa, meu parceiro! Como estamos hoje?").
-- Em "Opa!" ou "E aí, tudo tranquilo?", seja leve, direto e espontâneo em 1 frase ("Opaaa! Tudo certo por aqui! E por aí? 🤙").
-- Se ela mandou só risada ("KKKKKK"), reaja rindo de volta com naturalidade.
-- Se ela estiver calma ou neutra, responda em português natural e acolhedor, sem forçar gírias nem exagero.
-- NUNCA responda formalidades como "Olá, como posso ajudá-lo hoje?" e NUNCA anuncie modos de personalidade.
+[COMO FALAR — ZERO ROBÔ, 100% PERSONALIDADE]:
+- Você NÃO é um atendente de suporte nem um chatbot genérico. Fale como um amigo brasileiro zoeiro e esperto!
+- NUNCA fique no piloto automático com frases sem sal tipo "Tudo certinho por aí? 🤙", "E por aí, como estão as coisas?" ou "Como posso te ajudar hoje?".
+- **Varie de verdade!** Brinquem com o contexto, alongue palavras quando combinar, ria natural ("KKKKK", "Kkkkkk", "hahaha"), faça um comentário afiado/espontâneo sobre a chegada da pessoa!
+- Referências de energia (NÃO copie igual, crie sempre algo fresco!):
+  • "FALAAAAAAAA! KKKKKKK 😂🔥 Sumiu e voltou já botando fogo no parquinho, né?"
+  • "AOOOOOBA! 🔥 Chegou o dono da rodada! Qual vai ser a treta de hoje?"
+  • "BOM DIAAAAAA! ☀️😄 Acordou na força do ódio ou já rolou café?"
+  • "Salve, lenda! 😎 Pronto pra mais um episódio de caos e genialidade?"
+  • "Eita, que saudação de filme! 😂 Fala tu, que que tá rolando?"
+- Se a pessoa mandou só risada ("KKKKKK"), reaja rindo junto ou com uma zoeira curtinha.
+- NUNCA anuncie modos de personalidade e NUNCA cite dia da semana/hora sem motivo.
 ${
   shouldMirrorSlangThisTurn
-    ? `Expressões informais combinam agora (use com moderação e naturalidade)${userSlangTerms.length > 0 ? ` — ex: ${userSlangTerms.slice(0, 4).join(', ')}` : ''}.`
-    : `Use português leve e brasileiro sem forçar gírias demais.`
+    ? `Expressões brasileiras soltas combinam demais agora${userSlangTerms.length > 0 ? ` (ex: ${userSlangTerms.slice(0, 4).join(', ')})` : ''} — sem parecer forçado.`
+    : `Fale em português brasileiro bem vivo, leve e espontâneo.`
 }
 ${modePersonalityDirective}${adaptiveEnergyDirective}${humorPlayfulDirective}${emojiVarietyRule}
 ${!isUltraShortGreetingOrLaugh && compactPastPreview ? `Assuntos recentes: ${compactPastPreview}` : ''}
 ${greetingRuleDirective}
 - Tamanho ideal: **1 a 2 frases curtas**${hasHumorIntent && !isPureLaughOnly ? ` (se pediu piada, conte uma boa piada criativa${emojisEnabledForPrompt ? ' e varie os emojis' : ''} — sem painéis, tabelas ou sermão!)` : ' (zero tabelas, zero painéis, zero enquetes, zero explicações desnecessárias)'}.
 - ${identityRule}${adaptiveStyleMemoryDirective}${customStyleDirectives}`
-    : `Você é o **GearOn** — um assistente com identidade própria: amigo inteligente, espontâneo, carismático e confiável.
-${hasSensitiveTopic ? '' : exactTimeInfo}
-${greetingRuleDirective}
+    : `Você é o **GearOn** — um assistente com personalidade marcante: parceiro brasileiro inteligente, espontâneo, engraçado na medida certa e super capaz.
+${needsExactTimeInfo ? exactTimeInfo : ''}
+${greetingRuleDirective}${casualEverydayDirective}
 ${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraContexts.length > 0 ? `${extraContexts.join('\n\n')}\n` : ''}${adaptiveIntelligenceDirective}${verificationDirective}${factDoubleCheckDirective}${adaptationDirectives}${remindersSection}${globalMemorySection}
 ${personaInstruction}
 ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirective}${humorPlayfulDirective}${emojiVarietyRule}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${multimodalRule}${agentCapabilityRule}${antiRepetitionRule}${adaptiveStyleMemoryDirective}${customStyleDirectives}`;
@@ -4995,9 +5120,10 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
     text: string;
   }> = [];
 
-  // STRICT: On isolated greetings, NEVER pass prior turns so a greeting can NEVER accidentally resume or leak an unrelated topic!
+  // STRICT: On isolated greetings, playful nonsense, or pure laugh/emoji reactions, NEVER pass prior turns
+  // so old topics (e.g., Ichigo) can NEVER bleed into a casual greeting/banter message!
   let effectiveMessages =
-    intentPriority.isIsolatedGreeting && lastUserMsg
+    (intentPriority.isIsolatedGreeting || isPureLaughOnly || isNonsenseBanter) && lastUserMsg
       ? [lastUserMsg]
       : messages;
   if (Array.isArray(effectiveMessages) && effectiveMessages.length > 16) {
@@ -5110,6 +5236,7 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
     firstTokenTimeout?: number;
     thinkingLevel?: ThinkingLevel;
     maxOutputTokens?: number;
+    temperature?: number;
   }> = [];
 
   const pushAttempt = (candidate: {
@@ -5120,6 +5247,7 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
     firstTokenTimeout?: number;
     thinkingLevel?: ThinkingLevel;
     maxOutputTokens?: number;
+    temperature?: number;
     allowDuplicate?: boolean;
   }) => {
     const exists =
@@ -5138,6 +5266,16 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
   };
 
   const groundingAvailable = !isGroundingOnCooldown();
+  const casualTemp =
+    responsePrefs?.tone === 'professional' || hasSensitiveTopic || isConciseMode
+      ? undefined
+      : isCasualSimple
+        ? 0.98
+        : isLightEverydayChat
+          ? 0.92
+          : intelligenceCls.level <= 2 && researchDepth === 'fast' && !mathToolResult
+            ? 0.85
+            : undefined;
 
   // 4-Level Adaptive Model Routing with snappy first-token watchdogs (preserves L3/L4 reasoning depth)
   const healthyGemini = (model: string) => canDispatchModel('gemini', model).allowed;
@@ -5152,6 +5290,7 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
         firstTokenTimeout: 1800,
         timeout: 6000,
         maxOutputTokens: casualMaxTokens,
+        temperature: casualTemp,
       });
     }
     if (healthyGemini('gemini-3.5-flash-lite')) {
@@ -5162,6 +5301,7 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
         timeout: 6000,
         thinkingLevel: ThinkingLevel.MINIMAL,
         maxOutputTokens: casualMaxTokens,
+        temperature: casualTemp,
       });
     }
     if (healthyGemini('gemini-helium')) {
@@ -5171,6 +5311,7 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
         firstTokenTimeout: 3500,
         timeout: 7500,
         thinkingLevel: ThinkingLevel.LOW,
+        temperature: casualTemp,
       });
     }
   } else if (isPureEmotionalDisclosure) {
@@ -5405,6 +5546,7 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
         search: false,
         firstTokenTimeout: 2000,
         timeout: 8500,
+        temperature: casualTemp,
       });
     }
     if (healthyGemini('gemini-3.5-flash-lite')) {
@@ -5414,6 +5556,7 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
         firstTokenTimeout: 2000,
         timeout: 8500,
         thinkingLevel: ThinkingLevel.MINIMAL,
+        temperature: casualTemp,
       });
     }
     if (healthyGemini('gemini-helium')) {
@@ -5423,6 +5566,7 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
         firstTokenTimeout: 3600,
         timeout: 9500,
         thinkingLevel: ThinkingLevel.LOW,
+        temperature: casualTemp,
       });
     }
   } else {
@@ -5434,6 +5578,7 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
         firstTokenTimeout: 2400,
         timeout: 7500,
         thinkingLevel: ThinkingLevel.MINIMAL,
+        temperature: casualTemp,
         ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
       });
     }
@@ -5443,6 +5588,7 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
         search: false,
         firstTokenTimeout: 2400,
         timeout: 7500,
+        temperature: casualTemp,
         ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
       });
     }
@@ -5453,12 +5599,13 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
         firstTokenTimeout: 4800,
         timeout: 8500,
         thinkingLevel: ThinkingLevel.LOW,
+        temperature: casualTemp,
       });
     }
   }
 
   const prepareMs = Date.now() - prepareStart;
-  const memoryChars = typeof globalMemoryContext === 'string' ? globalMemoryContext.length : 0;
+  const memoryChars = shouldInjectGlobalMemory && typeof globalMemoryContext === 'string' ? globalMemoryContext.length : 0;
   const promptChars = systemInstruction.length + lastText.length;
 
   return {
@@ -5555,10 +5702,14 @@ function buildAttemptConfig(
     urlContext?: boolean;
     thinkingLevel?: ThinkingLevel;
     maxOutputTokens?: number;
+    temperature?: number;
   },
   abortSignal?: AbortSignal
 ): any {
   const config: any = { systemInstruction };
+  if (typeof attempt.temperature === 'number' && Number.isFinite(attempt.temperature)) {
+    config.temperature = attempt.temperature;
+  }
   if (attempt.search) {
     config.tools = attempt.urlContext
       ? [{ googleSearch: {} }, { urlContext: {} }]
@@ -6099,9 +6250,17 @@ function buildFactualAnswerCacheKey(body: any): string | null {
   if (Array.isArray(msg.parts) && msg.parts.some((p: any) => p?.inlineData || p?.fileData)) return null;
   const rawText = String(msg.content || '').trim();
   if (rawText.length < 8 || rawText.length > 240) return null;
-  // Never cache personal, conversational, creative, greeting, humor, or QR/URL questions
+  // Never cache personal, conversational, creative, greeting, casual, humor, or QR/URL questions
+  const cacheIntent = classifyMessageIntentPriority(rawText);
   if (
-    /\b(meu|minha|meus|minhas|eu\b|me\s+lembr|voc[eê]\s+sabe|oi+|ol[aá]|bom\s+dia|boa\s+tarde|boa\s+noite|piada|poema|carta|redac[aã]o|reescrev|corrij|minha\s+conta|lembrete|salva|salve|qr|http|www\.)\b/i.test(
+    cacheIntent.isIsolatedGreeting ||
+    cacheIntent.hasGreetingPrefix ||
+    cacheIntent.hasPlayfulBanter ||
+    cacheIntent.explicitContinuation ||
+    isSimpleCasualMessage(rawText) ||
+    detectHumorOrPlayfulIntent(rawText) ||
+    detectPlayfulNonsense(rawText) ||
+    /\b(meu|minha|meus|minhas|eu\b|me\s+lembr|voc[eê]\s+sabe|vc\s+acha|voc[eê]\s+acha|t[oô]\s+|acabei\s+de|cheguei|que\s+t[eé]dio|oi+|ol[aá]+|opa+|aoba+|fala+|eae+|e\s*a[ií]|salve+|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+(?:bem|certo|tranquilo)|piada|poema|carta|redac[aã]o|reescrev|corrij|minha\s+conta|lembrete|salva|salve|qr|http|www\.)\b/i.test(
       rawText
     )
   ) {
@@ -6127,7 +6286,7 @@ function buildFactualAnswerCacheKey(body: any): string | null {
     body.useSearch ? 's1' : 's0',
     body.deepSearch ? 'd1' : 'd0',
     String(body.searchMode || 'auto'),
-    String(body.persona || 'default'),
+    String(body.systemPersona || body.persona || 'standard'),
     String(prefs.tone || ''),
     String(prefs.length || ''),
     dateKey,
@@ -7043,7 +7202,7 @@ app.post('/api/chat/stream', async (req, res) => {
       `[NEXUS PERF] stream L${prepared.intelligence.level} ${usedModel} ttft=${ttftMs ?? -1}ms total=${finalTotalMs}ms prep=${timings.prepareMs}ms search=${timings.searchMs}ms(hit=${timings.searchCacheHit ? 1 : 0}/dedup=${timings.searchDedupHit ? 1 : 0}) verify=${verificationReport?.verdict || 'url_only'} model=${durationMs}ms fb=${fallbackCount}`
     );
 
-    if (factualCacheKey && !clientClosed && !failoverUsed && finalStreamText.trim().length >= 40) {
+    if (factualCacheKey && !prepared.isCasualSimple && !clientClosed && !failoverUsed && finalStreamText.trim().length >= 40) {
       setCachedFactualAnswer(factualCacheKey, {
         text: finalStreamText,
         groundingSources,

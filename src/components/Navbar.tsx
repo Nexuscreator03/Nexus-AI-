@@ -34,13 +34,10 @@ interface NavbarProps {
   onOpenSite?: () => void;
 }
 
+export const PUBLIC_GEARON_URL = 'https://nexus-ai-1-gf3e.onrender.com';
+
 export function getPublicNexusUrl(): string {
-  if (typeof window === 'undefined') return '';
-  const { origin, hostname } = window.location;
-  if (hostname.startsWith('ais-dev-')) {
-    return origin.replace('://ais-dev-', '://ais-pre-');
-  }
-  return origin;
+  return PUBLIC_GEARON_URL;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({

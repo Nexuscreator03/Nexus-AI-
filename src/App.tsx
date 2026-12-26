@@ -2654,10 +2654,14 @@ export default function App() {
         latestConversationsRef.current.some(
           (c) => c.id !== activeConvKey && c.messages && c.messages.length > 0
         ) || memorizedList.length > 0;
+      const trimmedQueryForMem = finalContent.trim();
       const isTrivialAckClient =
-        finalContent.trim().length <= 16 &&
-        /^(?:oi+|ol[aá]+|e\s*a[ií]|eae|opa|salve|ok+|okay|blz|beleza|valeu|vlw|obrigad[oa]|brigado|brigada|sim|n[aã]o|entendi|show|top|legal|perfeito|tudo\s+bem|tchau|flw|tmj)[!?.,\s]*$/i.test(
-          finalContent.trim()
+        trimmedQueryForMem.length <= 42 &&
+        !/\b(pesquis|busqu|procur|explic|como\s+(?:fazer|funciona|criar|usar|resolver)|por\s*qu[eê]|qual|quais|quem|quando|onde|quanto|clima|tempo|not[ií]cia|c[oó]digo|erro|bug|sobre|lembr|conversa|falamos|conversamos|assunto|continuando)\b/i.test(
+          trimmedQueryForMem
+        ) &&
+        /^(?:oi+|ol[aá]+|e\s*a[ií]+|eae+|opa+|salve+|fala+|bom\s+dia+|boa\s+tarde+|boa\s+noite+|ok+|okay|blz+|beleza|valeu+|vlw+|obrigad[oa]|brigad[oa]|sim|n[aã]o|entendi|show+|top+|legal|perfeito|tudo\s+(?:bem|bom|certo|tranquilo)|tchau+|flw+|tmj+|k{2,}|ha(?:ha)+|rs(?:rs)+)(?:\s+[\p{L}~-]+){0,4}[!?.,\s]*$/iu.test(
+          trimmedQueryForMem
         );
 
       // Build global cross-conversation memory (includes explicitly memorized snapshots even if deleted)
