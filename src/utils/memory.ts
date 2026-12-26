@@ -196,7 +196,7 @@ function learnUserSlang(
 
 /**
  * Automatically extracts user facts, identity details, likes, dislikes, comfort preferences,
- * slang/informal style, and context from natural Portuguese messages so NEXUS AI adapts to each logged-in user.
+ * slang/informal style, and context from natural Portuguese messages so GearOn adapts to each logged-in user.
  */
 export function extractUserKnowledge(text: string, profile: UserProfile): UserProfile {
   if (!text || text.trim().length < 2) return profile;
@@ -481,7 +481,7 @@ export function buildMemorizedConversationSnapshot(
       .trim()
       .slice(0, 160);
     if (!snippet) continue;
-    keyPoints.push(`${m.role === 'user' ? 'Usuário' : 'NEXUS'}: ${snippet}`);
+    keyPoints.push(`${m.role === 'user' ? 'Usuário' : 'GearOn'}: ${snippet}`);
     if (keyPoints.length >= 6) break;
   }
 
@@ -511,9 +511,9 @@ export function buildCrossConversationMemory(
   activeConvId: string | null,
   memorizedConversations: MemorizedConversation[] = []
 ): string {
-  const otherConvs = allConversations.filter(
-    (c) => c.id !== activeConvId && c.messages && c.messages.length > 0
-  );
+  const otherConvs = allConversations
+    .filter((c) => c.id !== activeConvId && c.messages && c.messages.length > 0)
+    .slice(0, 40);
   const memList = Array.isArray(memorizedConversations) ? memorizedConversations : [];
 
   if (otherConvs.length === 0 && memList.length === 0) return '';
@@ -532,7 +532,7 @@ export function buildCrossConversationMemory(
   if (isPureGreetingOrAck) return '';
 
   const lines: string[] = [];
-  let charBudget = asksAboutPast ? 4600 : 1500;
+  let charBudget = asksAboutPast ? 4200 : 950;
   const activeConvIds = new Set(allConversations.map((c) => c.id));
 
   // 1. Explicitly memorized conversations ALWAYS get priority (especially deleted ones!)
@@ -608,7 +608,7 @@ export function buildCrossConversationMemory(
 
       if (msgScore >= 3 || asksAboutPast) {
         matchedMessages.push({
-          role: m.role === 'user' ? 'Usuário' : 'NEXUS',
+          role: m.role === 'user' ? 'Usuário' : 'GearOn',
           text: m.content.replace(/\s+/g, ' ').slice(0, asksAboutPast ? 300 : 240),
           time: new Date(m.timestamp).toLocaleString('pt-BR', {
             dateStyle: 'short',
@@ -662,7 +662,7 @@ export function buildCrossConversationMemory(
             .filter((m) => !m.error && m.content)
             .slice(asksAboutPast ? -3 : -2)
             .map((m, idx) => ({
-              role: m.role === 'user' ? 'Usuário' : 'NEXUS',
+              role: m.role === 'user' ? 'Usuário' : 'GearOn',
               text: m.content.replace(/\s+/g, ' ').slice(0, asksAboutPast ? 220 : 130),
               time: '',
               msgScore: 0,

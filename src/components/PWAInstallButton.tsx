@@ -48,11 +48,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         type="button"
         onClick={handleClick}
         className={buttonClass}
-        title="Instalar aplicativo NexusBye AI"
+        title="Instalar aplicativo GearOn"
       >
         <Smartphone className="w-3.5 h-3.5 shrink-0" />
         <span className={compact ? 'hidden md:inline text-[11px]' : ''}>
-          {variant === 'sidebar' ? 'Instalar App NexusBye' : 'Instalar App'}
+          {variant === 'sidebar' ? 'Instalar App GearOn' : 'Instalar App'}
         </span>
       </button>
 
@@ -68,7 +68,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-cyan-300 font-semibold text-sm">
                 <Smartphone className="w-4 h-4" />
-                <span>Instalar NexusBye AI no iPhone/iPad</span>
+                <span>Instalar GearOn no iPhone/iPad</span>
               </div>
               <button
                 type="button"
@@ -88,7 +88,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                 <span>na barra do Safari.</span>
               </li>
               <li>Escolha a opção &ldquo;Adicionar à Tela de Início&rdquo;.</li>
-              <li>Toque em &ldquo;Adicionar&rdquo; para abrir o NexusBye AI como aplicativo.</li>
+              <li>Toque em &ldquo;Adicionar&rdquo; para abrir o GearOn como aplicativo.</li>
             </ol>
           </div>
         </div>

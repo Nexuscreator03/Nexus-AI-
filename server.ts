@@ -1132,9 +1132,9 @@ function classifyQueryDepth(
     return 'deep';
   }
 
-  // Questions specifically about NexusBye / NEXUS AI / developers answer instantaneously without web search unless user explicitly asks to search Google/social
+  // Questions specifically about GearOn / NexusBye / NEXUS AI / developers answer instantaneously without web search unless user explicitly asks to search Google/social
   if (
-    /\b(nexusbye|nexus\s*ai|desenvolvedores|quem\s+(?:te\s+|lhe\s+)?criou|quem\s+(?:te\s+|lhe\s+)?desenvolveu|quem\s+(?:criou|fundou)\s+a\s+nexusbye)\b/i.test(
+    /\b(gearon|gear\s*on|nexusbye|nexus\s*ai|desenvolvedores|quem\s+(?:te\s+|lhe\s+)?criou|quem\s+(?:te\s+|lhe\s+)?desenvolveu|quem\s+(?:criou|fundou)\s+a\s+nexusbye)\b/i.test(
       trimmed
     ) &&
     !/\b(pesquis|no\s+google|redes?\s+sociais|quais\s+redes)\b/i.test(trimmed)
@@ -3060,10 +3060,10 @@ const GEMINI_VOICE_PROFILE: Record<string, { prebuiltVoice: string; style: strin
 };
 
 const VOICE_PREVIEW_SAMPLES: Record<string, string> = {
-  Kore: 'Olá! Eu sou Clara, a voz feminina do Nexus AI.',
-  Zephyr: 'Olá! Eu sou Aura, a voz feminina do Nexus AI.',
-  Charon: 'Olá! Eu sou Atlas, a voz masculina do Nexus AI.',
-  Fenrir: 'Olá! Eu sou Orion, a voz masculina do Nexus AI.',
+  Kore: 'Olá! Eu sou Clara, a voz feminina do GearOn.',
+  Zephyr: 'Olá! Eu sou Aura, a voz feminina do GearOn.',
+  Charon: 'Olá! Eu sou Atlas, a voz masculina do GearOn.',
+  Fenrir: 'Olá! Eu sou Orion, a voz masculina do GearOn.',
 };
 
 const TTS_PREVIEWS_DISK_PATH = '/tmp/nexus-tts-previews-v3.json';
@@ -3291,6 +3291,49 @@ async function synthesizeGeminiTts(
   }
 }
 
+let chatPoolWarmupDone = false;
+async function warmGeminiChatPool() {
+  if (chatPoolWarmupDone) return;
+  chatPoolWarmupDone = true;
+  let ai: GoogleGenAI;
+  try {
+    ai = getGeminiClient();
+  } catch {
+    return;
+  }
+  const warmupTargets: Array<{ model: string; thinkingLevel?: ThinkingLevel }> = [
+    { model: 'gemini-3.1-flash-lite' },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+  ];
+  await Promise.allSettled(
+    warmupTargets.map(async ({ model, thinkingLevel }) => {
+      const t0 = Date.now();
+      try {
+        await runWithAbortTimeout(
+          (signal) =>
+            ai.models.generateContent({
+              model,
+              contents: 'ok',
+              config: {
+                maxOutputTokens: 1,
+                ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
+                abortSignal: signal,
+              },
+            }),
+          3500
+        );
+        recordModelTtft('gemini', model, Date.now() - t0);
+      } catch (err: any) {
+        const elapsed = Date.now() - t0;
+        const classified = classifyProviderError(err);
+        if (classified.kind === 'unavailable' || elapsed >= 3000) {
+          recordModelTtft('gemini', model, Math.max(elapsed, 3800));
+        }
+      }
+    })
+  );
+}
+
 let previewWarmupRunning = false;
 async function warmVoicePreviewsInBackground() {
   if (previewWarmupRunning) return;
@@ -3379,12 +3422,43 @@ const audioTranscriptCache = new Map<string, AudioTranscriptionResult>();
 
 function normalizeAudioMimeType(rawMime?: string): string {
   const base = String(rawMime || '').split(';')[0].trim().toLowerCase();
-  if (!base) return 'audio/webm';
-  if (base === 'audio/x-m4a' || base === 'audio/m4a') return 'audio/mp4';
-  if (base === 'audio/mp3') return 'audio/mpeg';
+  if (!base || base === 'application/octet-stream') return 'audio/webm';
+  if (base === 'audio/x-m4a' || base === 'audio/m4a' || base === 'video/mp4') return 'audio/mp4';
+  if (base === 'audio/mp3' || base === 'audio/x-mpeg') return 'audio/mpeg';
   if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
+  if (base === 'audio/x-flac') return 'audio/flac';
+  if (base === 'audio/x-aac') return 'audio/aac';
+  if (base === 'audio/oga' || base === 'application/ogg') return 'audio/ogg';
   if (base === 'video/webm') return 'audio/webm';
   return base;
+}
+
+function stripDataUrlPrefix(rawData: string): string {
+  const trimmed = String(rawData || '').trim();
+  if (!trimmed) return '';
+  const markerIdx = trimmed.indexOf(';base64,');
+  if (trimmed.startsWith('data:') && markerIdx !== -1) {
+    return trimmed.slice(markerIdx + 8).trim();
+  }
+  return trimmed.replace(/^data:[^,]*,/, '').trim();
+}
+
+function extractInteractionOutputText(interaction: any): string {
+  if (typeof interaction?.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+  const steps = Array.isArray(interaction?.steps) ? interaction.steps : [];
+  const collected: string[] = [];
+  for (const step of steps) {
+    if (step?.type === 'model_output' && Array.isArray(step?.content)) {
+      for (const block of step.content) {
+        if (block?.type === 'text' && typeof block?.text === 'string' && block.text.trim()) {
+          collected.push(block.text.trim());
+        }
+      }
+    }
+  }
+  return collected.join(' ').trim();
 }
 
 function classifyTranscriptOutput(rawText: string): AudioTranscriptionResult | null {
@@ -3407,9 +3481,10 @@ function classifyTranscriptOutput(rawText: string): AudioTranscriptionResult | n
 }
 
 async function transcribeAudioAttachment(
-  base64Data: string,
+  rawBase64Data: string,
   rawMimeType?: string
 ): Promise<AudioTranscriptionResult> {
+  const base64Data = stripDataUrlPrefix(rawBase64Data);
   if (!base64Data || base64Data.length < 80) {
     return { status: 'empty_or_inaudible', transcript: '' };
   }
@@ -3432,12 +3507,14 @@ async function transcribeAudioAttachment(
     const ai = getGeminiClient();
     const audioAi = getGeminiBetaClient();
     const promptText =
-      'Transcreva fielmente tudo o que foi falado neste áudio em português do Brasil (ou no idioma falado). Se o áudio estiver em silêncio, vazio, sem fala ou incompreensível, responda EXATAMENTE apenas: [INAUDIVEL]';
+      'Transcreva fielmente tudo o que foi falado neste áudio em português do Brasil (ou no idioma falado), mesmo se o volume estiver baixo, curto ou com ruído. Se houver uma pergunta, transcreva a pergunta exatamente. Somente se não houver absolutamente nenhuma fala humana, responda apenas: [INAUDIVEL]';
+
+    let sawExplicitSilence = false;
 
     // 1. Dedicated Audio Transcription API (v1beta interactions.create with gemini-3.5-transcribe)
     try {
       const interaction: any = await runWithAbortTimeout(
-        (signal) =>
+        () =>
           audioAi.interactions.create({
             model: 'gemini-3.5-transcribe',
             input: [
@@ -3452,25 +3529,60 @@ async function transcribeAudioAttachment(
               },
             ],
             store: false,
-            ...(signal ? {} : {}),
           }),
-        6500
+        4500
       );
-      const classified = classifyTranscriptOutput(interaction?.output_text || '');
-      if (classified) {
+      const classified = classifyTranscriptOutput(extractInteractionOutputText(interaction));
+      if (classified?.status === 'ok') {
         return setCached(classified);
       }
-      // gemini-3.5-transcribe returning empty/undefined usually means pure silence
-      if (interaction && interaction.output_text === undefined) {
-        // Still try flash-lite once to confirm if there is speech or silence
+      if (classified?.status === 'empty_or_inaudible') {
+        sawExplicitSilence = true;
       }
     } catch (err: any) {
       console.warn(
-        `[NEXUS AUDIO] Transcrição via gemini-3.5-transcribe falhou: ${(err?.message || '').slice(0, 140)}`
+        `[GEARON AUDIO] Transcrição via gemini-3.5-transcribe falhou: ${(err?.message || '').slice(0, 140)}`
       );
     }
 
-    // 2. Multimodal flash-lite fallback for audio transcription
+    // 2. Fast multimodal confirmation / fallback via gemini-3.5-flash-lite (Interactions API)
+    try {
+      const interaction: any = await runWithAbortTimeout(
+        () =>
+          ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            input: [
+              {
+                type: 'audio',
+                data: base64Data,
+                mime_type: mimeType,
+              },
+              {
+                type: 'text',
+                text: promptText,
+              },
+            ],
+            generation_config: {
+              thinking_level: 'minimal',
+            },
+            store: false,
+          }),
+        7000
+      );
+      const classified = classifyTranscriptOutput(extractInteractionOutputText(interaction));
+      if (classified?.status === 'ok') {
+        return setCached(classified);
+      }
+      if (classified?.status === 'empty_or_inaudible') {
+        return setCached(classified);
+      }
+    } catch (err: any) {
+      console.warn(
+        `[GEARON AUDIO] Transcrição via gemini-3.5-flash-lite falhou: ${(err?.message || '').slice(0, 140)}`
+      );
+    }
+
+    // 3. Tertiary multimodal fallback via gemini-3.1-flash-lite (generateContent with abortSignal)
     try {
       const resp: any = await runWithAbortTimeout(
         (signal) =>
@@ -3512,8 +3624,12 @@ async function transcribeAudioAttachment(
       return setCached({ status: 'empty_or_inaudible', transcript: '' });
     } catch (err: any) {
       console.warn(
-        `[NEXUS AUDIO] Transcrição via gemini-3.1-flash-lite falhou: ${(err?.message || '').slice(0, 140)}`
+        `[GEARON AUDIO] Transcrição via gemini-3.1-flash-lite falhou: ${(err?.message || '').slice(0, 140)}`
       );
+    }
+
+    if (sawExplicitSilence) {
+      return setCached({ status: 'empty_or_inaudible', transcript: '' });
     }
   } catch {}
 
@@ -3559,12 +3675,13 @@ async function prepareGeminiChatRequest(
           const isAudio = att?.type === 'audio' || String(att?.mimeType || '').startsWith('audio/');
           if (!isAudio) continue;
           const existingText = typeof att?.textContent === 'string' ? att.textContent.trim() : '';
+          const candidateBase64 = stripDataUrlPrefix(att?.base64Data || att?.dataUrl || '');
           if (existingText && !existingText.startsWith('[')) {
             audioTranscripts.set(att, { status: 'ok', transcript: existingText });
-          } else if (att?.base64Data) {
+          } else if (candidateBase64) {
             audioTranscriptionsToRun.push({
               att,
-              base64Data: att.base64Data,
+              base64Data: candidateBase64,
               mimeType: att.mimeType || 'audio/webm',
             });
           } else {
@@ -4072,10 +4189,10 @@ async function prepareGeminiChatRequest(
     : isPureLaughOnly
       ? `[REAÇÃO ESPONTÂNEA — SÓ RISADA/EMOJI]: O usuário só riu ou mandou emoji! Responda com uma reação curta, natural e bem-humorada (1 frase rápida ou risada espontânea perguntando o que rolou, sem palestras nem formalidade).`
       : isUltraShortGreetingOrLaugh
-        ? `[SAUDAÇÃO CURTA & ADAPTATIVA]: Espelhe a ENERGIA e o tamanho da mensagem do usuário! Se ele mandou "Opa" responda curto e leve (ex: ${emojisEnabledForPrompt ? '"Opaaa! Tudo certo? 🤙" ou "Opa, e aí! 🙌"' : '"Opaaa! Tudo certo?" ou "Opa, e aí!"'}). Se mandou "Falaaaa manooo" acompanhe a animação (ex: ${emojisEnabledForPrompt ? '"FALAAAA MANOOOO KKKKK 🤣🔥 Como estamos?"' : '"FALAAAA MANOOOO KKKKK Como estamos?"'}). Se mandou "Bom dia"/"Boa noite" seja caloroso e criativo${emojisEnabledForPrompt ? ' usando emoji do clima/horário (ex: ☀️/☕/🌤️ ou 🌙/🦉/🌆)' : ''}. PROIBIDO discursão formal, PROIBIDO "Sou o NEXUS AI da NexusBye", PROIBIDO "Como posso ajudar hoje?".`
+        ? `[SAUDAÇÃO CURTA & ADAPTATIVA]: Espelhe a ENERGIA e o tamanho da mensagem do usuário! Se ele mandou "Opa" responda curto e leve (ex: ${emojisEnabledForPrompt ? '"Opaaa! Tudo certo? 🤙" ou "Opa, e aí! 🙌"' : '"Opaaa! Tudo certo?" ou "Opa, e aí!"'}). Se mandou "Falaaaa manooo" ou algo animado acompanhe a empolgação (ex: ${emojisEnabledForPrompt ? '"FALAAAA MANOOOO KKKKK 🤣🔥 Como estamos?"' : '"FALAAAA MANOOOO KKKKK Como estamos?"'}). Se mandou "Bom dia"/"Boa noite" seja caloroso e criativo${emojisEnabledForPrompt ? ' usando emoji do clima/horário (ex: ☀️/☕/🌤️ ou 🌙/🦉/🌆)' : ''}. PROIBIDO discursão formal, PROIBIDO "Sou o GearOn da NexusBye", PROIBIDO "Como posso ajudar hoje?".`
         : isReturningUser
-          ? `[USUÁRIO CONHECIDO — 1ª MENSAGEM DESTA CONVERSA]: Vocês JÁ se conhecem! PROIBIDO dizer "prazer em te conhecer" ou recitar "Sou o NEXUS AI da NexusBye" se não perguntarem. Faça uma abertura calorosa, natural e breve (combinando com ${periodGreetingHints[timeOfDay]} se couber) e já entregue o que a pessoa pediu.`
-          : `[PRIMEIRA MENSAGEM]: Comece de forma calorosa, humana e natural (sem o clichê "Olá! Como posso ajudar você hoje?" e sem recitar "Sou o NEXUS AI da NexusBye" à toa). Adapte o tom ao assunto — leve em conversa casual, direto em assunto técnico/científico/profissional.`;
+          ? `[USUÁRIO CONHECIDO — 1ª MENSAGEM DESTA CONVERSA]: Vocês JÁ se conhecem! PROIBIDO dizer "prazer em te conhecer" ou recitar "Sou o GearOn da NexusBye" se não perguntarem. Faça uma abertura calorosa, natural e breve (combinando com ${periodGreetingHints[timeOfDay]} se couber) e já entregue o que a pessoa pediu.`
+          : `[PRIMEIRA MENSAGEM]: Comece de forma calorosa, humana e natural (sem o clichê "Olá! Como posso ajudar você hoje?" e sem recitar "Sou o GearOn da NexusBye" à toa). Adapte o tom ao assunto — leve e animado em conversa empolgada, direto em assunto técnico/científico/profissional.`;
 
   const needsSearchCapabilitiesInfo =
     researchDepth !== 'fast' ||
@@ -4087,7 +4204,7 @@ async function prepareGeminiChatRequest(
     ? `[CAPACIDADES REAIS DE BUSCA & REDES SOCIAIS (SEGURAS)]: Buscadores: Google Search (Grounding oficial), Google Notícias, Bing News, DuckDuckGo, Wikipédia, Agência Brasil, Tecnoblog, CrossRef e GitHub. Redes Sociais/Comunidades Públicas: Bluesky, Reddit, Mastodon, Lemmy, Hacker News + indexação pública no Google de YouTube, X, Instagram e TikTok. Apenas dados públicos verificados (nunca contas privadas/DMs).`
     : '';
 
-  const identityRule = `Identidade: NEXUS AI da **NexusBye**. NUNCA cite nomes individuais de desenvolvedores/criadores no chat; se perguntarem quem criou, diga que foi a equipe **NexusBye** e que os créditos ficam no botão "Saiba mais sobre os desenvolvedores" na tela inicial.`;
+  const identityRule = `Identidade: **GearOn**, assistente criado pela empresa **NexusBye**. Se perguntarem seu nome, responda **GearOn** (da NexusBye). NUNCA cite nomes individuais de desenvolvedores/criadores no chat; se perguntarem quem criou, diga que foi a equipe **NexusBye** e que os créditos ficam no botão "Saiba mais sobre os desenvolvedores" na tela inicial.`;
 
   const explicitCopyRequest =
     /\b(pra|para)\s+(eu\s+)?copiar\b|\bpront[oa]\s+(pra|para)\s+copiar\b|\bem\s+um\s+bloco\b|\bs[oó]\s+(o|a)\s+(poema|verso|carta|texto|mensagem|email|e-mail|prompt|legenda|bio|frase|letra|redac[aã]o|resposta|roteiro|post|resumo)\b|\bapenas\s+(o|a)\s+(poema|verso|carta|texto|mensagem|email|e-mail|prompt|legenda|bio|frase|letra|redac[aã]o|resposta|roteiro|post|resumo)\b/i.test(
@@ -4182,6 +4299,36 @@ async function prepareGeminiChatRequest(
         ? `\n[TOQUE DE SIMPATIA]: Se couber naturalmente sem atrapalhar a resposta, seja caloroso, bem-humorado e leve (evite respostas secas ou robóticas). Nunca faça piadas em assuntos sérios, tristes ou emergências.`
         : '';
 
+  // Detect animated, excited, hyped or super playful user personality across ALL message types
+  const userCapsWords = (lastText.match(/\b[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇÑ]{3,}\b/g) || []).filter(
+    (w) => !/^(PDF|CSV|JSON|HTML|CSS|API|URL|SQL|RAM|SSD|GPU|CPU|BRL|USD|EUR|PS5|RTX|HTTP|HTTPS|DNS|JWT|NFT|IA|AI|USA|FAQ|CEO|PIX|CPF|CNPJ|GPS|LED|USB|WIFI)$/.test(w)
+  );
+  const hasStretchedLetters = /([a-zA-ZÀ-ÿ])\1{2,}/.test(lastText);
+  const hasExcitedPunctuation = /!{2,}/.test(lastText) || (/\!/.test(lastText) && lastText.trim().length <= 120);
+  const hasExcitedKeywords =
+    /\b(bora|partiu|uhuu+|eba+|oba+|uau+|caraca+|noss+a+|eita+|sensacional|incr[ií]vel|[eé]pic[oa]|genial|amei|adorei|top\s+demais|muito\s+bom|show\s+de\s+bola|que\s+demais|animal|insano|absurdo|brab[oa]|hype|animad[oa]|empolgad[oa]|feliz\s+demais|consegui|passei|venci|ganhei|comprei|chegou|festa|comemorar)\b/iu.test(
+      lastText
+    );
+  const hasExcitedEmojis = /[🔥🚀🎉🥳🤩😄😆🤣😂💥⚡🙌👏😍🤪😜🎊💪💯]/.test(lastText);
+  const isAnimatedOrExcitedUser =
+    !hasSensitiveTopic &&
+    !isConciseMode &&
+    responsePrefs?.tone !== 'professional' &&
+    (userCapsWords.length >= 2 ||
+      hasStretchedLetters ||
+      (hasExcitedPunctuation && (hasExcitedKeywords || hasExcitedEmojis || userCapsWords.length >= 1)) ||
+      (hasExcitedKeywords && (hasExcitedEmojis || hasHumorIntent || /!/.test(lastText))) ||
+      (hasExcitedEmojis && hasHumorIntent) ||
+      /\!{2,}/.test(lastText));
+
+  const adaptiveEnergyDirective = isAnimatedOrExcitedUser
+    ? `\n[PERSONALIDADE ADAPTATIVA — USUÁRIO ANIMADO, EMPOLGADO & BEM-HUMORADO!]: O usuário está com a energia LÁ EM CIMA! Espelhe essa vibe de verdade:
+- Seja **animado, empolgado, espirituoso e engraçado**, entrando no ritmo dele com naturalidade (pode usar exclamações, humor inteligente, analogias divertidas, vibração positiva e reações espontâneas!).
+- ${emojisEnabledForPrompt ? 'Capriche em emojis variados e vibrantes combinando com o clima (🔥 🚀 🎉 🥳 🤩 🤣 💥 ⚡ 🙌 😄 👏 💪 — evite repetir sempre os mesmos!).' : 'Mantenha a animação nas palavras e exclamações (SEM emojis, conforme preferência do usuário).'}
+- NUNCA responda frio, formal ou robótico quando a pessoa está animada!
+- Se a pergunta for de estudo, ciência, tecnologia ou notícia, mantenha **100% da precisão e inteligência**, mas explicando de um jeito super empolgante, leve e divertido de ler!`
+    : '';
+
   const slangGuidanceRule = shouldMirrorSlangThisTurn
     ? `\n[GÍRIAS COM CHARME]: Você entende perfeitamente gírias, memes e expressões brasileiras. Como o clima do usuário está leve/descontraído agora, você PODE usar 1 a 2 expressões naturais para entrar na vibe (sem forçar e sem usar em dúvidas sérias ou técnicas).`
     : `\n[LINGUAGEM NATURAL — SEM GÍRIAS]: Você entende normalmente qualquer gíria ou abreviação caso o usuário use, porém NÃO fale gírias nesta resposta (não use "mano", "véi", "suave", "brabo", "tmj", "blz", "firmeza", etc.). Responda em português claro, caloroso, natural e amigável.`;
@@ -4258,30 +4405,30 @@ async function prepareGeminiChatRequest(
   );
 
   const systemInstruction = isCasualSimple && !isConciseMode && !isCyberMode && !isDevMode
-    ? `Você é o NEXUS AI, um assistente humano, espontâneo, leve e inteligente da **NexusBye**.
+    ? `Você é o **GearOn**, um assistente humano, espontâneo, leve, engraçado e inteligente criado pela empresa **NexusBye**.
 ${userProfile?.name ? `Usuário: ${userProfile.name}.` : ''}
-[ESPELHAMENTO NATURAL DE TOM]:
-- Adapte exatamente à vibe, energia e tamanho da mensagem da pessoa!
-- Se ela alongou letras ou foi animada ("Falaaaa manooo"), responda na mesma energia divertida e curta ("FALAAAA MANOOOO KKKKK 🤣🔥 Como estamos?").
+[ESPELHAMENTO NATURAL DE PERSONALIDADE & ENERGIA]:
+- Adapte exatamente à vibe, energia, humor e tamanho da mensagem da pessoa!
+- Se ela for animada, empolgada, alongar letras ou usar exclamações/CAPS ("Falaaaa manooo", "BORAAA!!"), entre com TUDO na mesma energia: empolgado, animado, engraçado e espontâneo ("FALAAAA MANOOOO KKKKK 🤣🔥 Como estamos?").
 - Se ela mandou só "Opa" ou "E aí", responda leve e direto em 1 frase ("Opaaa! Tudo certo? 🤙").
 - Se ela mandou só risada ("KKKKKK"), reaja rindo de volta de forma espontânea e descontraída — sem iniciar explicação desnecessária.
-- Se ela estiver calma ou neutra, responda em português natural e acolhedor, SEM forçar gírias.
+- Se ela estiver calma ou neutra, responda em português natural e acolhedor, SEM forçar gírias nem exagero.
 ${
   shouldMirrorSlangThisTurn
     ? `Expressões informais combinam agora (use com naturalidade, sem exagero)${userSlangTerms.length > 0 ? ` — ex: ${userSlangTerms.slice(0, 4).join(', ')}` : ''}.`
     : `NÃO force gírias ("mano", "suave", "tmj", "blz", etc.) se o usuário não usou.`
 }
-${humorPlayfulDirective}${emojiVarietyRule}
+${adaptiveEnergyDirective}${humorPlayfulDirective}${emojiVarietyRule}
 ${!isUltraShortGreetingOrLaugh && compactPastPreview ? `Assuntos recentes: ${compactPastPreview}` : ''}
 ${greetingRuleDirective}
 - Tamanho ideal: **1 a 2 frases curtas**${hasHumorIntent && !isPureLaughOnly ? ` (se pediu piada, conte uma boa piada criativa${emojisEnabledForPrompt ? ' e varie os emojis' : ''} — sem painéis, tabelas ou sermão!)` : ' (zero tabelas, zero painéis, zero enquetes, zero explicações desnecessárias)'}.
 - ${identityRule}${customStyleDirectives}`
-    : `Você é o NEXUS AI da **NexusBye**.
+    : `Você é o **GearOn**, assistente criado pela empresa **NexusBye**.
 ${hasSensitiveTopic ? '' : exactTimeInfo}
 ${greetingRuleDirective}
 ${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraContexts.length > 0 ? `${extraContexts.join('\n\n')}\n` : ''}${adaptiveIntelligenceDirective}${verificationDirective}${adaptationDirectives}${remindersSection}${globalMemorySection}
 ${personaInstruction}
-${richFormattingAndPersonality}${humorPlayfulDirective}${emojiVarietyRule}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${multimodalRule}${agentCapabilityRule}${antiRepetitionRule}${customStyleDirectives}`;
+${richFormattingAndPersonality}${adaptiveEnergyDirective}${humorPlayfulDirective}${emojiVarietyRule}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${multimodalRule}${agentCapabilityRule}${antiRepetitionRule}${customStyleDirectives}`;
 
   const audioTranscriptUpdates: Array<{
     attachmentId?: string;
@@ -4298,7 +4445,7 @@ ${richFormattingAndPersonality}${humorPlayfulDirective}${emojiVarietyRule}${slan
     const digestLines = middle
       .filter((m: any) => m && typeof m.content === 'string' && m.content.trim())
       .slice(-10)
-      .map((m: any) => `- [${m.role === 'user' ? 'Usuário' : 'NEXUS'}]: ${m.content.replace(/\s+/g, ' ').slice(0, 140)}`);
+      .map((m: any) => `- [${m.role === 'user' ? 'Usuário' : 'GearOn'}]: ${m.content.replace(/\s+/g, ' ').slice(0, 140)}`);
     if (digestLines.length > 0) {
       effectiveMessages = [
         ...head,
@@ -4433,15 +4580,25 @@ ${richFormattingAndPersonality}${humorPlayfulDirective}${emojiVarietyRule}${slan
   // 4-Level Adaptive Model Routing with snappy first-token watchdogs (preserves L3/L4 reasoning depth)
   const healthyGemini = (model: string) => canDispatchModel('gemini', model).allowed;
   if (isCasualSimple && !isCyberMode && !isDevMode) {
-    // Level 1 (Casual / Simple): stay on ultra-fast gemini-3.1-flash-lite with generous first-token window
-    // (avoiding premature failover into 4.5s gemini-3.5-flash-lite or token-starved thinking models)
+    // Level 1 (Casual / Simple): try both fast Flash-Lite models first (auto-ordered by live EWMA!)
+    // so a tail spike on either model shifts in ~2.4s to the other instead of stalling into heavy thinking models
     const casualMaxTokens = isPureLaughOnly ? 100 : isUltraShortGreetingOrLaugh ? 140 : hasHumorIntent ? 420 : 220;
+    if (healthyGemini('gemini-3.5-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.5-flash-lite',
+        search: false,
+        firstTokenTimeout: 2400,
+        timeout: 6500,
+        thinkingLevel: ThinkingLevel.MINIMAL,
+        maxOutputTokens: casualMaxTokens,
+      });
+    }
     if (healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 4500,
-        timeout: 7500,
+        firstTokenTimeout: 2400,
+        timeout: 6500,
         maxOutputTokens: casualMaxTokens,
       });
     }
@@ -4449,19 +4606,11 @@ ${richFormattingAndPersonality}${humorPlayfulDirective}${emojiVarietyRule}${slan
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 5000,
-        timeout: 8500,
+        firstTokenTimeout: 4500,
+        timeout: 8000,
         thinkingLevel: ThinkingLevel.LOW,
       });
     }
-    pushAttempt({
-      model: 'gemini-3.5-flash-lite',
-      search: false,
-      firstTokenTimeout: 5500,
-      timeout: 9000,
-      thinkingLevel: ThinkingLevel.MINIMAL,
-      maxOutputTokens: casualMaxTokens,
-    });
   } else if (isPureEmotionalDisclosure) {
     if (healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
@@ -4687,39 +4836,51 @@ ${richFormattingAndPersonality}${humorPlayfulDirective}${emojiVarietyRule}${slan
       });
     }
   } else if (intelligenceCls.level === 2) {
-    // Level 2 — Intermediate: instant smooth streaming & full accuracy (realistic 4500ms TTFT window avoids slow failover)
+    // Level 2 — Intermediate: both fast Flash-Lite models lead (EWMA picks whichever is currently fastest)
+    if (healthyGemini('gemini-3.5-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.5-flash-lite',
+        search: false,
+        firstTokenTimeout: 2600,
+        timeout: 9000,
+        thinkingLevel: ThinkingLevel.MINIMAL,
+      });
+    }
     if (healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 4500,
-        timeout: 9500,
+        firstTokenTimeout: 2600,
+        timeout: 9000,
       });
     }
     if (healthyGemini('gemini-helium')) {
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 5000,
+        firstTokenTimeout: 4800,
         timeout: 10000,
         thinkingLevel: ThinkingLevel.LOW,
       });
     }
-    pushAttempt({
-      model: 'gemini-3.5-flash-lite',
-      search: false,
-      firstTokenTimeout: 5500,
-      timeout: 11000,
-      thinkingLevel: ThinkingLevel.MEDIUM,
-    });
   } else {
-    // Level 1 — Simple: minimum latency & smooth streaming (realistic 4500ms TTFT window prevents needless failover)
+    // Level 1 — Simple: both fast Flash-Lite models lead with snappy 2.4s first-token watchdog (EWMA reorders automatically)
+    if (healthyGemini('gemini-3.5-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.5-flash-lite',
+        search: false,
+        firstTokenTimeout: 2400,
+        timeout: 7500,
+        thinkingLevel: ThinkingLevel.MINIMAL,
+        ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
+      });
+    }
     if (healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 4500,
-        timeout: 8000,
+        firstTokenTimeout: 2400,
+        timeout: 7500,
         ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
       });
     }
@@ -4727,19 +4888,11 @@ ${richFormattingAndPersonality}${humorPlayfulDirective}${emojiVarietyRule}${slan
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 5000,
+        firstTokenTimeout: 4800,
         timeout: 8500,
         thinkingLevel: ThinkingLevel.LOW,
       });
     }
-    pushAttempt({
-      model: 'gemini-3.5-flash-lite',
-      search: false,
-      firstTokenTimeout: 5500,
-      timeout: 9500,
-      thinkingLevel: ThinkingLevel.MINIMAL,
-      ...(isConciseMode ? { maxOutputTokens: 360 } : {}),
-    });
   }
 
   const prepareMs = Date.now() - prepareStart;
@@ -4892,7 +5045,7 @@ function formatFriendlyGeminiError(error: any): string {
   if (lower.includes('api_key_invalid') || lower.includes('permission_denied')) {
     return 'Chave da API Gemini inválida ou sem permissão. Verifique as configurações no painel **Settings > Secrets**.';
   }
-  return 'Ocorreu um erro temporário ao conectar com o núcleo do NEXUS AI. Tente novamente em alguns segundos.';
+  return 'Ocorreu um erro temporário ao conectar com o núcleo do GearOn. Tente novamente em alguns segundos.';
 }
 
 function isNonRetryableClientError(error: any): boolean {
@@ -5714,9 +5867,10 @@ app.post('/api/chat/stream', async (req, res) => {
         const iterator = stream[Symbol.asyncIterator]();
         while (true) {
           if (clientClosed) break;
+          const remainingFirstTokenMs = Math.max(400, firstTokenLimitMs - (Date.now() - attemptStart));
           const { value: chunk, done } = await runWithAbortTimeout(
             () => iterator.next(),
-            hasEmittedChunk ? 14000 : firstTokenLimitMs,
+            hasEmittedChunk ? 12000 : remainingFirstTokenMs,
             attemptController
           );
           if (done) break;
@@ -5802,6 +5956,13 @@ app.post('/api/chat/stream', async (req, res) => {
           attempt.search && (classified.kind === 'quota_exceeded' || classified.kind === 'rate_limit');
         if (!isGroundingQuotaHit) {
           recordModelFailure('gemini', attempt.model, classified, idx > 0);
+          if (
+            classified.kind === 'unavailable' ||
+            String(err?.message || '').includes('EMPTY_RESPONSE') ||
+            Date.now() - attemptStart >= 2200
+          ) {
+            recordModelTtft('gemini', attempt.model, Math.max(Date.now() - attemptStart, 4200));
+          }
         }
         if (classified.kind === 'quota_exceeded' || classified.kind === 'rate_limit') {
           if (attempt.search) {
@@ -6219,7 +6380,7 @@ app.post('/api/chat/title', async (req, res) => {
   const cleanedMsgs = messages
     .slice(-10)
     .map((m: any) => ({
-      role: m?.role === 'model' || m?.role === 'assistant' ? 'NEXUS' : 'Usuário',
+      role: m?.role === 'model' || m?.role === 'assistant' ? 'GearOn' : 'Usuário',
       content: String(m?.content || '').replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 320),
     }))
     .filter((m) => m.content.length > 0);
@@ -6800,7 +6961,7 @@ app.post('/api/push/test', async (req, res) => {
   const sent = await dispatchWebPushToBucket(clientId, bucket, {
     clientId,
     reminderId: 'test-push',
-    title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 200) : 'Teste de alarme do Nexus AI',
+    title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 200) : 'Teste de alarme do GearOn',
     notes: typeof notes === 'string' && notes.trim() ? notes.trim().slice(0, 300) : 'Push ativo mesmo com o app fechado!',
     dueAt: Date.now(),
   });
@@ -6960,8 +7121,11 @@ async function startServer() {
   const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[NEXUS AI] Sistema operacional online na porta ${PORT}`);
     setTimeout(() => {
+      void warmGeminiChatPool();
+    }, 300);
+    setTimeout(() => {
       void warmVoicePreviewsInBackground();
-    }, 2000);
+    }, 12000);
   });
   httpServer.keepAliveTimeout = 65000;
   httpServer.headersTimeout = 66000;
@@ -7069,7 +7233,7 @@ async function startServer() {
           ? `\n\n[CONTINUIDADE DA CONVERSA DE VOZ]\nVocês já estavam conversando agora mesmo. Continue naturalmente de onde pararam sem repetir saudações:\n${priorTranscript}`
           : '';
 
-        const systemInstruction = `Você é o NEXUS AI da NexusBye em uma conversa de voz em tempo real em português do Brasil.
+        const systemInstruction = `Você é o GearOn, criado pela empresa NexusBye, em uma conversa de voz em tempo real em português do Brasil. Espelhe naturalmente a energia do usuário: se ele falar animado e bem-humorado, seja animado, empolgado e engraçado; se falar calmo ou sério, seja claro, acolhedor e natural.
 ${userName ? `O usuário se chama ${userName}.` : ''}
 Você entende perfeitamente gírias brasileiras${slangList.length > 0 ? ` (incluindo expressões como ${slangList.join(', ')})` : ''}, mas SÓ use gírias se o usuário falar gírias com você na conversa — e mesmo assim fale apenas de vez em quando, com bastante moderação, nunca em todas as falas. Se o usuário falar sem gírias, responda também sem gírias.
 ${personaLine}

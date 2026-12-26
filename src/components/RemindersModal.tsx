@@ -279,7 +279,7 @@ export const RemindersModal: React.FC<RemindersModalProps> = ({
 
     const demoReminder = {
       id: 'test-preview',
-      title: 'Teste de alarme do Nexus AI',
+      title: 'Teste de alarme do GearOn',
       notes: 'Toque corrente e voz personalizada funcionando!',
     };
 

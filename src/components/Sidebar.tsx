@@ -298,7 +298,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span
                 className={`font-['Chakra_Petch'] font-bold tracking-wider text-base flex items-center gap-1.5 ${colors.textPrimary}`}
               >
-                NEXUS AI
+                GearOn AI
               </span>
               <p className={`text-[10px] font-mono tracking-wide truncate ${colors.accentDim}`}>
                 NexusBye • Neural Core
@@ -1034,7 +1034,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed font-mono">
-              Selecione o tipo de limpeza que deseja executar no histórico do NEXUS AI:
+              Selecione o tipo de limpeza que deseja executar no histórico do GearOn:
             </p>
 
             <div className="space-y-2 font-mono text-xs">

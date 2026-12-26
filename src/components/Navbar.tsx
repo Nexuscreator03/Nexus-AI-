@@ -110,7 +110,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               onOpenSite();
             }
           }}
-          title={onOpenSite ? 'Ver página oficial do Nexus AI' : 'NEXUS AI'}
+          title={onOpenSite ? 'Ver página oficial do GearOn' : 'GearOn'}
           className={`flex items-center gap-2 sm:gap-2.5 min-w-0 shrink-0 text-left ${
             onOpenSite ? 'cursor-pointer hover:opacity-90 transition-opacity' : ''
           }`}
@@ -125,7 +125,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <h1
               className={`font-['Chakra_Petch'] font-black tracking-wider text-sm sm:text-base md:text-lg flex items-center gap-2 whitespace-nowrap ${colors.textPrimary}`}
             >
-              NEXUS AI
+              GearOn
             </h1>
           </div>
         </button>
@@ -182,7 +182,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               ? 'bg-emerald-950/60 border-emerald-400 text-emerald-300 shadow-[0_0_12px_rgba(52,211,153,0.3)]'
               : `${colors.badgeBg} hover:opacity-90`
           }`}
-          title="Copiar link público direto do NEXUS AI"
+          title="Copiar link público direto do GearOn"
         >
           {copiedLink ? (
             <>

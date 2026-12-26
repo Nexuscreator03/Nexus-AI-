@@ -220,7 +220,7 @@ export function downloadReminderIcs(reminder: {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Nexus AI//Lembretes//PT-BR',
+    'PRODID:-//GearOn//NexusBye Lembretes//PT-BR',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     'BEGIN:VEVENT',
@@ -228,7 +228,7 @@ export function downloadReminderIcs(reminder: {
     `DTSTAMP:${dtStamp}`,
     `DTSTART:${dtStart}`,
     `DTEND:${dtEnd}`,
-    `SUMMARY:${escapeIcsText(reminder.title || 'Lembrete Nexus AI')}`,
+    `SUMMARY:${escapeIcsText(reminder.title || 'Lembrete GearOn')}`,
   ];
 
   if (reminder.notes?.trim()) {
@@ -246,7 +246,7 @@ export function downloadReminderIcs(reminder: {
     'BEGIN:VALARM',
     'TRIGGER:PT0S',
     'ACTION:DISPLAY',
-    `DESCRIPTION:${escapeIcsText(reminder.title || 'Lembrete Nexus AI')}`,
+    `DESCRIPTION:${escapeIcsText(reminder.title || 'Lembrete GearOn')}`,
     'END:VALARM',
     'END:VEVENT',
     'END:VCALENDAR'

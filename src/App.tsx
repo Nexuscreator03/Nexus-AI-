@@ -1018,7 +1018,7 @@ export default function App() {
         : existing?.repeat || 'none';
     const alarmItem: Reminder = existing || {
       id: remId,
-      title: titleParam || 'Lembrete Nexus AI',
+      title: titleParam || 'Lembrete GearOn',
       notes: notesParam || undefined,
       dueAt: dueAtParam,
       repeat: validRepeat,
@@ -1211,7 +1211,7 @@ export default function App() {
 
         const item: Reminder = existing || {
           id: remId,
-          title: data.title || 'Lembrete Nexus AI',
+          title: data.title || 'Lembrete GearOn',
           notes: data.notes || undefined,
           dueAt,
           repeat: data.repeat || 'none',
@@ -1250,7 +1250,7 @@ export default function App() {
         const existing = latestRemindersRef.current.find((r) => r.id === reminderId);
         const alarmItem: Reminder = existing || {
           id: reminderId,
-          title: title || 'Lembrete Nexus AI',
+          title: title || 'Lembrete GearOn',
           notes: notes || undefined,
           dueAt: Number(dueAt) || Date.now(),
           repeat: repeat || 'none',
@@ -1378,6 +1378,7 @@ export default function App() {
             size: att.size,
             durationSec: att.durationSec,
             source: att.source,
+            textContent: att.textContent,
             dataUrl: att.dataUrl && att.dataUrl.length > 50000 ? '' : att.dataUrl,
             base64Data: '',
           })),
@@ -2227,11 +2228,11 @@ export default function App() {
   const handleExportChat = () => {
     if (!activeConversation || activeConversation.messages.length === 0) return;
 
-    let md = `# Conversa com NEXUS AI - ${activeConversation.title}\n`;
+    let md = `# Conversa com GearOn (NexusBye) - ${activeConversation.title}\n`;
     md += `Data: ${new Date(activeConversation.createdAt).toLocaleString()}\n\n---\n\n`;
 
     activeConversation.messages.forEach((m) => {
-      const sender = m.role === 'user' ? '👤 Usuário' : '⚡ NEXUS AI';
+      const sender = m.role === 'user' ? '👤 Usuário' : '⚡ GearOn';
       const time = new Date(m.timestamp).toLocaleTimeString();
       md += `### ${sender} (${time})\n\n${m.content}\n\n`;
       if (m.groundingSources && m.groundingSources.length > 0) {
@@ -2958,7 +2959,7 @@ export default function App() {
           finalDurationMs = data.durationMs;
         } catch (fallbackErr: any) {
           if (fallbackErr?.name === 'AbortError') throw fallbackErr;
-          throw new Error(fallbackErr?.message || streamErrorMsg || 'Erro temporário de conexão com o NEXUS AI.');
+          throw new Error(fallbackErr?.message || streamErrorMsg || 'Erro temporário de conexão com o GearOn.');
         }
       }
 
@@ -3125,7 +3126,7 @@ export default function App() {
       const friendlyErrMessage = /failed to fetch|networkerror|load failed/i.test(rawErrMessage)
         ? 'Sem conexão com o servidor no momento. Verifique sua internet e tente novamente.'
         : rawErrMessage ||
-          'Não foi possível estabelecer contato com os servidores neurais do NEXUS AI. Tente novamente em alguns segundos.';
+          'Não foi possível estabelecer contato com os servidores neurais do GearOn. Tente novamente em alguns segundos.';
       const errorMsg: Message = {
         id: placeholderInserted ? streamingMsgId : 'msg-err-' + Date.now(),
         role: 'model',
@@ -3466,7 +3467,7 @@ export default function App() {
               const now = Date.now();
               const demo: Reminder = {
                 id: 'test-preview',
-                title: 'Teste de alarme do Nexus AI',
+                title: 'Teste de alarme do GearOn',
                 notes: 'Toque corrente e voz personalizada funcionando!',
                 dueAt: now,
                 completed: false,

@@ -328,7 +328,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 Conta & Memória Pessoal
               </h3>
               <p className="text-[11px] font-mono text-slate-400 truncate">
-                O NEXUS aprende seus gostos e memoriza tudo no seu e-mail
+                O GearOn aprende seus gostos e memoriza tudo no seu e-mail
               </p>
             </div>
           </div>
@@ -375,7 +375,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             )}
 
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Entre com seu <strong className="text-white">e-mail Google</strong> para o NEXUS
+              Entre com seu <strong className="text-white">e-mail Google</strong> para o GearOn
               memorizar quem você é, salvar o que você gosta ou não gosta e manter suas conversas
               sempre sincronizadas.
             </p>
@@ -863,7 +863,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
           {!userProfile.slangTerms || userProfile.slangTerms.length === 0 ? (
             <p className="text-[11px] font-mono text-slate-500">
-              Converse naturalmente usando suas gírias e expressões — o NEXUS aprende e entra na sua vibe quando fizer sentido.
+              Converse naturalmente usando suas gírias e expressões — o GearOn aprende e entra na sua vibe quando fizer sentido.
             </p>
           ) : (
             <div className="flex flex-wrap gap-1.5">

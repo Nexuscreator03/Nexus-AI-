@@ -234,7 +234,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         const reader = new FileReader();
         reader.onload = () => {
           const dataUrl = reader.result as string;
-          const cleanBase64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
+          const cleanBase64 = dataUrl.replace(/^data:[^,]*;base64,/, '').trim();
           const ext = mimeType.includes('mp4') ? 'm4a' : mimeType.includes('ogg') ? 'ogg' : 'webm';
           const audioAtt: Attachment = {
             id: 'att-aud-' + Date.now(),
@@ -320,7 +320,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
       const lowerName = file.name.toLowerCase();
       const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(lowerName);
-      const isAudio = file.type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|webm|aac)$/i.test(lowerName);
+      const isAudio =
+        file.type.startsWith('audio/') ||
+        /\.(mp3|wav|ogg|oga|opus|m4a|webm|aac|flac|3gp|amr)$/i.test(lowerName);
       const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
       const isTextLike =
         file.type.startsWith('text/') ||
@@ -332,19 +334,26 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         const reader = new FileReader();
         reader.onload = () => {
           const dataUrl = reader.result as string;
-          const cleanBase64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
+          const cleanBase64 = dataUrl.replace(/^data:[^,]*;base64,/, '').trim();
           let mime = (file.type || '').split(';')[0].trim().toLowerCase();
           if (mime === 'audio/x-m4a' || mime === 'audio/m4a') mime = 'audio/mp4';
-          if (mime === 'audio/mp3') mime = 'audio/mpeg';
-          if (mime === 'audio/x-wav') mime = 'audio/wav';
-          if (!mime) {
+          if (mime === 'audio/mp3' || mime === 'audio/x-mpeg') mime = 'audio/mpeg';
+          if (mime === 'audio/x-wav' || mime === 'audio/wave') mime = 'audio/wav';
+          if (mime === 'audio/x-flac') mime = 'audio/flac';
+          if (mime === 'audio/x-aac') mime = 'audio/aac';
+          if (mime === 'audio/oga' || mime === 'application/ogg') mime = 'audio/ogg';
+          if (!mime || mime === 'application/octet-stream') {
             if (isPdf) mime = 'application/pdf';
             else if (isImage) mime = 'image/jpeg';
             else if (lowerName.endsWith('.wav')) mime = 'audio/wav';
-            else if (lowerName.endsWith('.ogg')) mime = 'audio/ogg';
+            else if (lowerName.endsWith('.ogg') || lowerName.endsWith('.oga')) mime = 'audio/ogg';
+            else if (lowerName.endsWith('.opus')) mime = 'audio/opus';
+            else if (lowerName.endsWith('.flac')) mime = 'audio/flac';
             else if (lowerName.endsWith('.m4a') || lowerName.endsWith('.mp4')) mime = 'audio/mp4';
             else if (lowerName.endsWith('.webm')) mime = 'audio/webm';
             else if (lowerName.endsWith('.aac')) mime = 'audio/aac';
+            else if (lowerName.endsWith('.3gp')) mime = 'audio/3gpp';
+            else if (lowerName.endsWith('.amr')) mime = 'audio/amr';
             else mime = 'audio/mpeg';
           }
           const attId = 'att-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
@@ -436,7 +445,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         const reader = new FileReader();
         reader.onload = async () => {
           const dataUrl = reader.result as string;
-          const cleanBase64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
+          const cleanBase64 = dataUrl.replace(/^data:[^,]*;base64,/, '').trim();
           const tempId = 'att-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
           const baseAttachment: Attachment = {
             id: tempId,
@@ -748,7 +757,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   Permitir acesso ao microfone?
                 </p>
                 <p className="text-[11px] text-slate-300 leading-relaxed mt-0.5">
-                  Na primeira vez, confirme a permissão para deixar o microfone disponível e enviar áudios para o NEXUS AI.
+                  Na primeira vez, confirme a permissão para deixar o microfone disponível e enviar áudios para o GearOn.
                 </p>
               </div>
             </div>
@@ -862,7 +871,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   Gravando áudio... {formatTimer(recordingSec)}
                 </p>
                 <p className="text-[10px] font-mono text-rose-300/70 truncate">
-                  Fale naturalmente com o NEXUS AI
+                  Fale naturalmente com o GearOn
                 </p>
               </div>
             </div>
@@ -995,7 +1004,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               placeholder={
                 attachments.length > 0
                   ? 'Adicione uma pergunta sobre o anexo ou pressione Enviar...'
-                  : 'Pergunte qualquer coisa ao NEXUS AI...'
+                  : 'Pergunte qualquer coisa ao GearOn...'
               }
               disabled={isLoading}
               className="w-full min-w-0 bg-transparent text-slate-100 placeholder:text-slate-400/80 text-[14px] sm:text-[15px] resize-none focus:outline-none min-h-[46px] sm:min-h-[52px] max-h-[110px] sm:max-h-[200px] py-1.5 sm:py-2 px-1 leading-relaxed font-normal"
@@ -1085,7 +1094,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           isKeyboardOpen ? 'hidden sm:flex' : 'flex'
         } items-center justify-between gap-2 mt-1 sm:mt-1.5 px-2 text-[9px] sm:text-[10px] font-mono min-w-0 ${colors.accentDim}`}
       >
-        <span className="shrink-0">NEXUS AI • NEXUSBYE</span>
+        <span className="shrink-0">GEARON • NEXUSBYE</span>
         <span className="truncate text-right">DRIVE, ÁUDIO, GPS E PESQUISA PROFUNDA</span>
       </div>
     </div>

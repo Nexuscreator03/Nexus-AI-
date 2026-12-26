@@ -878,7 +878,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                               ? selectedUser?.accountType === 'visitor'
                                 ? 'Visitante'
                                 : 'Usuário'
-                              : 'NEXUS AI'}
+                              : 'GearOn'}
                             {m.error ? ' · ERRO' : ''}
                           </span>
                           <span>{formatDateTime(m.timestamp)}</span>

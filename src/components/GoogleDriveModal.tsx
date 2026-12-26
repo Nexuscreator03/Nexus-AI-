@@ -191,7 +191,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
           <div className="py-6 px-3 text-center space-y-4">
             <p className="text-sm text-slate-300 leading-relaxed">
               Entre com sua conta Google para listar e enviar arquivos do{' '}
-              <strong className="text-white">Google Drive</strong> diretamente para o NEXUS AI.
+              <strong className="text-white">Google Drive</strong> diretamente para o GearOn.
             </p>
 
             <div className="flex justify-center">

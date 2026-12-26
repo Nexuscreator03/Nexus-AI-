@@ -1,4 +1,4 @@
-// NEXUS AI — Service Worker Web Push & notification action handler for mobile & desktop reminders
+// GearOn (NexusBye) — Service Worker Web Push & notification action handler for mobile & desktop reminders
 self.addEventListener('push', (event) => {
   let payload = {};
   if (event.data) {
@@ -13,7 +13,7 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const title = (payload.title && String(payload.title).trim()) || 'Lembrete Nexus AI';
+  const title = (payload.title && String(payload.title).trim()) || 'Lembrete GearOn';
   const notes = (payload.notes && String(payload.notes).trim()) || '';
   const body = notes ? `${title}\n${notes}` : title;
   const reminderId = payload.reminderId || `push-${Date.now()}`;
@@ -72,9 +72,9 @@ self.addEventListener('push', (event) => {
         };
 
         return self.registration
-          .showNotification('NEXUS AI · Alarme', options)
+          .showNotification('GearOn · Alarme', options)
           .catch(() => {
-            return self.registration.showNotification('NEXUS AI · Alarme', {
+            return self.registration.showNotification('GearOn · Alarme', {
               body,
               icon: '/pwa-192x192.png',
               tag: `nexus-reminder-${reminderId}`,

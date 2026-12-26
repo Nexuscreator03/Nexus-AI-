@@ -147,9 +147,9 @@ export const WelcomeHero: React.FC<WelcomeHeroProps> = ({ onSelectPrompt, theme 
         {/* Main Branding Titles */}
         <div className="space-y-2.5 mb-2">
           <h1
-            className={`text-3xl md:text-5xl font-black font-['Chakra_Petch'] tracking-wide text-transparent bg-clip-text ${titleGradient}`}
+            className={`text-[2.35rem] sm:text-[3.25rem] md:text-[3.75rem] leading-tight font-black font-['Chakra_Petch'] tracking-wide text-transparent bg-clip-text ${titleGradient}`}
           >
-            NEXUS AI
+            GearOn
           </h1>
 
           <p className="text-sm md:text-base text-slate-300 max-w-lg mx-auto font-normal leading-relaxed">

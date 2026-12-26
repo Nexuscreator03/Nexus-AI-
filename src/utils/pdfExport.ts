@@ -105,12 +105,12 @@ export function exportConversationToPdf(conversation: Conversation): void {
   if (!conversation || conversation.messages.length === 0) return;
 
   const createdDate = new Date(conversation.createdAt).toLocaleString('pt-BR');
-  const titleSafe = escapeHtml(conversation.title || 'Conversa NexusBye AI');
+  const titleSafe = escapeHtml(conversation.title || 'Conversa GearOn');
 
   const messagesHtml = conversation.messages
     .map((msg) => {
       const isUser = msg.role === 'user';
-      const sender = isUser ? 'Você' : 'NexusBye AI';
+      const sender = isUser ? 'Você' : 'GearOn';
       const timeStr = new Date(msg.timestamp).toLocaleTimeString('pt-BR', {
         hour: '2-digit',
         minute: '2-digit',
@@ -142,7 +142,7 @@ export function exportConversationToPdf(conversation: Conversation): void {
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
-  <title>${titleSafe} — NexusBye AI</title>
+  <title>${titleSafe} — GearOn</title>
   <style>
     @page { margin: 16mm; size: A4; }
     * { box-sizing: border-box; }
@@ -279,10 +279,10 @@ export function exportConversationToPdf(conversation: Conversation): void {
       <h1>${titleSafe}</h1>
       <div class="meta">Exportado em ${escapeHtml(createdDate)}</div>
     </div>
-    <div class="brand">NexusBye AI</div>
+    <div class="brand">GearOn</div>
   </header>
   <main>${messagesHtml}</main>
-  <footer class="doc-footer">NexusBye AI — Desenvolvido pela NexusBye</footer>
+  <footer class="doc-footer">GearOn — Desenvolvido pela NexusBye</footer>
 </body>
 </html>`;
 

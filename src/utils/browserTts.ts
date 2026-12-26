@@ -231,7 +231,7 @@ export function getVoiceMeta(voiceId?: AiVoiceId): AiVoiceOption {
 
 export function getVoicePreviewSampleText(voiceId: AiVoiceId): string {
   const meta = getVoiceMeta(voiceId);
-  return `Olá! Eu sou ${meta.label}, a voz ${meta.genderLabel.toLowerCase()} do Nexus AI.`;
+  return `Olá! Eu sou ${meta.label}, a voz ${meta.genderLabel.toLowerCase()} do GearOn.`;
 }
 
 export function base64ToPlayableUrl(audioBase64: string, mimeType = 'audio/wav'): { url: string; isBlob: boolean } {

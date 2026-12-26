@@ -44,7 +44,7 @@ export class ErrorBoundary extends Component<Props, State> {
               Ops! Algo saiu do esperado
             </h2>
             <p className="text-xs font-mono text-slate-300 leading-relaxed">
-              O NEXUS AI detectou uma instabilidade visual e protegeu seus dados. Clique abaixo para restaurar a tela normalmente.
+              O GearOn detectou uma instabilidade visual e protegeu seus dados. Clique abaixo para restaurar a tela normalmente.
             </p>
             <button
               type="button"
@@ -52,7 +52,7 @@ export class ErrorBoundary extends Component<Props, State> {
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white font-mono text-xs font-semibold hover:opacity-90 transition-opacity"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>Recarregar NEXUS AI</span>
+              <span>Recarregar GearOn</span>
             </button>
           </div>
         </div>

@@ -170,7 +170,7 @@ export const ThinkingIndicator: React.FC<ThinkingIndicatorProps> = ({
           <div className="flex items-center gap-2 flex-wrap">
             <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono font-bold tracking-wider uppercase border ${badgeClass}`}>
               <Sparkles className="w-3 h-3 animate-spin" style={{ animationDuration: '4s' }} />
-              NEXUS NEURAL CORE
+              GEARON NEURAL CORE
             </span>
             {useSearch && (
               <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border ${badgeClass}`}>

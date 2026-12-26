@@ -804,7 +804,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <span className={`font-bold tracking-wider flex items-center gap-1.5 ${colors.accent}`}>
               <CyberGearLogo size={13} glow={false} theme={theme} />
-              NEXUS AI
+              GearOn
             </span>
             {isStreaming && (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] bg-cyan-950/70 border border-cyan-500/30 text-cyan-300 animate-pulse">
@@ -1119,7 +1119,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                 >
                   {message.modelMeta?.failoverUsed
                     ? `ALT · ${message.modelMeta.providerLabel || message.modelMeta.model}`
-                    : 'NEXUS OK'}
+                    : 'GearOn OK'}
                 </span>
               </div>
             </div>

@@ -446,7 +446,7 @@ export async function showMobileReminderNotification(
       ]);
       if (registration && 'showNotification' in registration) {
         try {
-          await registration.showNotification('NEXUS AI · Alarme', {
+          await registration.showNotification('GearOn · Alarme', {
             ...baseOptions,
             actions: [
               { action: 'dismiss', title: 'Desligar' },
@@ -457,7 +457,7 @@ export async function showMobileReminderNotification(
           return true;
         } catch {
           // Fallback without action buttons on browsers that disallow them
-          await registration.showNotification('NEXUS AI · Alarme', baseOptions as NotificationOptions);
+          await registration.showNotification('GearOn · Alarme', baseOptions as NotificationOptions);
           return true;
         }
       }
@@ -466,7 +466,7 @@ export async function showMobileReminderNotification(
 
   // Fallback for environments without an active SW registration
   try {
-    const n = new Notification('NEXUS AI · Alarme', {
+    const n = new Notification('GearOn · Alarme', {
       body,
       icon: '/pwa-192x192.png',
       tag: `nexus-reminder-${reminder.id}`,

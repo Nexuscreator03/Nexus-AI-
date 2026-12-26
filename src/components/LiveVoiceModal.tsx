@@ -83,7 +83,7 @@ function buildCompactPriorTranscript(turns: LiveTranscriptTurn[]): string {
   if (!turns.length) return '';
   return turns
     .slice(-14)
-    .map((t) => `${t.role === 'user' ? 'Usuário' : 'NEXUS'}: ${t.text.slice(0, 220)}`)
+    .map((t) => `${t.role === 'user' ? 'Usuário' : 'GearOn'}: ${t.text.slice(0, 220)}`)
     .join('\n')
     .slice(-2400);
 }
@@ -702,7 +702,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
             {status === 'listening' &&
               (isMuted
                 ? 'Microfone pausado — toque no botão para falar'
-                : 'Pode falar naturalmente com o NEXUS AI')}
+                : 'Pode falar naturalmente com o GearOn')}
             {status === 'speaking' && `${voiceMeta.label} está respondendo... (pode interromper falando)`}
             {status === 'error' && (errorMsg || 'Erro de conexão')}
           </p>
@@ -729,7 +729,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
                   }`}
                 >
                   <span className="font-mono text-[10px] font-bold uppercase opacity-70 mr-1.5">
-                    {t.role === 'user' ? 'Você:' : 'NEXUS:'}
+                    {t.role === 'user' ? 'Você:' : 'GearOn:'}
                   </span>
                   <span>{t.text}</span>
                 </div>
@@ -745,7 +745,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
               {liveAiDraft && (
                 <div className="px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10 text-slate-200">
                   <span className="font-mono text-[10px] font-bold uppercase opacity-70 mr-1.5">
-                    NEXUS:
+                    GearOn:
                   </span>
                   <span>{liveAiDraft}</span>
                 </div>

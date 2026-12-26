@@ -658,7 +658,7 @@ export function recordModelTtft(provider: ProviderId, model: string, ttftMs: num
     modelLiveLatency.set(key, { ewmaMs: ttftMs, samples: 1, updatedAt: now });
     return;
   }
-  const alpha = 0.35;
+  const alpha = 0.45;
   modelLiveLatency.set(key, {
     ewmaMs: prev.ewmaMs * (1 - alpha) + ttftMs * alpha,
     samples: Math.min(prev.samples + 1, 50),
@@ -691,10 +691,11 @@ export function reorderAttemptsByLiveSpeed<T extends { model: string; search?: b
   }
   const score = (a: T): number => {
     const stat = getModelEwmaTtft(provider, a.model);
-    if (!stat || stat.samples < 2) return Number.POSITIVE_INFINITY;
+    if (!stat || stat.samples < 1) return Number.POSITIVE_INFINITY;
     return stat.ewmaMs;
   };
-  // Sort synthesis items by live EWMA only when both candidates have >= 2 recent samples AND diff >= 250ms
+  // Sort light-tier synthesis candidates by live EWMA whenever at least 2 models have recent samples
+  // (never requires unmeasured fallback models like helium to also have samples, never downgrades HIGH/XHIGH)
   if (synthGroup.length >= 2) {
     const firstNonSearch = synthGroup[0];
     const hasHeavyThinking = (a: T) => {
@@ -704,19 +705,21 @@ export function reorderAttemptsByLiveSpeed<T extends { model: string; search?: b
     if (!hasHeavyThinking(firstNonSearch)) {
       const lightTier = synthGroup.filter((a) => !hasHeavyThinking(a));
       const heavyTier = synthGroup.filter((a) => hasHeavyThinking(a));
-      if (lightTier.length >= 2 && lightTier.every((a) => Number.isFinite(score(a)))) {
-        const currentFirstScore = score(lightTier[0]);
-        lightTier.sort((a, b) => {
-          const sa = score(a);
-          const sb = score(b);
-          if (Math.abs(sa - sb) < 250) return 0;
-          return sa - sb;
-        });
-        // Preserve original order unless the fastest model beats current first by at least 250ms
-        if (score(lightTier[0]) > currentFirstScore - 250) {
-          return [...head, ...searchGroup, ...synthGroup];
+      const measuredCount = lightTier.filter((a) => Number.isFinite(score(a))).length;
+      if (measuredCount >= 2) {
+        const originalFirst = lightTier[0];
+        const originalFirstScore = score(originalFirst);
+        // Assign unmeasured models a neutral-slow sentinel (1800ms) so fast measured models always win,
+        // while a stalling model (>2200ms) lets an unmeasured model try ahead of it
+        const effScore = (a: T): number => {
+          const s = score(a);
+          return Number.isFinite(s) ? s : 1800;
+        };
+        const sorted = [...lightTier].sort((a, b) => effScore(a) - effScore(b));
+        const bestScore = effScore(sorted[0]);
+        if (sorted[0] !== originalFirst && bestScore < (Number.isFinite(originalFirstScore) ? originalFirstScore : 1800) - 200) {
+          return [...head, ...searchGroup, ...sorted, ...heavyTier];
         }
-        return [...head, ...searchGroup, ...lightTier, ...heavyTier];
       }
     }
   }

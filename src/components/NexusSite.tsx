@@ -178,7 +178,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
             className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded-md"
           >
             <CyberGearLogo size={26} glow={false} theme={theme} />
-            <span>NexusBye AI</span>
+            <span>GearOn</span>
           </a>
 
           {/* Zone 2: 4 single-line navigation links */}
@@ -232,11 +232,11 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
         >
           <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 lg:py-20">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
-              {/* Left Column: NexusBye AI Name + Concise Description + Click Cue */}
+              {/* Left Column: GearOn Name + Concise Description + Click Cue */}
               <div className="lg:col-span-6 flex flex-col justify-between gap-8">
                 <div className="space-y-5">
                   <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-400">
-                    <span>NexusBye AI</span>
+                    <span>GearOn</span>
                     <span aria-hidden="true">·</span>
                     <span>Desenvolvido pela NexusBye</span>
                     <span aria-hidden="true">·</span>
@@ -246,11 +246,11 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                   <h1
                     className="font-bold tracking-tight text-white leading-[1.08]"
                     style={{
-                      fontSize: 'clamp(2.25rem, 4.2vw, 3.75rem)',
+                      fontSize: 'clamp(2.65rem, 4.8vw, 4.35rem)',
                       textWrap: 'balance',
                     }}
                   >
-                    NexusBye AI
+                    GearOn
                   </h1>
 
                   <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-xl">
@@ -272,7 +272,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                       onClick={openChatLauncher}
                       className="inline-flex items-center justify-center gap-2.5 px-6 py-3.5 text-sm sm:text-base font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
                     >
-                      <span>Abrir Chat do NexusBye AI</span>
+                      <span>Abrir Chat do GearOn</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   </div>
@@ -284,7 +284,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                 </div>
               </div>
 
-              {/* Right Column: Official NexusBye AI Artwork */}
+              {/* Right Column: Official GearOn Artwork */}
               <div className="lg:col-span-6 flex">
                 <div
                   role="button"
@@ -296,13 +296,13 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                       openChatLauncher();
                     }
                   }}
-                  aria-label="Abrir painel de chat do NexusBye AI"
+                  aria-label="Abrir painel de chat do GearOn"
                   className="relative w-full rounded-2xl overflow-hidden border border-slate-800 group-hover/hero:border-sky-500/60 transition-colors bg-[#0B101D] min-h-[260px] lg:min-h-[380px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                 >
                   {!heroImgFailed ? (
                     <img
                       src={nexusBlueGearImg}
-                      alt="Engrenagem azul futurista do NexusBye AI"
+                      alt="Engrenagem azul futurista do GearOn"
                       referrerPolicy="no-referrer"
                       onError={() => setHeroImgFailed(true)}
                       className="w-full h-full object-cover transition-transform duration-300 group-hover/hero:scale-[1.02]"
@@ -310,7 +310,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                   ) : (
                     <div className="w-full h-full flex flex-col items-center justify-center gap-4 p-8 bg-gradient-to-br from-slate-900 to-slate-950">
                       <CyberGearLogo size={96} spinning theme={theme} />
-                      <span className="text-sm font-medium text-slate-300">NexusBye AI</span>
+                      <span className="text-sm font-medium text-slate-300">GearOn</span>
                     </div>
                   )}
                   <div className="absolute inset-0 bg-gradient-to-t from-[#070A12]/85 via-black/15 to-transparent pointer-events-none" />
@@ -318,7 +318,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <CyberGearLogo size={24} spinning theme={theme} />
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-white truncate">NexusBye AI</p>
+                        <p className="text-sm font-semibold text-white truncate">GearOn</p>
                         <p className="text-xs text-slate-300 truncate">
                           Clique para abrir o chat
                         </p>
@@ -377,7 +377,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                 Projetado para resolver dúvidas do dia a dia e projetos complexos.
               </h2>
               <p className="text-slate-300 text-base leading-relaxed">
-                Cada engrenagem do NexusBye AI trabalha em conjunto para entregar respostas
+                Cada engrenagem do GearOn trabalha em conjunto para entregar respostas
                 precisas, fáceis de ler e adaptadas ao seu jeito de conversar.
               </p>
             </div>
@@ -396,7 +396,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                     Pesquisa multi-sites com profundidade automática
                   </h3>
                   <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
-                    Para perguntas simples, o NexusBye AI responde em instantes. Quando você pede um
+                    Para perguntas simples, o GearOn responde em instantes. Quando você pede um
                     estudo avançado, ele consulta Wikipédia, artigos acadêmicos, repositórios de
                     código, clima e coordenadas geográficas com fontes clicáveis.
                   </p>
@@ -423,7 +423,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                     Escuta sua voz e narra respostas
                   </h3>
                   <p className="text-sm text-slate-300 leading-relaxed">
-                    Grave mensagens de áudio direto pelo microfone para o NexusBye AI ouvir e
+                    Grave mensagens de áudio direto pelo microfone para o GearOn ouvir e
                     responder em português natural, ou clique em ouvir em qualquer resposta.
                   </p>
                 </div>
@@ -496,7 +496,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                   {!coreImgFailed ? (
                     <img
                       src={researchCoreImg}
-                      alt="Camadas estruturais da arquitetura do NexusBye AI"
+                      alt="Camadas estruturais da arquitetura do GearOn"
                       referrerPolicy="no-referrer"
                       onError={() => setCoreImgFailed(true)}
                       className="w-full h-full object-cover"
@@ -510,7 +510,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
               </div>
 
               <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
-                <div className="text-xs font-mono text-sky-400">Sobre o NexusBye AI</div>
+                <div className="text-xs font-mono text-sky-400">Sobre o GearOn</div>
                 <h2
                   className="text-2xl sm:text-3xl font-bold tracking-tight text-white"
                   style={{ textWrap: 'balance' }}
@@ -518,8 +518,8 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                   Um assistente feito para ser útil, leve de ler e sempre atualizado.
                 </h2>
                 <p className="text-slate-300 text-base leading-relaxed">
-                  Desenvolvido na NexusBye com foco em clareza e velocidade, o NexusBye
-                  AI evita respostas genéricas e burocráticas. Ele organiza informações importantes
+                  Desenvolvido na NexusBye com foco em clareza e velocidade, o GearOn
+                  evita respostas genéricas e burocráticas. Ele organiza informações importantes
                   com destaques, tabelas e enquetes pontuais apenas quando necessário, respondendo
                   com agilidade e profundidade sob medida.
                 </p>
@@ -539,7 +539,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                       Acesso direto com seu e-mail
                     </h3>
                     <p className="mt-1.5 text-sm text-slate-400 leading-relaxed">
-                      Depois que você informa seu e-mail uma vez, o NexusBye AI abre direto na área
+                      Depois que você informa seu e-mail uma vez, o GearOn abre direto na área
                       de conversa nas próximas visitas.
                     </p>
                   </div>
@@ -556,14 +556,14 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
               <div className="space-y-2 max-w-xl">
                 <div className="text-xs font-mono text-sky-400">Modos de personalidade</div>
                 <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                  Escolha como o NexusBye AI responde você.
+                  Escolha como o GearOn responde você.
                 </h2>
               </div>
 
               {/* Interactive segmented control */}
               <div
                 role="tablist"
-                aria-label="Modos de resposta do NexusBye AI"
+                aria-label="Modos de resposta do GearOn"
                 className="inline-flex items-center gap-1 p-1 bg-[#0D1322] border border-slate-800 rounded-lg self-start"
               >
                 {PERSONA_PREVIEWS.map((item) => {
@@ -653,11 +653,11 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                   className="text-2xl sm:text-3xl font-bold tracking-tight text-white"
                   style={{ textWrap: 'balance' }}
                 >
-                  Pronto para conversar ou compartilhar o NexusBye AI.
+                  Pronto para conversar ou compartilhar o GearOn.
                 </h2>
                 <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
                   Compartilhe o endereço abaixo ou clique em acessar para abrir a tela do chat do
-                  NexusBye AI agora mesmo.
+                  GearOn agora mesmo.
                 </p>
                 {publicUrl && (
                   <p className="text-xs font-mono text-slate-400 break-all pt-1">{publicUrl}</p>
@@ -702,7 +702,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-400">
           <div className="flex items-center gap-2.5 text-slate-200 font-medium">
             <CyberGearLogo size={18} glow={false} theme={theme} />
-            <span>NexusBye AI</span>
+            <span>GearOn</span>
             <span className="text-slate-600" aria-hidden="true">
               ·
             </span>
@@ -821,7 +821,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
               {!heroImgFailed ? (
                 <img
                   src={nexusBlueGearImg}
-                  alt="NexusBye AI"
+                  alt="GearOn"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover opacity-85"
                 />
@@ -845,7 +845,7 @@ export const NexusSite: React.FC<NexusSiteProps> = ({
                 <CyberGearLogo size={26} spinning theme={theme} />
                 <div>
                   <h2 id="nexusbye-launcher-title" className="text-lg font-bold text-white leading-tight">
-                    NexusBye AI
+                    GearOn
                   </h2>
                   <p className="text-xs text-slate-300">
                     Entre com seu e-mail ou abra o chat direto

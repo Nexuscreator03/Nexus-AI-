@@ -355,7 +355,7 @@ export const NexusAssistantOverlay: React.FC<NexusAssistantOverlayProps> = ({
         const priorTranscript = isReconnect
           ? turnsRef.current
               .slice(-10)
-              .map((t) => `${t.role === 'user' ? 'Usuário' : 'NEXUS'}: ${t.text.slice(0, 200)}`)
+              .map((t) => `${t.role === 'user' ? 'Usuário' : 'GearOn'}: ${t.text.slice(0, 200)}`)
               .join('\n')
               .slice(-2000)
           : undefined;
