@@ -15,6 +15,54 @@ export interface AppUpdateEntry {
  */
 export const BUILTIN_APP_UPDATES: AppUpdateEntry[] = [
   {
+    id: 'upd-2026-12-26-dynamic-summary-titles',
+    title: 'Títulos automáticos curtos no histórico ("resumo do resumo")',
+    summary:
+      'Removido o botão e a edição manual de nome das conversas na barra lateral. Os títulos agora viram um resumo direto de 2 a 4 palavras (sem copiar perguntas inteiras nem terminar com "?"), atualizando automaticamente conforme o assunto principal e as novas perguntas que chegam — preservando o tema inicial, reagindo a mudanças de assunto e descartando respostas atrasadas fora de ordem.',
+    category: 'improvement',
+    createdAt: Date.parse('2026-12-26T06:21:00-08:00'),
+  },
+  {
+    id: 'upd-2026-12-26-deep-research-and-checks',
+    title: 'Pesquisa profunda paralela, dupla checagem e estilo adaptativo',
+    summary:
+      'Na pesquisa completa, sub-pesquisas paralelas ampliam a cobertura sem aumentar o tempo de espera, com leitura aprofundada das 3 principais fontes HTTPS (protegidas contra SSRF) e re-busca rápida com termos alternativos/em inglês quando vêm poucos resultados. Adicionados filtro de relevância para eliminar ruído dos trechos, escalonamento automático para debug/comparações/código longo, dupla checagem silenciosa de contas, números e datas cruzados entre fontes e adaptação contínua de estilo salva localmente entre conversas.',
+    category: 'feature',
+    createdAt: Date.parse('2026-12-26T06:16:00-08:00'),
+  },
+  {
+    id: 'upd-2026-12-26-speed-engine-upgrades',
+    title: 'Motor de velocidade: pré-aquecimento, cache inteligente e corrida paralela',
+    summary:
+      'Novo endpoint /api/chat/prewarm acionado silenciosamente enquanto o usuário digita; cache de pesquisa com validade por tipo de assunto (6 horas para temas fixos e stale-while-revalidate para notícias/cotações ao vivo); previsão de nível pelo ritmo recente da conversa (lane técnica/pesquisa/casual); corrida paralela de modelos (hedge após 700 ms) em respostas rápidas sem busca; cache canônico para pesquisas equivalentes; conexões HTTP/HTTPS keep-alive persistentes e validação de URLs em cache por mais tempo.',
+    category: 'improvement',
+    createdAt: Date.parse('2026-12-26T06:14:00-08:00'),
+  },
+  {
+    id: 'upd-2026-12-26-playful-nonsense-banter',
+    title: 'Brincadeiras sem sentido e bom humor contínuo na conversa',
+    summary:
+      'O GearOn agora identifica instantaneamente palavras inventadas ou zoeiras leves (como "Abuebe" ou "Xablau") sem acionar busca na internet, respondendo rápido em L1 e entrando na brincadeira em vez de dizer que não entendeu. Quando o usuário mantém um clima engraçado nas mensagens recentes, o assistente pode soltar comentários leves e divertidos sem perder a precisão.',
+    category: 'feature',
+    createdAt: Date.parse('2026-12-26T06:00:00-08:00'),
+  },
+  {
+    id: 'upd-2026-12-26-audio-pretranscribe-pwa',
+    title: 'Leitura e pré-transcrição de áudio corrigidas + PWA GearOn',
+    summary:
+      'Corrigido o bug do prefixo ;codecs=opus que impedia a transcrição de gravações no Chrome/Edge/Firefox/Android e ajustada a gravação móvel em contêiner único com cancelamento de eco/ruído e requestData(). Adicionado /api/audio/transcribe para pré-transcrever áudios em segundo plano assim que são anexados ou enviados (deixando o envio quase instantâneo) e atualizado o nome do aplicativo instalado no celular (PWA) para GearOn.',
+    category: 'fix',
+    createdAt: Date.parse('2026-12-26T05:55:00-08:00'),
+  },
+  {
+    id: 'upd-2026-12-26-gearon-identity-and-sources',
+    title: 'Identidade GearOn, energia adaptativa, fontes limpas e chat minimalista',
+    summary:
+      'Assistente renomeado para GearOn (topo lateral GearOn AI e título inicial levemente maior), citando a NexusBye apenas quando perguntado diretamente quem criou o app. Personalidade agora acompanha usuários animados/empolgados com emojis variados por assunto; removido o ícone/nome pequeno acima das respostas (mantendo só a foto de perfil); e exibição de fontes limitada às 3–4 mais importantes usando buscas adaptadas à intenção.',
+    category: 'feature',
+    createdAt: Date.parse('2026-12-26T05:45:00-08:00'),
+  },
+  {
     id: 'upd-2026-12-22-camera-qr-focus',
     title: 'Leitor de QR Code com análise de segurança + Foco por toque na Câmera',
     summary:
