@@ -22,10 +22,11 @@ export default defineConfig(() => {
           'sw-reminders.js',
         ],
         manifest: {
-          name: 'NexusBye AI',
-          short_name: 'NexusBye AI',
+          id: '/',
+          name: 'GearOn',
+          short_name: 'GearOn',
           description:
-            'NexusBye AI — Inteligência artificial rápida, amigável e com memória contínua criada por Paulo Victor.',
+            'GearOn — Inteligência artificial rápida, amigável e com memória contínua desenvolvida pela NexusBye.',
           theme_color: '#030712',
           background_color: '#030712',
           display: 'standalone',
@@ -35,16 +36,16 @@ export default defineConfig(() => {
           lang: 'pt-BR',
           shortcuts: [
             {
-              name: 'Hi Nexus · Voz',
-              short_name: 'Hi Nexus',
-              description: 'Abrir conversa rápida por voz com o Nexus',
+              name: 'GearOn · Voz',
+              short_name: 'Voz',
+              description: 'Abrir conversa rápida por voz com o GearOn',
               url: '/?assistant=voice',
               icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },
             {
-              name: 'Nexus · Escrever',
+              name: 'GearOn · Escrever',
               short_name: 'Escrever',
-              description: 'Abrir aba rápida de texto do Nexus',
+              description: 'Abrir aba rápida de texto do GearOn',
               url: '/?assistant=text',
               icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },

@@ -89,6 +89,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   inputRef.current = input;
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
+  const pretranscribeAbortMapRef = useRef<Map<string, AbortController>>(new Map());
+  const prewarmTimerRef = useRef<number | null>(null);
+  const lastPrewarmAtRef = useRef<number>(0);
 
   const colors = getThemeColors(theme);
 
@@ -148,6 +151,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
       }
+      pretranscribeAbortMapRef.current.forEach((ctrl) => {
+        try {
+          ctrl.abort();
+        } catch {}
+      });
+      pretranscribeAbortMapRef.current.clear();
+      if (prewarmTimerRef.current) {
+        window.clearTimeout(prewarmTimerRef.current);
+        prewarmTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -182,7 +195,18 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       setMicPermState('granted');
       safeSetItem(MIC_PERM_KEY, 'granted');
       streamRef.current = stream;
@@ -193,6 +217,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         'audio/webm',
         'audio/mp4',
         'audio/ogg;codecs=opus',
+        'audio/ogg',
       ];
       if (typeof MediaRecorder === 'undefined') {
         stopStreamTracks();
@@ -205,9 +230,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         chosenMime = candidateTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
       }
 
-      const recorder = chosenMime
-        ? new MediaRecorder(stream, { mimeType: chosenMime })
-        : new MediaRecorder(stream);
+      let recorder: MediaRecorder;
+      try {
+        recorder = chosenMime
+          ? new MediaRecorder(stream, { mimeType: chosenMime })
+          : new MediaRecorder(stream);
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
 
       mediaRecorderRef.current = recorder;
       recordingSecRef.current = 0;
@@ -223,11 +253,29 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       recorder.onstop = () => {
         const finalDuration = Math.max(1, recordingSecRef.current);
         const action = recordActionRef.current;
-        const mimeType = recorder.mimeType || chosenMime || 'audio/webm';
-        const audioBlob = new Blob(chunksRef.current, { type: mimeType });
+        const rawMime = (recorder.mimeType || chosenMime || chunksRef.current[0]?.type || 'audio/webm')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        const normalizedMime =
+          rawMime === 'video/mp4' || rawMime === 'audio/x-m4a' || rawMime === 'audio/m4a'
+            ? 'audio/mp4'
+            : rawMime === 'video/webm'
+            ? 'audio/webm'
+            : rawMime === 'audio/x-wav' || rawMime === 'audio/wave'
+            ? 'audio/wav'
+            : rawMime === 'audio/oga' || rawMime === 'application/ogg'
+            ? 'audio/ogg'
+            : rawMime || 'audio/webm';
+        const audioBlob = new Blob(chunksRef.current, { type: normalizedMime });
+        chunksRef.current = [];
         stopStreamTracks();
 
-        if (action === 'cancel' || audioBlob.size === 0) {
+        if (action === 'cancel') {
+          return;
+        }
+        if (audioBlob.size < 100) {
+          setInputError('Áudio muito curto. Tente gravar por pelo menos 1 segundo.');
           return;
         }
 
@@ -235,12 +283,18 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         reader.onload = () => {
           const dataUrl = reader.result as string;
           const cleanBase64 = dataUrl.replace(/^data:[^,]*;base64,/, '').trim();
-          const ext = mimeType.includes('mp4') ? 'm4a' : mimeType.includes('ogg') ? 'ogg' : 'webm';
+          const ext = normalizedMime.includes('mp4')
+            ? 'm4a'
+            : normalizedMime.includes('ogg')
+            ? 'ogg'
+            : normalizedMime.includes('wav')
+            ? 'wav'
+            : 'webm';
           const audioAtt: Attachment = {
             id: 'att-aud-' + Date.now(),
             name: `Audio_${new Date().toLocaleTimeString().replace(/:/g, '-')}.${ext}`,
             type: 'audio',
-            mimeType: mimeType.split(';')[0],
+            mimeType: normalizedMime,
             size: audioBlob.size,
             durationSec: finalDuration,
             dataUrl,
@@ -259,14 +313,18 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           } else {
             cyberAudio.playClick();
             setAttachments((prev) => [...prev, audioAtt]);
+            void pretranscribeAudioAttachment(audioAtt.id, cleanBase64, normalizedMime);
           }
+        };
+        reader.onerror = () => {
+          setInputError('Não foi possível ler o áudio gravado. Tente novamente.');
         };
         reader.readAsDataURL(audioBlob);
       };
 
-      recorder.start(250);
+      // Record as a single clean container without timeslice so iOS/Android MP4 & WebM headers stay intact
+      recorder.start();
       setIsRecording(true);
-      cyberAudio.playVoice();
 
       timerRef.current = window.setInterval(() => {
         recordingSecRef.current += 1;
@@ -296,8 +354,18 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   const finishRecording = (mode: 'attach' | 'send' | 'cancel') => {
     recordActionRef.current = mode;
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        if (rec.state === 'recording' && typeof rec.requestData === 'function') {
+          rec.requestData();
+        }
+      } catch {}
+      try {
+        rec.stop();
+      } catch {
+        stopStreamTracks();
+      }
     } else {
       stopStreamTracks();
     }
@@ -307,6 +375,93 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const mins = Math.floor(sec / 60);
     const rem = sec % 60;
     return `${mins}:${rem.toString().padStart(2, '0')}`;
+  };
+
+  // Anticipatory background audio transcription so sending responds near-instantly
+  const pretranscribeAudioAttachment = async (
+    attId: string,
+    base64Data: string,
+    mimeType: string
+  ) => {
+    if (!base64Data || base64Data.length < 80) return;
+    const ctrl = new AbortController();
+    pretranscribeAbortMapRef.current.set(attId, ctrl);
+    setAttachments((prev) =>
+      prev.map((att) =>
+        att.id === attId
+          ? {
+              ...att,
+              parsedMeta: {
+                ...att.parsedMeta,
+                summary: 'Transcrevendo...',
+              },
+            }
+          : att
+      )
+    );
+    try {
+      const resp = await fetch('/api/audio/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ base64Data, mimeType }),
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const data = await resp.json();
+      if (ctrl.signal.aborted) return;
+      const transcript = String(data?.transcript || '').trim();
+      if (data?.status === 'ok' && transcript) {
+        setAttachments((prev) =>
+          prev.map((att) =>
+            att.id === attId
+              ? {
+                  ...att,
+                  textContent: transcript,
+                  parsedMeta: {
+                    ...att.parsedMeta,
+                    summary: 'Pronto para envio',
+                  },
+                }
+              : att
+          )
+        );
+      } else {
+        setAttachments((prev) =>
+          prev.map((att) =>
+            att.id === attId && att.parsedMeta?.summary === 'Transcrevendo...'
+              ? {
+                  ...att,
+                  parsedMeta: {
+                    ...att.parsedMeta,
+                    summary: undefined,
+                  },
+                }
+              : att
+          )
+        );
+      }
+    } catch {
+      if (ctrl.signal.aborted) return;
+      setAttachments((prev) =>
+        prev.map((att) =>
+          att.id === attId && att.parsedMeta?.summary === 'Transcrevendo...'
+            ? {
+                ...att,
+                parsedMeta: {
+                  ...att.parsedMeta,
+                  summary: undefined,
+                },
+              }
+            : att
+        )
+      );
+    } finally {
+      if (pretranscribeAbortMapRef.current.get(attId) === ctrl) {
+        pretranscribeAbortMapRef.current.delete(attId);
+      }
+    }
   };
 
   // Unified robust file processor supporting Images, PDFs, Audio, Text, Code, JSON, CSV, and generic files
@@ -369,6 +524,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           };
           cyberAudio.playClick();
           setAttachments((prev) => [...prev, newAttachment]);
+
+          if (isAudio) {
+            void pretranscribeAudioAttachment(attId, cleanBase64, mime);
+          }
 
           // Silently check uploaded/pasted images for QR codes on full original resolution first,
           // then compress heavy images (>180KB / >1600px) in the background for faster uploads
@@ -559,6 +718,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   const removeAttachment = (id: string) => {
     cyberAudio.playDelete();
+    const ctrl = pretranscribeAbortMapRef.current.get(id);
+    if (ctrl) {
+      try {
+        ctrl.abort();
+      } catch {}
+      pretranscribeAbortMapRef.current.delete(id);
+    }
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
@@ -840,8 +1006,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       ? `${att.parsedMeta.sheets.length} ${att.parsedMeta.sheets.length === 1 ? 'aba' : 'abas'}`
                       : att.parsedMeta?.words
                       ? `Lido · ${att.parsedMeta.words} pal.`
-                      : att.type === 'audio' && att.durationSec !== undefined
-                      ? `${formatTimer(att.durationSec)}`
+                      : att.type === 'audio'
+                      ? att.parsedMeta?.summary
+                        ? att.durationSec !== undefined
+                          ? `${formatTimer(att.durationSec)} · ${att.parsedMeta.summary}`
+                          : att.parsedMeta.summary
+                        : att.durationSec !== undefined
+                        ? `${formatTimer(att.durationSec)}`
+                        : att.size
+                        ? `${Math.max(1, Math.round(att.size / 1024))} KB`
+                        : 'Áudio'
                       : att.size
                       ? `${Math.max(1, Math.round(att.size / 1024))} KB`
                       : att.type}
@@ -993,8 +1167,23 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               ref={textareaRef}
               value={input}
               onChange={(e) => {
-                setInput(e.target.value);
+                const nextVal = e.target.value;
+                setInput(nextVal);
                 if (inputError) setInputError(null);
+                // Speculative pre-warm: keep model & search connections warm once user starts typing
+                const trimmedNext = nextVal.trim();
+                if (trimmedNext.length >= 3 && Date.now() - lastPrewarmAtRef.current >= 12_000) {
+                  if (prewarmTimerRef.current) window.clearTimeout(prewarmTimerRef.current);
+                  prewarmTimerRef.current = window.setTimeout(() => {
+                    if (Date.now() - lastPrewarmAtRef.current < 12_000) return;
+                    lastPrewarmAtRef.current = Date.now();
+                    void fetch('/api/chat/prewarm', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ text: trimmedNext.slice(0, 120), useSearch }),
+                    }).catch(() => {});
+                  }, 220);
+                }
               }}
               onFocus={() => {
                 onInputFocus?.();

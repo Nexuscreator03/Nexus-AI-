@@ -42,9 +42,9 @@ const urlCheckCache = new Map<
 >();
 const verificationCache = new Map<string, { expiresAt: number; report: VerificationReport }>();
 
-const URL_CACHE_TTL_MS = 10 * 60 * 1000;
-const VERIFY_CACHE_TTL_MS = 5 * 60 * 1000;
-const MAX_CACHE_SIZE = 200;
+const URL_CACHE_TTL_MS = 25 * 60 * 1000;
+const VERIFY_CACHE_TTL_MS = 12 * 60 * 1000;
+const MAX_CACHE_SIZE = 350;
 
 function pruneCache<T extends { expiresAt: number }>(map: Map<string, T>) {
   const now = Date.now();

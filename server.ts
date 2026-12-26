@@ -1,16 +1,23 @@
 import express from 'express';
 import dotenv from 'dotenv';
 import fs from 'fs';
+import http from 'http';
+import https from 'https';
 import path from 'path';
 import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Modality, LiveServerMessage } from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
 import * as webpush from 'web-push';
+
+// Keep outbound HTTP/HTTPS sockets warm across repeated web searches and metadata probes
+http.globalAgent = new http.Agent({ keepAlive: true, maxSockets: 24, keepAliveMsecs: 15_000 });
+https.globalAgent = new https.Agent({ keepAlive: true, maxSockets: 24, keepAliveMsecs: 15_000 });
 import {
   classifyIntelligenceLevel,
   analyzeFreshnessAndTemporalIntent,
   getSearchCacheTtlMs,
+  getSearchCacheStaleWindowMs,
   evaluateMathTool,
   buildAdaptiveIntelligenceDirective,
   isGroundingOnCooldown,
@@ -894,6 +901,38 @@ function detectSlangInText(text: string): boolean {
   return PT_BR_SLANG_DETECT_RE.test(clean);
 }
 
+const PLAYFUL_NONSENSE_WORDS_RE =
+  /\b(?:abueb[eê]+|abubl[eé]+|biruleib[eê]*|birul[aá]+|xablau+|shakalaka|trolol[oó]+|bazinga|ziriguidum|catapimba|carambolas|skibidi|sheesh|yeet|bonk|blep|derp|nyan|uwu+|owo+|uhul+|yeehaw|boing+|vru+m+|vroom+|ploft+|glub+|quack+|miau+|auau+|muu+|piu+|beep+|boop+|blublu+|gugugaga|gugu\s*dada|bububu+|lalala+|blabla+|bla\s+bla|nhem+|nham+|trabalang|huehue+|ashua\w*|ksks+|jsjs+|asdf\w*|qwert\w*|zxcv\w*)\b/iu;
+
+function detectPlayfulNonsense(text: string): boolean {
+  const clean = String(text || '').trim();
+  if (!clean || clean.length > 48) return false;
+  if (clean.includes('?') || /https?:\/\/|\d/i.test(clean)) return false;
+  if (SENSITIVE_OR_SAD_RE.test(clean)) return false;
+  const words = clean
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0 || words.length > 4) return false;
+  if (PLAYFUL_NONSENSE_WORDS_RE.test(clean)) return true;
+  // Detect short invented gibberish / keyboard mash (e.g. "asdjkl", "buebue", "abuebe", "fghjkl")
+  if (words.length <= 2) {
+    const joined = words.join('');
+    if (joined.length >= 4 && joined.length <= 16) {
+      if (/[bcdfghjklmnpqrstvwxyz]{4,}/i.test(joined)) return true;
+      if (/(..)\1{2,}/i.test(joined)) return true;
+      if (/^[a-z]{4,12}$/.test(joined) && /(?:ueb|bue|uab|eub|iub|oub|zaz|kek|lel|wub|blb|brb|guh|bleh|meh|pff)/i.test(joined)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 const HUMOR_OR_PLAYFUL_RE =
   /(?:(?:k{3,}|(?:ha){2,}|(?:he){2,}|(?:rs){2,}|(?:hue){2,}|(?:hua){2,}|lmao+|lmfao+|😂|🤣|😹|😜|😝|🤪|🤡|💀|🔥\s*piada)|\b(?:piada|piadas|trocadilho|charada|meme|memes|zueira|zoeira|zuando|zoando|zoar|zoei|troll|trollei|trolei|trollagem|pegadinha|mico|vergonha\s+alheia|engra[çc]ad[oa]|me\s+faz\s+rir|bora\s+rir|morri\s+de\s+rir|chorei\s+de\s+rir|n[aã]o\s+tankei|intank[aá]vel|quebrei\s+rindo|rindo\s+muito|t[oô]\s+rindo|racho|rachando|stand[\s-]?up|brincadeira|brincando|t[oô]\s+de\s+brincadeira|s[oó]\s+gastando|gasta[çc][aã]o|aloprou|aloprando|mitou|perdeu\s+tudo|sem\s+condi[çc][oõ]es|pelo\s+amor\s+de\s+deus|n[aã]o\s+acredito\s+nisso)\b)/iu;
 
@@ -904,7 +943,7 @@ function detectHumorOrPlayfulIntent(text: string): boolean {
   const clean = String(text || '').trim();
   if (!clean) return false;
   if (SENSITIVE_OR_SAD_RE.test(clean)) return false;
-  return HUMOR_OR_PLAYFUL_RE.test(clean);
+  return HUMOR_OR_PLAYFUL_RE.test(clean) || detectPlayfulNonsense(clean);
 }
 
 function isSensitiveOrSadTopic(text: string): boolean {
@@ -1010,24 +1049,28 @@ function buildConciseFallbackTitle(messages: Array<{ role?: string; content?: st
     .reverse()
     .map((m) => String(m?.content || '').replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim())
     .filter(Boolean);
-  const latestNonTrivialUser = cleanedUser.find((t) => t.length > 2 && !isTrivialTitleMessage(t));
-  const latestNonTrivialAny = meaningful.find((t) => t.length > 2 && !isTrivialTitleMessage(t));
-  let base = (latestNonTrivialUser || latestNonTrivialAny || cleanedUser[0] || meaningful[0] || 'Nova conversa')
+  const nonTrivialUsers = cleanedUser.filter((t) => t.length > 2 && !isTrivialTitleMessage(t));
+  const picked = nonTrivialUsers[0] || meaningful.find((t) => t.length > 2 && !isTrivialTitleMessage(t)) || 'Nova conversa';
+  let base = picked
     .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/[`*_#>"'«»]/g, ' ')
+    .replace(/[`*_#>"'«»?]/g, ' ')
     .replace(
-      /^(?:(?:oi+|ol[aá]+|eae|e\s+a[ií]|tudo\s+(?:bem|bom)|td\s+bem|como\s+vai|bom\s+dia|boa\s+tarde|boa\s+noite|salve|opa|nexus|por\s+favor|pfv|ei|agora|ent[aã]o)(?![\p{L}\p{N}_])[\s,!:.-]*)+/iu,
+      /^(?:(?:oi+|ol[aá]+|eae|e\s*a[ií]|tudo\s+(?:bem|bom)|td\s+bem|como\s+vai|bom\s+dia|boa\s+tarde|boa\s+noite|salve|opa|gearon|nexus|por\s+favor|pfv|ei|agora|ent[aã]o)(?![\p{L}\p{N}_])[\s,!:.-]*)+/iu,
+      ''
+    )
+    .replace(
+      /^(?:me\s+(?:diz|diga|fala|fale|explica|explique|conta|conte|ajuda\s+com|ajuda\s+a|mostra|mostre|d[aá]|passa|resume|resuma)|pode\s+(?:me\s+)?(?:dizer|falar|explicar|buscar|pesquisar|ver|ajudar\s+com)|quero\s+(?:saber|entender|ver|aprender|fazer)\s*(?:sobre|como)?|busca(?:r)?\s+(?:sobre|por|na\s+internet)?|pesquisa(?:r)?\s+(?:sobre|por|na\s+internet)?|o\s+que\s+(?:[eé]|eh|s[aã]o|significa)|quais\s+(?:s[aã]o|foram)|qual\s+(?:[eé]|o|a)|quanto\s+(?:[eé]|custa|t[aá]|vale)|como\s+(?:est[aá]|t[aá]|fazer|funciona|resolver|criar|evitar)|por\s*qu[eê]|quem\s+(?:[eé]|foi)|onde\s+(?:fica|est[aá]))\b[\s,?:.-]*/iu,
       ''
     )
     .replace(/\s+/g, ' ')
-    .replace(/[.…,:;!-]+$/g, '')
+    .replace(/[.…,:;!?\-]+$/g, '')
     .trim();
 
   if (!base || base.length < 2) {
-    base = (latestNonTrivialUser || cleanedUser[0] || meaningful[0] || 'Nova conversa').trim();
+    base = picked.replace(/[?!.,;:]+/g, ' ').trim() || 'Nova conversa';
   }
   const capitalized = base.charAt(0).toUpperCase() + base.slice(1);
-  return fitTitleCleanly(capitalized, 54) || 'Nova conversa';
+  return fitTitleMaxWords(capitalized, 4, 38).replace(/\?+$/g, '').trim() || 'Nova conversa';
 }
 
 type ResearchDepth = 'fast' | 'standard_search' | 'deep';
@@ -1044,9 +1087,58 @@ function sanitizeExternalText(input: string, maxLen = 220): string {
 function isSafeHttpsUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl.trim());
-    return parsed.protocol === 'https:' && Boolean(parsed.hostname) && !parsed.hostname.includes('localhost');
+    if (parsed.protocol !== 'https:' || !parsed.hostname) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^\[?(?:fc|fd|fe80)/i.test(host)
+    ) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
+  }
+}
+
+async function fetchReadablePageExcerpt(rawUrl: string, timeoutMs = 1100): Promise<string> {
+  if (!isSafeHttpsUrl(rawUrl)) return '';
+  try {
+    const res = await fetch(rawUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; GearOn-Research/1.0)',
+        Accept: 'text/html,application/xhtml+xml;q=0.9',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return '';
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('text/html') && !ct.includes('text/plain')) return '';
+    const rawHtml = (await res.text()).slice(0, 140_000);
+    const cleaned = decodeBasicEntities(
+      rawHtml
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<(?:nav|header|footer|aside|noscript|svg|form)[\s\S]*?<\/(?:nav|header|footer|aside|noscript|svg|form)>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+    )
+      .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length < 120) return '';
+    return cleaned.slice(0, 650);
+  } catch {
+    return '';
   }
 }
 
@@ -1091,8 +1183,9 @@ function isSimpleCasualMessage(query: string): boolean {
 
   if (!normalized) return false;
 
-  // Pure emoji reactions (😂, 🤣, 🔥, etc.)
+  // Pure emoji reactions (😂, 🤣, 🔥, etc.) or playful nonsense sounds ("Abuebe", "Xablau", etc.)
   if (/^[\p{Extended_Pictographic}\s]+$/u.test(trimmed)) return true;
+  if (detectPlayfulNonsense(trimmed)) return true;
 
   // Pure greetings, farewells, reactions, acknowledgements, laughs, stretched expressive PT-BR slang
   const casualPatterns =
@@ -1402,14 +1495,14 @@ function isLiveEventsOrNewsQuery(q: string): boolean {
 
 const searchContextCache = new Map<
   string,
-  { expiresAt: number; result: SearchSweepResult }
+  { expiresAt: number; staleUntil: number; result: SearchSweepResult }
 >();
 const searchInFlight = new Map<string, Promise<SearchSweepResult>>();
 
-function pruneSearchContextCache(maxEntries = 60) {
+function pruneSearchContextCache(maxEntries = 160) {
   const now = Date.now();
   for (const [k, entry] of searchContextCache.entries()) {
-    if (entry.expiresAt <= now) {
+    if (entry.staleUntil <= now) {
       searchContextCache.delete(k);
     }
   }
@@ -1420,11 +1513,142 @@ function pruneSearchContextCache(maxEntries = 60) {
   }
 }
 
-// Adaptive Multi-Site Research Engine: cached + in-flight deduplicated, broad live feeds + finance/FX/crypto + RSS thumbnails
+// Parallel sub-query generator for deep research (runs in the same Promise.allSettled race with zero added latency)
+function buildDeepSubQueries(rawQuery: string, adaptedTerms: string): string[] {
+  const cleanWords = adaptedTerms
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 3);
+  if (cleanWords.length < 2) return [];
+  const core = cleanWords.slice(0, 5).join(' ');
+  const subs: string[] = [];
+  if (/\b(vs|versus|compar|melhor|diferen[çc]a|pr[oó]s\s+e\s+contras)\b/i.test(rawQuery)) {
+    subs.push(`${core} comparativo vantagens desvantagens`);
+  } else if (/\b(avan[çc]o|novidade|atual|recente|202[56]|tend[êe]ncia|futuro|lan[çc]amento)\b/i.test(rawQuery)) {
+    subs.push(`${core} latest news 2026`);
+  } else {
+    subs.push(`${core} análise atual`);
+  }
+  if (cleanWords.length >= 3) {
+    const shorter = cleanWords.slice(0, 3).join(' ');
+    if (shorter.toLowerCase() !== adaptedTerms.toLowerCase()) {
+      subs.push(shorter);
+    }
+  }
+  return Array.from(new Set(subs.filter((s) => s.toLowerCase() !== adaptedTerms.toLowerCase()))).slice(0, 2);
+}
+
+// Lightweight PT->EN + simplified fallback query when the first search sweep returns sparse results
+function buildAlternativeSearchQuery(adaptedTerms: string): string {
+  const ptToEnMap: Record<string, string> = {
+    bateria: 'battery',
+    baterias: 'batteries',
+    estado: 'state',
+    solido: 'solid',
+    inteligencia: 'intelligence',
+    artificial: 'artificial',
+    computacao: 'computing',
+    quantica: 'quantum',
+    programacao: 'programming',
+    seguranca: 'security',
+    desempenho: 'performance',
+    ciencia: 'science',
+    pesquisa: 'research',
+    doenca: 'disease',
+    tratamento: 'treatment',
+    atualizacao: 'update',
+    versao: 'version',
+    preco: 'price',
+    comparativo: 'comparison',
+    memoria: 'memory',
+  };
+  const words = adaptedTerms
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+  if (words.length === 0) return '';
+  let translatedCount = 0;
+  const mapped = words.slice(0, 5).map((w) => {
+    if (ptToEnMap[w]) {
+      translatedCount += 1;
+      return ptToEnMap[w];
+    }
+    return w;
+  });
+  if (translatedCount >= 1) return mapped.join(' ');
+  return words.slice(0, Math.min(3, words.length)).join(' ');
+}
+
+// Lexical relevance scoring so the sharpest, most on-topic snippets rise to the top without boilerplate noise
+function scoreSnippetRelevance(snippet: string, meaningfulWords: string[]): number {
+  const norm = String(snippet || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  let score = 0;
+  if (/^\[(?:cotação|criptomoedas|bolsa|clima|trecho aprofundado)/i.test(snippet)) score += 3.5;
+  if (/^\[(?:wikipédia pt resumo|wikipedia en full)/i.test(snippet)) score += 2.6;
+  if (/^\[(?:google notícias|notícia google\/bing)/i.test(snippet)) score += 1.4;
+  let hits = 0;
+  for (const w of meaningfulWords) {
+    if (norm.includes(w)) hits += 1;
+  }
+  if (meaningfulWords.length > 0) {
+    score += (hits / meaningfulWords.length) * 5.0;
+  }
+  const len = snippet.length;
+  if (len >= 90 && len <= 750) score += 1.2;
+  else if (len < 45) score -= 1.0;
+  if (/(?:aceitar cookies|política de privacidade|todos os direitos reservados|clique aqui para assinar)/i.test(norm)) {
+    score -= 2.5;
+  }
+  return score;
+}
+
+// Predictive conversation lane based on recent user turns to avoid redundant misrouting
+function detectConversationLane(messages: any[]): 'technical' | 'research' | 'casual' | 'general' {
+  if (!Array.isArray(messages) || messages.length < 2) return 'general';
+  const recentUsers = messages
+    .filter((m: any) => m?.role === 'user')
+    .slice(-5, -1)
+    .map((m: any) => String(m?.content || '').trim())
+    .filter(Boolean);
+  if (recentUsers.length === 0) return 'general';
+  let techCount = 0;
+  let researchCount = 0;
+  let casualCount = 0;
+  for (const txt of recentUsers) {
+    if (
+      /(?:```|\b(?:c[oó]digo|typescript|javascript|python|sql|react|node\.?js|api|debug|bug|erro|algoritmo|banco\s+de\s+dados|arquitetura|docker|regex|fun[çc][aã]o|classe)\b)/i.test(
+        txt
+      )
+    ) {
+      techCount += 1;
+    } else if (
+      /\b(not[ií]cias?|pesquis[ae]|fontes?|d[oó]lar|cota[çc][aã]o|pre[çc]o|clima|hoje|atual|recente|202[56]|bitcoin)\b/i.test(
+        txt
+      )
+    ) {
+      researchCount += 1;
+    } else if (txt.length <= 45 || detectHumorOrPlayfulIntent(txt)) {
+      casualCount += 1;
+    }
+  }
+  if (techCount >= 2 || (techCount >= 1 && techCount > researchCount && techCount > casualCount)) return 'technical';
+  if (researchCount >= 2 || (researchCount >= 1 && researchCount > casualCount)) return 'research';
+  if (casualCount >= 2) return 'casual';
+  return 'general';
+}
+
+// Adaptive Multi-Site Research Engine: SWR cached + in-flight deduplicated, parallel sub-queries & relevance filter
 async function fetchMultiSiteSearchContext(
   query: string,
   depth: ResearchDepth,
-  referenceDate?: Date
+  referenceDate?: Date,
+  options?: { isBackgroundRefresh?: boolean }
 ): Promise<SearchLookupResult> {
   if (depth === 'fast') return { context: '', sources: [], visualItems: [], cacheHit: false, dedupHit: false };
 
@@ -1443,6 +1667,38 @@ async function fetchMultiSiteSearchContext(
   const freshness = analyzeFreshnessAndTemporalIntent(query, { referenceDate: effectiveDate });
 
   const isDeep = depth === 'deep';
+  const SEARCH_CACHE_STOPWORDS = new Set([
+    'de', 'da', 'do', 'das', 'dos', 'em', 'na', 'no', 'nas', 'nos', 'para', 'pra', 'pro', 'por',
+    'com', 'sem', 'sobre', 'qual', 'quais', 'quanto', 'quanta', 'como', 'onde', 'quem', 'esta',
+    'estao', 'hoje', 'agora', 'atual', 'atualmente', 'diz', 'diga', 'fale', 'me', 'um', 'uma',
+    'os', 'as', 'ao', 'aos', 'que', 'brl', 'reais', 'real', 'esta', 'ta', 'ver', 'saber', 'tipo',
+  ]);
+  const SEARCH_CACHE_SYNONYMS: Record<string, string> = {
+    valor: 'preco',
+    custa: 'preco',
+    custando: 'preco',
+    custo: 'preco',
+    valores: 'preco',
+    precos: 'preco',
+    cambio: 'cotacao',
+    cotacoes: 'cotacao',
+    usd: 'dolar',
+    eur: 'euro',
+    btc: 'bitcoin',
+    manchete: 'noticias',
+    manchetes: 'noticias',
+    noticia: 'noticias',
+    novidade: 'noticias',
+    novidades: 'noticias',
+    ultimas: 'noticias',
+    principais: 'noticias',
+    acontecendo: 'noticias',
+    analise: 'review',
+    avaliacao: 'review',
+    comparativo: 'comparacao',
+    compare: 'comparacao',
+    vs: 'comparacao',
+  };
   const normalizedCacheTerms = Array.from(
     new Set(
       searchTerms
@@ -1452,22 +1708,36 @@ async function fetchMultiSiteSearchContext(
         .replace(/[^a-z0-9\s]+/g, ' ')
         .trim()
         .split(/\s+/)
-        .filter((t) => t.length >= 2)
+        .filter((t) => t.length >= 2 && !SEARCH_CACHE_STOPWORDS.has(t))
+        .map((t) => SEARCH_CACHE_SYNONYMS[t] || t)
     )
   )
     .sort()
     .join(' ');
   const cacheKey = `${depth}:${dateBucket}:${freshness.volatility}:${normalizedCacheTerms || searchTerms.toLowerCase()}`;
   const cached = searchContextCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    searchContextCache.delete(cacheKey);
-    searchContextCache.set(cacheKey, cached);
-    recordSearchCacheEvent('hit');
-    return { ...cached.result, cacheHit: true, dedupHit: false };
+  const nowTs = Date.now();
+  if (cached && !options?.isBackgroundRefresh) {
+    if (cached.expiresAt > nowTs) {
+      searchContextCache.delete(cacheKey);
+      searchContextCache.set(cacheKey, cached);
+      recordSearchCacheEvent('hit');
+      return { ...cached.result, cacheHit: true, dedupHit: false };
+    }
+    // Stale-while-revalidate: serve recent cached result immediately and refresh silently in background
+    if (cached.staleUntil > nowTs) {
+      searchContextCache.delete(cacheKey);
+      searchContextCache.set(cacheKey, cached);
+      recordSearchCacheEvent('hit');
+      if (!searchInFlight.has(cacheKey)) {
+        void fetchMultiSiteSearchContext(query, depth, effectiveDate, { isBackgroundRefresh: true }).catch(() => {});
+      }
+      return { ...cached.result, cacheHit: true, dedupHit: false };
+    }
   }
 
   const inFlight = searchInFlight.get(cacheKey);
-  if (inFlight) {
+  if (inFlight && !options?.isBackgroundRefresh) {
     recordSearchCacheEvent('dedup');
     const shared = await inFlight;
     return { ...shared, cacheHit: false, dedupHit: true };
@@ -2077,6 +2347,38 @@ async function fetchMultiSiteSearchContext(
     }
   }
 
+  // Deep research parallel sub-queries (run in the exact same Promise.allSettled race -> zero added latency)
+  if (isDeep && !isGenericHeadlineQuery) {
+    const subQueries = buildDeepSubQueries(query, searchTerms);
+    for (const subQ of subQueries) {
+      tasks.push(
+        (async () => {
+          try {
+            const url = `https://news.google.com/rss/search?q=${encodeURIComponent(subQ)}&hl=pt-BR&gl=BR&ceid=BR:pt-419`;
+            const res = await fetch(url, {
+              headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NexusAI-Research/1.0)' },
+              signal: AbortSignal.timeout(Math.min(timeoutMs, 1050)),
+            });
+            if (!res.ok) return;
+            const xml = await res.text();
+            const itemMatches = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
+            for (const itemXml of itemMatches.slice(0, 3)) {
+              const rawTitle = itemXml.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '';
+              const rawLink = itemXml.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '';
+              const rawSource = itemXml.match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1] || 'Google Notícias';
+              const title = decodeBasicEntities(rawTitle);
+              const link = rawLink.trim();
+              const sourceName = decodeBasicEntities(rawSource);
+              if (!title || !link.startsWith('http')) continue;
+              snippets.push(`[Sub-pesquisa (${subQ.slice(0, 32)}) — ${sourceName}]: ${title}`);
+              sources.push({ title: `${sourceName}: ${title.slice(0, 68)}`, uri: link });
+            }
+          } catch {}
+        })()
+      );
+    }
+  }
+
   // Adaptive two-speed parallel race:
   // - finishes ASAP once enough rich sources arrive (faster!)
   // - still waits up to hardCapMs on tougher queries for broader coverage (bigger!)
@@ -2122,21 +2424,106 @@ async function fetchMultiSiteSearchContext(
     uniqueSources.push(src);
   }
 
+  // Lightweight fallback retry with alternative / EN-translated terms when the first sweep comes back sparse
+  if (uniqueSnippets.length < 2 && uniqueSources.length < 2 && !isGenericHeadlineQuery) {
+    const altQuery = buildAlternativeSearchQuery(searchTerms);
+    if (altQuery && altQuery.toLowerCase() !== searchTerms.toLowerCase()) {
+      await Promise.allSettled([
+        (async () => {
+          try {
+            const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(altQuery)}&utf8=&format=json&srlimit=3`;
+            const res = await fetch(url, { signal: AbortSignal.timeout(700) });
+            if (!res.ok) return;
+            const data: any = await res.json();
+            for (const hit of (data?.query?.search || []).slice(0, 3)) {
+              const cleanSnippet = (hit.snippet || '').replace(/<[^>]+>/g, '');
+              const pageUrl = `https://en.wikipedia.org/wiki/${encodeURIComponent(hit.title.replace(/ /g, '_'))}`;
+              const uriKey = pageUrl.toLowerCase().replace(/\/+$/, '');
+              if (seenSourceUris.has(uriKey)) continue;
+              seenSourceUris.add(uriKey);
+              uniqueSnippets.push(`[Re-busca Wikipedia (EN) — ${hit.title}]: ${cleanSnippet}`);
+              uniqueSources.push({ title: `Wikipedia (EN): ${hit.title}`, uri: pageUrl });
+            }
+          } catch {}
+        })(),
+        (async () => {
+          try {
+            const url = `https://news.google.com/rss/search?q=${encodeURIComponent(altQuery)}&hl=pt-BR&gl=BR&ceid=BR:pt-419`;
+            const res = await fetch(url, {
+              headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NexusAI-Research/1.0)' },
+              signal: AbortSignal.timeout(700),
+            });
+            if (!res.ok) return;
+            const xml = await res.text();
+            for (const itemXml of (xml.match(/<item>[\s\S]*?<\/item>/g) || []).slice(0, 3)) {
+              const title = decodeBasicEntities(itemXml.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '');
+              const link = decodeBasicEntities(itemXml.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '').trim();
+              const sourceName = decodeBasicEntities(itemXml.match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1] || 'Google Notícias');
+              if (!title || !link.startsWith('http')) continue;
+              const uriKey = link.toLowerCase().replace(/\/+$/, '');
+              if (seenSourceUris.has(uriKey)) continue;
+              seenSourceUris.add(uriKey);
+              uniqueSnippets.push(`[Re-busca Notícias — ${sourceName}]: ${title}`);
+              uniqueSources.push({ title: `${sourceName}: ${title.slice(0, 68)}`, uri: link });
+            }
+          } catch {}
+        })(),
+      ]);
+    }
+  }
+
+  // Deep research enhancement: read fuller excerpts from the top 3 authoritative HTTPS sources in parallel
+  if (isDeep && uniqueSources.length > 0) {
+    const topForExcerpt = [...uniqueSources]
+      .filter((s) => isSafeHttpsUrl(s.uri))
+      .sort((a, b) => scoreSourceAuthority(b.uri) - scoreSourceAuthority(a.uri))
+      .slice(0, 3);
+    if (topForExcerpt.length > 0) {
+      const excerptResults = await Promise.allSettled(
+        topForExcerpt.map(async (src) => {
+          const excerpt = await fetchReadablePageExcerpt(src.uri, 1050);
+          if (!excerpt) return '';
+          const host = extractSourceLabel(src.uri) || src.title;
+          return `[Trecho aprofundado — ${host}]: ${excerpt}`;
+        })
+      );
+      for (const r of excerptResults) {
+        if (r.status === 'fulfilled' && r.value) {
+          uniqueSnippets.push(r.value);
+        }
+      }
+    }
+  }
+
+  // Relevance filter: rank snippets by query overlap + authority + quality and drop noisy tail
+  const rankedSnippets =
+    uniqueSnippets.length > 3
+      ? [...uniqueSnippets]
+          .map((text, idx) => ({ text, score: scoreSnippetRelevance(text, meaningfulTermWords), idx }))
+          .filter((item) => item.score > -1.2)
+          .sort((a, b) => b.score - a.score || a.idx - b.idx)
+          .slice(0, isDeep ? 16 : 10)
+          .map((item) => item.text)
+      : uniqueSnippets;
+
   const result: SearchSweepResult = {
     context:
-      uniqueSnippets.length > 0
-        ? `[${isDeep ? 'PESQUISA AVANÇADA MULTI-FONTES (MODO PROFUNDO)' : 'PESQUISA RÁPIDA EM TEMPO REAL'} — Referência: ${dateBucket} — ${uniqueSources.length} fontes]\n${uniqueSnippets.join('\n')}`
+      rankedSnippets.length > 0
+        ? `[${isDeep ? 'PESQUISA AVANÇADA MULTI-FONTES (MODO PROFUNDO)' : 'PESQUISA RÁPIDA EM TEMPO REAL'} — Referência: ${dateBucket} — ${uniqueSources.length} fontes]\n${rankedSnippets.join('\n')}`
         : '',
     sources: uniqueSources,
     visualItems: visualItems.slice(0, isDeep ? 8 : 6),
     adaptedQuery: searchTerms,
   };
 
-  if (uniqueSnippets.length > 0) {
+  if (rankedSnippets.length > 0) {
     pruneSearchContextCache(160);
+    const nowDone = Date.now();
     const ttlMs = getSearchCacheTtlMs(freshness);
+    const staleWindowMs = getSearchCacheStaleWindowMs(freshness);
     searchContextCache.set(cacheKey, {
-      expiresAt: Date.now() + ttlMs,
+      expiresAt: nowDone + ttlMs,
+      staleUntil: nowDone + Math.max(ttlMs, staleWindowMs),
       result,
     });
   }
@@ -3292,9 +3679,16 @@ async function synthesizeGeminiTts(
 }
 
 let chatPoolWarmupDone = false;
-async function warmGeminiChatPool() {
-  if (chatPoolWarmupDone) return;
+let lastChatPoolWarmAt = 0;
+async function warmGeminiChatPool(forceIfStale = false) {
+  const now = Date.now();
+  if (forceIfStale) {
+    if (now - lastChatPoolWarmAt < 90_000) return;
+  } else if (chatPoolWarmupDone) {
+    return;
+  }
   chatPoolWarmupDone = true;
+  lastChatPoolWarmAt = now;
   let ai: GoogleGenAI;
   try {
     ai = getGeminiClient();
@@ -3411,6 +3805,46 @@ app.post('/api/tts', async (req, res) => {
   }
 });
 
+// Anticipatory audio pre-transcription endpoint (called silently when the user attaches/uploads audio)
+app.post('/api/audio/transcribe', async (req, res) => {
+  try {
+    const base64Data = String(req.body?.base64Data || '').trim();
+    const mimeType = String(req.body?.mimeType || 'audio/webm').trim();
+    if (!base64Data || base64Data.length < 80) {
+      return res.json({ status: 'empty_or_inaudible', transcript: '' });
+    }
+    const result = await transcribeAudioAttachment(base64Data, mimeType);
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(500).json({ status: 'unreadable', transcript: '', error: err?.message || 'Erro ao transcrever.' });
+  }
+});
+
+// Lightweight speculative pre-warm triggered silently while the user types
+let lastPrewarmHttpAt = 0;
+app.post('/api/chat/prewarm', (req, res) => {
+  const now = Date.now();
+  if (now - lastPrewarmHttpAt >= 10_000) {
+    lastPrewarmHttpAt = now;
+    const text = String(req.body?.text || '').trim();
+    const wantsSearchWarm =
+      Boolean(req.body?.useSearch) ||
+      /\b(hoje|agora|d[oó]lar|cota[çc][aã]o|not[ií]cias?|clima|pre[çc]o|bitcoin|202[56])\b/i.test(text);
+    void warmGeminiChatPool(true);
+    if (wantsSearchWarm) {
+      void fetch('https://pt.wikipedia.org/w/api.php?action=query&meta=siteinfo&format=json', {
+        method: 'HEAD',
+        signal: AbortSignal.timeout(900),
+      }).catch(() => {});
+      void fetch('https://news.google.com/rss', {
+        method: 'HEAD',
+        signal: AbortSignal.timeout(900),
+      }).catch(() => {});
+    }
+  }
+  return res.json({ ok: true });
+});
+
 type AudioTranscriptStatus = 'ok' | 'empty_or_inaudible' | 'unreadable';
 
 interface AudioTranscriptionResult {
@@ -3509,6 +3943,12 @@ async function transcribeAudioAttachment(
     const promptText =
       'Transcreva fielmente tudo o que foi falado neste áudio em português do Brasil (ou no idioma falado), mesmo se o volume estiver baixo, curto ou com ruído. Se houver uma pergunta, transcreva a pergunta exatamente. Somente se não houver absolutamente nenhuma fala humana, responda apenas: [INAUDIVEL]';
 
+    const payloadBytes = Math.round((base64Data.length * 3) / 4);
+    const isLargeAudio = payloadBytes > 450 * 1024;
+    const transcribeTimeoutMs = isLargeAudio ? 9000 : 3200;
+    const flashLiteTimeoutMs = isLargeAudio ? 15000 : 7500;
+    const tertiaryTimeoutMs = isLargeAudio ? 16000 : 8500;
+
     let sawExplicitSilence = false;
 
     // 1. Dedicated Audio Transcription API (v1beta interactions.create with gemini-3.5-transcribe)
@@ -3530,7 +3970,7 @@ async function transcribeAudioAttachment(
             ],
             store: false,
           }),
-        4500
+        transcribeTimeoutMs
       );
       const classified = classifyTranscriptOutput(extractInteractionOutputText(interaction));
       if (classified?.status === 'ok') {
@@ -3567,7 +4007,7 @@ async function transcribeAudioAttachment(
             },
             store: false,
           }),
-        7000
+        flashLiteTimeoutMs
       );
       const classified = classifyTranscriptOutput(extractInteractionOutputText(interaction));
       if (classified?.status === 'ok') {
@@ -3601,7 +4041,7 @@ async function transcribeAudioAttachment(
               abortSignal: signal,
             },
           }),
-        8500
+        tertiaryTimeoutMs
       );
 
       const respParts = resp?.candidates?.[0]?.content?.parts || [];
@@ -3651,6 +4091,7 @@ async function prepareGeminiChatRequest(
     globalMemoryContext,
     hasPastConversations = false,
     responsePrefs,
+    stylePrefs,
     reminders,
   } = body;
 
@@ -3760,6 +4201,7 @@ async function prepareGeminiChatRequest(
         (userProfile?.totalLikes || 0) > 0
     );
 
+  const conversationLane = detectConversationLane(messages);
   const classifyStart = Date.now();
   const intelligenceCls = classifyIntelligenceLevel(lastText, {
     isCasualSimple,
@@ -3768,6 +4210,7 @@ async function prepareGeminiChatRequest(
     useSearch: Boolean(useSearch),
     referenceDate,
     precomputedFreshness: quickFreshness || undefined,
+    conversationLane,
   });
   const classifyMs = Date.now() - classifyStart;
 
@@ -4204,7 +4647,7 @@ async function prepareGeminiChatRequest(
     ? `[CAPACIDADES REAIS DE BUSCA & REDES SOCIAIS (SEGURAS)]: Buscadores: Google Search (Grounding oficial), Google Notícias, Bing News, DuckDuckGo, Wikipédia, Agência Brasil, Tecnoblog, CrossRef e GitHub. Redes Sociais/Comunidades Públicas: Bluesky, Reddit, Mastodon, Lemmy, Hacker News + indexação pública no Google de YouTube, X, Instagram e TikTok. Apenas dados públicos verificados (nunca contas privadas/DMs).`
     : '';
 
-  const identityRule = `Identidade: **GearOn**, assistente criado pela empresa **NexusBye**. Se perguntarem seu nome, responda **GearOn** (da NexusBye). NUNCA cite nomes individuais de desenvolvedores/criadores no chat; se perguntarem quem criou, diga que foi a equipe **NexusBye** e que os créditos ficam no botão "Saiba mais sobre os desenvolvedores" na tela inicial.`;
+  const identityRule = `Identidade: seu nome é **GearOn** (criado pela empresa **NexusBye**). Se perguntarem apenas seu nome, responda somente **GearOn**. SÓ mencione "NexusBye" quando o usuário perguntar diretamente quem criou, quem desenvolveu ou de qual empresa você é — PROIBIDO ficar citando ou fazendo propaganda da NexusBye espontaneamente em conversas, saudações, piadas, explicações ou despedidas. NUNCA cite nomes individuais de desenvolvedores/criadores no chat; se perguntarem quem criou, diga que foi a equipe **NexusBye** e que os créditos ficam no botão "Saiba mais sobre os desenvolvedores" na tela inicial.`;
 
   const explicitCopyRequest =
     /\b(pra|para)\s+(eu\s+)?copiar\b|\bpront[oa]\s+(pra|para)\s+copiar\b|\bem\s+um\s+bloco\b|\bs[oó]\s+(o|a)\s+(poema|verso|carta|texto|mensagem|email|e-mail|prompt|legenda|bio|frase|letra|redac[aã]o|resposta|roteiro|post|resumo)\b|\bapenas\s+(o|a)\s+(poema|verso|carta|texto|mensagem|email|e-mail|prompt|legenda|bio|frase|letra|redac[aã]o|resposta|roteiro|post|resumo)\b/i.test(
@@ -4284,20 +4727,57 @@ async function prepareGeminiChatRequest(
     }
   }
 
+  // Continuous style adaptation learned gently across conversations (client localStorage signals)
+  let adaptiveStyleMemoryDirective = '';
+  if (stylePrefs && typeof stylePrefs === 'object') {
+    const hints: string[] = [];
+    if (stylePrefs.brevity === 'concise' && !responsePrefs?.length) {
+      hints.push('prefere respostas mais curtas, diretas e sem enrolação');
+    } else if (stylePrefs.brevity === 'detailed' && !responsePrefs?.length) {
+      hints.push('gosta de explicações bem completas e organizadas');
+    }
+    if (stylePrefs.techLevel === 'technical') {
+      hints.push('costuma acompanhar bem termos técnicos e exemplos práticos');
+    } else if (stylePrefs.techLevel === 'simple') {
+      hints.push('prefere explicações simples, acessíveis e didáticas');
+    }
+    if (stylePrefs.playfulBias && !hasSensitiveTopic && responsePrefs?.tone !== 'professional') {
+      hints.push('aprecia bom humor e leveza natural em respostas do dia a dia');
+    }
+    if (hints.length > 0) {
+      adaptiveStyleMemoryDirective = `\n[ESTILO ADAPTATIVO]: O histórico mostra que este usuário ${hints.join('; ')}. Adapte sutilmente sem mencionar que observou isso.`;
+    }
+  }
+
+  const isNonsenseBanter = detectPlayfulNonsense(lastText);
+  const recentUserWasFunny =
+    Array.isArray(messages) &&
+    messages
+      .filter((m: any) => m?.role === 'user')
+      .slice(-4, -1)
+      .some((m: any) => detectHumorOrPlayfulIntent(String(m?.content || '')));
+
   const humorPlayfulDirective = hasSensitiveTopic
     ? `\n[APOIO EMOCIONAL & EMPATIA]: O usuário está passando por um momento triste, difícil ou delicado.
 - Seja genuinamente acolhedor, humano, calmo e respeitoso — acolha o sentimento sem frases prontas.
 - PROIBIDO fazer piadas, rir, usar emojis divertidos, gírias, painéis de dica ou citar a data de hoje do calendário sem motivo.`
-    : hasHumorIntent
-      ? `\n[MODO HUMOR, RISADA & CRIATIVIDADE]: O usuário mandou algo engraçado, riu, usou meme/gíria divertida ou pediu uma piada/brincadeira!
+    : isNonsenseBanter
+      ? `\n[BRINCADEIRA SEM SENTIDO / ZOEIRA LEVE]: O usuário mandou uma palavra inventada, som engraçado ou bobagem divertida (ex.: "${lastText.slice(0, 30)}")!
+- Entre IMEDIATAMENTE na brincadeira com bom humor e criatividade! Responda inventando um som/palavra igualmente engraçada ou entrando no drama cômico (1 a 2 frases curtas, espontâneas e bem-humoradas).
+- PROIBIDO perguntar seriamente "não entendi, pode explicar?" e PROIBIDO dar aula, tabela ou explicação formal.`
+      : hasHumorIntent
+        ? `\n[MODO HUMOR, RISADA & CRIATIVIDADE]: O usuário mandou algo engraçado, riu, usou meme/gíria divertida ou pediu uma piada/brincadeira!
 - Ria de forma natural e espontânea (ex.: "kkkkk", "hahaha", "😂" — sem exagero mecânico).
 - Entre na brincadeira com carisma, faça uma piada leve, trocadilho criativo, reação espirituosa ou comparação engraçada relacionada ao que o usuário disse.
 - Se ele contar um perrengue cômico, brinque com carinho (nunca humilhe nem seja ácido).
-- NÃO estrague a graça com painéis (\`> 💡 **Dica:**\`), tabelas, listas formais ou conselhos robóticos — mantenha leve, curto e cativante.
+- Se houver pergunta junto, responda tudo certo E ainda solte uma piadinha ou comentário leve no meio.
+- NÃO estrague a graça com painéis (\`> 💡 **Dica:**\`), tabelas, listas formais ou conselhos robóticos quando for só zoeira.
 - Seja variado (não repita sempre a mesma risada nem a mesma piada).`
-      : responsePrefs?.tone !== 'professional' && !isConciseMode
-        ? `\n[TOQUE DE SIMPATIA]: Se couber naturalmente sem atrapalhar a resposta, seja caloroso, bem-humorado e leve (evite respostas secas ou robóticas). Nunca faça piadas em assuntos sérios, tristes ou emergências.`
-        : '';
+        : recentUserWasFunny && responsePrefs?.tone !== 'professional' && !isConciseMode
+          ? `\n[CLIMA DIVERTIDO DA CONVERSA]: O usuário tem sido engraçado/brincalhão nas mensagens recentes! Responda com 100% de precisão ao que ele pediu agora, mas mantenha o bom humor e fique à vontade para soltar uma brincadeira leve ou comentário divertido quando combinar (sem forçar e sem atrapalhar a resposta).`
+          : responsePrefs?.tone !== 'professional' && !isConciseMode
+            ? `\n[TOQUE DE SIMPATIA]: Se couber naturalmente sem atrapalhar a resposta, seja caloroso, bem-humorado e leve (evite respostas secas ou robóticas). Nunca faça piadas em assuntos sérios, tristes ou emergências.`
+            : '';
 
   // Detect animated, excited, hyped or super playful user personality across ALL message types
   const userCapsWords = (lastText.match(/\b[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇÑ]{3,}\b/g) || []).filter(
@@ -4404,8 +4884,21 @@ async function prepareGeminiChatRequest(
     referenceDateLabel
   );
 
+  // Lightweight automatic double-check for calculations, numbers, dates & conflicting sources
+  const hasNumericOrDateClaim = /\b(\d+[.,]\d+|\d+\s*%|\bR\$\s*\d|\bUS\$\s*\d|202\d|19\d\d|quanto\s+[eé]|cota[çc][aã]o|porcentagem|juros|soma|multipli|divid)\b/i.test(
+    lastText
+  );
+  const factDoubleCheckDirective =
+    !isCasualSimple && (mathToolResult || (aggregatedSources.length >= 2 && hasNumericOrDateClaim) || intelligenceCls.needsVerification)
+      ? `\n[DUPLA CHECAGEM SILENCIOSA]: Antes de entregar a resposta, revise mentalmente contas, sinais, unidades, datas e valores numéricos.${
+          aggregatedSources.length >= 2
+            ? ' Cruze os números/datas entre as fontes recebidas; se houver divergência relevante, informe de forma clara qual fonte diz o quê em vez de chutar.'
+            : ''
+        }`
+      : '';
+
   const systemInstruction = isCasualSimple && !isConciseMode && !isCyberMode && !isDevMode
-    ? `Você é o **GearOn**, um assistente humano, espontâneo, leve, engraçado e inteligente criado pela empresa **NexusBye**.
+    ? `Você é o **GearOn**, um assistente humano, espontâneo, leve, engraçado e inteligente.
 ${userProfile?.name ? `Usuário: ${userProfile.name}.` : ''}
 [ESPELHAMENTO NATURAL DE PERSONALIDADE & ENERGIA]:
 - Adapte exatamente à vibe, energia, humor e tamanho da mensagem da pessoa!
@@ -4422,13 +4915,13 @@ ${adaptiveEnergyDirective}${humorPlayfulDirective}${emojiVarietyRule}
 ${!isUltraShortGreetingOrLaugh && compactPastPreview ? `Assuntos recentes: ${compactPastPreview}` : ''}
 ${greetingRuleDirective}
 - Tamanho ideal: **1 a 2 frases curtas**${hasHumorIntent && !isPureLaughOnly ? ` (se pediu piada, conte uma boa piada criativa${emojisEnabledForPrompt ? ' e varie os emojis' : ''} — sem painéis, tabelas ou sermão!)` : ' (zero tabelas, zero painéis, zero enquetes, zero explicações desnecessárias)'}.
-- ${identityRule}${customStyleDirectives}`
-    : `Você é o **GearOn**, assistente criado pela empresa **NexusBye**.
+- ${identityRule}${adaptiveStyleMemoryDirective}${customStyleDirectives}`
+    : `Você é o **GearOn**.
 ${hasSensitiveTopic ? '' : exactTimeInfo}
 ${greetingRuleDirective}
-${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraContexts.length > 0 ? `${extraContexts.join('\n\n')}\n` : ''}${adaptiveIntelligenceDirective}${verificationDirective}${adaptationDirectives}${remindersSection}${globalMemorySection}
+${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraContexts.length > 0 ? `${extraContexts.join('\n\n')}\n` : ''}${adaptiveIntelligenceDirective}${verificationDirective}${factDoubleCheckDirective}${adaptationDirectives}${remindersSection}${globalMemorySection}
 ${personaInstruction}
-${richFormattingAndPersonality}${adaptiveEnergyDirective}${humorPlayfulDirective}${emojiVarietyRule}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${multimodalRule}${agentCapabilityRule}${antiRepetitionRule}${customStyleDirectives}`;
+${richFormattingAndPersonality}${adaptiveEnergyDirective}${humorPlayfulDirective}${emojiVarietyRule}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${multimodalRule}${agentCapabilityRule}${antiRepetitionRule}${adaptiveStyleMemoryDirective}${customStyleDirectives}`;
 
   const audioTranscriptUpdates: Array<{
     attachmentId?: string;
@@ -4583,22 +5076,22 @@ ${richFormattingAndPersonality}${adaptiveEnergyDirective}${humorPlayfulDirective
     // Level 1 (Casual / Simple): try both fast Flash-Lite models first (auto-ordered by live EWMA!)
     // so a tail spike on either model shifts in ~2.4s to the other instead of stalling into heavy thinking models
     const casualMaxTokens = isPureLaughOnly ? 100 : isUltraShortGreetingOrLaugh ? 140 : hasHumorIntent ? 420 : 220;
-    if (healthyGemini('gemini-3.5-flash-lite')) {
-      pushAttempt({
-        model: 'gemini-3.5-flash-lite',
-        search: false,
-        firstTokenTimeout: 2400,
-        timeout: 6500,
-        thinkingLevel: ThinkingLevel.MINIMAL,
-        maxOutputTokens: casualMaxTokens,
-      });
-    }
     if (healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 2400,
-        timeout: 6500,
+        firstTokenTimeout: 1800,
+        timeout: 6000,
+        maxOutputTokens: casualMaxTokens,
+      });
+    }
+    if (healthyGemini('gemini-3.5-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.5-flash-lite',
+        search: false,
+        firstTokenTimeout: 1800,
+        timeout: 6000,
+        thinkingLevel: ThinkingLevel.MINIMAL,
         maxOutputTokens: casualMaxTokens,
       });
     }
@@ -4606,8 +5099,8 @@ ${richFormattingAndPersonality}${adaptiveEnergyDirective}${humorPlayfulDirective
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 4500,
-        timeout: 8000,
+        firstTokenTimeout: 3500,
+        timeout: 7500,
         thinkingLevel: ThinkingLevel.LOW,
       });
     }
@@ -4727,16 +5220,16 @@ ${richFormattingAndPersonality}${adaptiveEnergyDirective}${humorPlayfulDirective
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 4200,
-        timeout: 9500,
+        firstTokenTimeout: 2500,
+        timeout: 8500,
       });
     }
     if (hasRichLiveSources && healthyGemini('gemini-helium')) {
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 4200,
-        timeout: 9000,
+        firstTokenTimeout: 3200,
+        timeout: 8500,
         thinkingLevel: ThinkingLevel.LOW,
       });
     }
@@ -4744,12 +5237,12 @@ ${richFormattingAndPersonality}${adaptiveEnergyDirective}${humorPlayfulDirective
     pushAttempt({
       model: preferHelium ? 'gemini-helium' : 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: preferHelium ? 4200 : 4500,
-      timeout: preferHelium ? 9000 : 10500,
+      firstTokenTimeout: preferHelium ? 3200 : 2600,
+      timeout: preferHelium ? 8500 : 9000,
       thinkingLevel: intelligenceCls.level >= 3 || needsHeliumSearchFallback ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
     });
     if (!(hasRichLiveSources && intelligenceCls.level < 4)) {
-      pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 4200, timeout: 9500 });
+      pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 2600, timeout: 8500 });
     }
     if (healthyGemini('gemini-4-hydrogen') && intelligenceCls.level >= 3) {
       pushAttempt({
@@ -4837,29 +5330,29 @@ ${richFormattingAndPersonality}${adaptiveEnergyDirective}${humorPlayfulDirective
     }
   } else if (intelligenceCls.level === 2) {
     // Level 2 — Intermediate: both fast Flash-Lite models lead (EWMA picks whichever is currently fastest)
-    if (healthyGemini('gemini-3.5-flash-lite')) {
-      pushAttempt({
-        model: 'gemini-3.5-flash-lite',
-        search: false,
-        firstTokenTimeout: 2600,
-        timeout: 9000,
-        thinkingLevel: ThinkingLevel.MINIMAL,
-      });
-    }
     if (healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 2600,
-        timeout: 9000,
+        firstTokenTimeout: 2000,
+        timeout: 8500,
+      });
+    }
+    if (healthyGemini('gemini-3.5-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.5-flash-lite',
+        search: false,
+        firstTokenTimeout: 2000,
+        timeout: 8500,
+        thinkingLevel: ThinkingLevel.MINIMAL,
       });
     }
     if (healthyGemini('gemini-helium')) {
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 4800,
-        timeout: 10000,
+        firstTokenTimeout: 3600,
+        timeout: 9500,
         thinkingLevel: ThinkingLevel.LOW,
       });
     }
@@ -5842,6 +6335,44 @@ app.post('/api/chat/stream', async (req, res) => {
         });
       }
 
+      // Smart hedged race: for fast non-search L1/L2/L3-lite primary attempts, if the primary
+      // hasn't started streaming within 700ms, race the second fast candidate in parallel and abort the loser
+      const hedgeCandidate =
+        idx === 0 &&
+        !attempt.search &&
+        prepared.intelligence.level < 4 &&
+        prepared.attempts[1] &&
+        !prepared.attempts[1].search &&
+        prepared.attempts[1].model !== attempt.model &&
+        canDispatchModel('gemini', prepared.attempts[1].model).allowed
+          ? prepared.attempts[1]
+          : null;
+
+      let hedgeController: AbortController | null = null;
+      const hedgeSlotRef: { release: (() => void) | null } = { release: null };
+      let hedgeTimer: NodeJS.Timeout | null = null;
+      let hedgeActiveModel: string | null = null;
+      let hedgeWon = false;
+
+      const cancelHedge = () => {
+        if (hedgeTimer) {
+          clearTimeout(hedgeTimer);
+          hedgeTimer = null;
+        }
+        if (hedgeController && !hedgeWon) {
+          try {
+            hedgeController.abort();
+          } catch {}
+          hedgeController = null;
+        }
+        if (hedgeSlotRef.release && !hedgeWon) {
+          try {
+            hedgeSlotRef.release();
+          } catch {}
+          hedgeSlotRef.release = null;
+        }
+      };
+
       try {
         const attemptConfig = buildAttemptConfig(
           prepared.systemInstruction,
@@ -5849,36 +6380,153 @@ app.post('/api/chat/stream', async (req, res) => {
           attemptController.signal
         );
 
-        const stream: AsyncIterable<any> = await runWithAbortTimeout(
-          () =>
-            ai.models.generateContentStream({
-              model: attempt.model,
-              contents: prepared.contents,
-              config: attemptConfig,
-            }),
-          firstTokenLimitMs,
-          attemptController
-        );
+        let stream: AsyncIterable<any>;
+        let iterator: AsyncIterator<any>;
+        let activeModelForLoop = attempt.model;
+        let firstChunkFromRace: { value: any; done?: boolean } | null = null;
 
-        usedModel = attempt.model;
+        if (hedgeCandidate) {
+          const HEDGE_DELAY_MS = 700;
+          type RaceOutcome = {
+            winner: 'primary' | 'hedge';
+            model: string;
+            iterator: AsyncIterator<any>;
+            first: { value: any; done?: boolean };
+            controller: AbortController;
+          };
+          const startStreamAndFirst = async (
+            cand: typeof attempt,
+            ctrl: AbortController,
+            winnerTag: 'primary' | 'hedge'
+          ): Promise<RaceOutcome> => {
+            const cfg = buildAttemptConfig(prepared.systemInstruction, cand, ctrl.signal);
+            const s: AsyncIterable<any> = await runWithAbortTimeout(
+              () =>
+                ai.models.generateContentStream({
+                  model: cand.model,
+                  contents: prepared.contents,
+                  config: cfg,
+                }),
+              cand.firstTokenTimeout ?? firstTokenLimitMs,
+              ctrl
+            );
+            const it = s[Symbol.asyncIterator]();
+            const first = await runWithAbortTimeout(
+              () => it.next(),
+              Math.max(400, (cand.firstTokenTimeout ?? firstTokenLimitMs) - (Date.now() - attemptStart)),
+              ctrl
+            );
+            return { winner: winnerTag, model: cand.model, iterator: it, first, controller: ctrl };
+          };
+
+          const primaryP = startStreamAndFirst(attempt, attemptController, 'primary');
+          const won = await new Promise<RaceOutcome>((resolve, reject) => {
+            let settled = false;
+            let primaryFailed = false;
+            let hedgeFailed = false;
+            let lastErr: any = null;
+
+            const finishWin = (res: RaceOutcome) => {
+              if (settled) return;
+              settled = true;
+              if (hedgeTimer) {
+                clearTimeout(hedgeTimer);
+                hedgeTimer = null;
+              }
+              if (res.winner === 'primary') {
+                cancelHedge();
+              } else {
+                hedgeWon = true;
+                activeAbortController = res.controller;
+                skippedStreamModels.add(attempt.model);
+                try {
+                  attemptController.abort();
+                } catch {}
+              }
+              resolve(res);
+            };
+
+            const launchHedge = () => {
+              if (settled || clientClosed || hedgeController) return;
+              hedgeController = new AbortController();
+              hedgeSlotRef.release = acquireDispatchSlot('gemini', hedgeCandidate.model);
+              hedgeActiveModel = hedgeCandidate.model;
+              startStreamAndFirst(hedgeCandidate, hedgeController, 'hedge')
+                .then((res) => finishWin(res))
+                .catch((err) => {
+                  hedgeFailed = true;
+                  lastErr = err;
+                  if (primaryFailed && !settled) {
+                    settled = true;
+                    reject(lastErr);
+                  }
+                });
+            };
+
+            hedgeTimer = setTimeout(launchHedge, HEDGE_DELAY_MS);
+            primaryP
+              .then((res) => finishWin(res))
+              .catch((err) => {
+                primaryFailed = true;
+                lastErr = err;
+                if (!hedgeController) {
+                  launchHedge();
+                } else if (hedgeFailed && !settled) {
+                  settled = true;
+                  reject(lastErr);
+                }
+              });
+          });
+
+          activeModelForLoop = won.model;
+          iterator = won.iterator;
+          firstChunkFromRace = won.first;
+          if (won.winner === 'hedge') {
+            failoverUsed = true;
+            skippedStreamModels.add(attempt.model);
+            console.log(
+              `[GEARON HEDGE] ${hedgeActiveModel} venceu corrida paralela contra ${attempt.model} em ${Date.now() - attemptStart}ms`
+            );
+          }
+        } else {
+          stream = await runWithAbortTimeout(
+            () =>
+              ai.models.generateContentStream({
+                model: attempt.model,
+                contents: prepared.contents,
+                config: attemptConfig,
+              }),
+            firstTokenLimitMs,
+            attemptController
+          );
+          iterator = stream[Symbol.asyncIterator]();
+        }
+
+        usedModel = activeModelForLoop;
         searchUsed = attempt.search || prepared.aggregatedSources.length > 0;
 
         let emittedSourcesStatus = false;
-        const iterator = stream[Symbol.asyncIterator]();
         while (true) {
           if (clientClosed) break;
-          const remainingFirstTokenMs = Math.max(400, firstTokenLimitMs - (Date.now() - attemptStart));
-          const { value: chunk, done } = await runWithAbortTimeout(
-            () => iterator.next(),
-            hasEmittedChunk ? 12000 : remainingFirstTokenMs,
-            attemptController
-          );
+          let stepResult: { value: any; done?: boolean };
+          if (firstChunkFromRace !== null) {
+            stepResult = firstChunkFromRace;
+            firstChunkFromRace = null;
+          } else {
+            const remainingFirstTokenMs = Math.max(400, firstTokenLimitMs - (Date.now() - attemptStart));
+            stepResult = await runWithAbortTimeout(
+              () => iterator.next(),
+              hasEmittedChunk ? 12000 : remainingFirstTokenMs,
+              hedgeWon && hedgeController ? hedgeController : attemptController
+            );
+          }
+          const { value: chunk, done } = stepResult;
           if (done) break;
 
           const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
           if (chunkText) {
             if (!hasEmittedChunk) {
-              recordModelTtft('gemini', attempt.model, Date.now() - attemptStart);
+              recordModelTtft('gemini', activeModelForLoop, Date.now() - attemptStart);
               if (ttftMs === null) {
                 ttftMs = Date.now() - requestStart;
               }
@@ -5996,8 +6644,15 @@ app.post('/api/chat/stream', async (req, res) => {
           await sleepMs(prepared.isCasualSimple ? Math.min(backoffMs, 40) : backoffMs);
         }
       } finally {
+        cancelHedge();
+        if (hedgeWon && hedgeSlotRef.release) {
+          try {
+            hedgeSlotRef.release();
+          } catch {}
+          hedgeSlotRef.release = null;
+        }
         releaseSlot();
-        if (activeAbortController === attemptController) {
+        if (activeAbortController === attemptController || activeAbortController === hedgeController) {
           activeAbortController = null;
         }
       }
@@ -6370,23 +7025,23 @@ app.post('/api/chat/stream', async (req, res) => {
   }
 });
 
-// Dynamic Conversation Title Summarizer Endpoint (rewrites title from latest incoming questions)
+// Dynamic Conversation Title Summarizer Endpoint ("resumo do resumo" tracking main topic + evolving questions)
 app.post('/api/chat/title', async (req, res) => {
   const { messages, currentTitle } = req.body || {};
   if (!Array.isArray(messages) || messages.length === 0) {
     return res.json({ title: 'Nova conversa' });
   }
 
-  const cleanedMsgs = messages
-    .slice(-10)
+  const cleanedAll = messages
     .map((m: any) => ({
       role: m?.role === 'model' || m?.role === 'assistant' ? 'GearOn' : 'Usuário',
-      content: String(m?.content || '').replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 320),
+      content: String(m?.content || '').replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220),
     }))
     .filter((m) => m.content.length > 0);
 
-  const nonTrivialMsgs = cleanedMsgs.filter((m) => !isTrivialTitleMessage(m.content));
-  const latestUserRaw = [...cleanedMsgs].reverse().find((m) => m.role === 'Usuário')?.content || '';
+  const nonTrivialAll = cleanedAll.filter((m) => !isTrivialTitleMessage(m.content));
+  const userSubstantive = nonTrivialAll.filter((m) => m.role === 'Usuário');
+  const latestUserRaw = [...cleanedAll].reverse().find((m) => m.role === 'Usuário')?.content || '';
   const trimmedCurrentTitle = typeof currentTitle === 'string' ? currentTitle.trim() : '';
   const hasMeaningfulCurrentTitle =
     Boolean(trimmedCurrentTitle) &&
@@ -6400,9 +7055,15 @@ app.post('/api/chat/title', async (req, res) => {
     return res.json({ title: trimmedCurrentTitle });
   }
 
-  const msgsForPrompt = (nonTrivialMsgs.length > 0 ? nonTrivialMsgs : cleanedMsgs).slice(-6);
-  const latestSubstantiveUser =
-    [...msgsForPrompt].reverse().find((m) => m.role === 'Usuário')?.content || '';
+  // Keep the founding topic + most recent substantive questions so the title captures the whole arc
+  const selectedUserQuestions =
+    userSubstantive.length <= 6
+      ? userSubstantive
+      : [userSubstantive[0], ...userSubstantive.slice(-5)];
+  const recentAssistantHints = nonTrivialAll
+    .filter((m) => m.role === 'GearOn')
+    .slice(-2)
+    .map((m) => ({ role: 'GearOn', content: m.content.slice(0, 140) }));
 
   const fallback = buildConciseFallbackTitle(messages);
 
@@ -6413,54 +7074,63 @@ app.post('/api/chat/title', async (req, res) => {
     return res.json({ title: fallback });
   }
 
-  try {
-    const transcript = msgsForPrompt.map((m) => `${m.role}: ${m.content}`).join('\n');
-    const resp = await runWithAbortTimeout(
-      (signal) =>
-        ai.models.generateContent({
-          model: 'gemini-3.1-flash-lite',
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `Reescreva ou crie um título bem curto para esta conversa na barra lateral, acompanhando as perguntas mais recentes que chegaram.\nREGRAS OBRIGATÓRIAS:\n- Escreva em Português do Brasil com NO MÁXIMO 4 PALAVRAS (ideal de 2 a 4 palavras) resumindo a pergunta/assunto mais recente da conversa.\n- Priorize o foco atual e as últimas perguntas do usuário${
-                    latestSubstantiveUser ? ` (última pergunta: "${latestSubstantiveUser.slice(0, 140)}")` : ''
-                  }. Se o usuário mudou de assunto ou fez uma nova pergunta, atualize o título para refletir essa nova pergunta/tema.\n- Se não houver resumo menor claro (ou for apenas uma pergunta direta simples), devolva a própria pergunta recente do usuário (curta, preservando o "?").\n- Ignore saudações e agradecimentos isolados (oi, olá, obrigado, valeu, beleza).\n- NÃO use aspas, pontos finais, dois-pontos nem reticências (...).\n- Responda SOMENTE com o título.\n${
-                    hasMeaningfulCurrentTitle ? `\nTítulo anterior: ${trimmedCurrentTitle}` : ''
-                  }\n\nTrecho mais recente da conversa:\n${transcript}`,
-                },
-              ],
-            },
-          ],
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-            maxOutputTokens: 40,
-            abortSignal: signal,
-          },
-        }),
-      4000
-    );
+  const userListText = selectedUserQuestions
+    .map((m, idx) => `${idx + 1}. ${m.content}`)
+    .join('\n');
+  const assistantContextText = recentAssistantHints.map((m) => `- ${m.content}`).join('\n');
 
-    const rawTitle = String(resp?.text || '')
-      .split(/\r?\n/)[0]
-      .replace(/^["'`*#-]+|["'`*#.…:!-]+$/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
+  const promptText = `Crie um título ULTRA-CURTO ("resumo do resumo") em Português do Brasil para esta conversa no histórico lateral.
 
-    // If AI returned a short question directly, keep it cleanly; otherwise enforce max 4 words
-    const isDirectQuestion = rawTitle.endsWith('?') && rawTitle.split(' ').length <= 7;
-    const cleanTitle = isDirectQuestion
-      ? fitTitleCleanly(rawTitle, 52)
-      : fitTitleMaxWords(rawTitle, 4, 44);
-
-    if (cleanTitle.length >= 3 && !(nonTrivialMsgs.length > 0 && isTrivialTitleMessage(cleanTitle))) {
-      return res.json({ title: cleanTitle });
-    }
-    return res.json({ title: fallback });
-  } catch {
-    return res.json({ title: fallback });
+REGRAS OBRIGATÓRIAS:
+- De 2 a 4 palavras (NO MÁXIMO 4 palavras e até 36 caracteres).
+- Deve sintetizar o ASSUNTO PRINCIPAL considerando TODAS as perguntas abaixo (não apenas copiar uma pergunta isolada!).
+- Exemplos bons: "Câmbio e Investimentos", "Otimização em React", "Baterias de Estado Sólido", "Viagem e Roteiro Japão", "Piadas e Brincadeiras", "Receitas de Bolo".
+- Se novas perguntas aprofundaram ou mudaram o tema principal, atualize o título para refletir essa evolução do assunto.
+- NUNCA copie uma pergunta do usuário (ex: proibido "Qual a capital...", "Como funciona...", "Me explica...").
+- NUNCA termine com ponto de interrogação (?), ponto final, aspas, dois-pontos ou reticências.
+- Evite títulos genéricos como "Dúvida Geral", "Ajuda", "Conversa" ou "Pergunta".
+- Responda SOMENTE com o título curto.${
+    hasMeaningfulCurrentTitle ? `\n\nTítulo atual: ${trimmedCurrentTitle}` : ''
   }
+
+Perguntas do usuário nesta conversa:
+${userListText || latestUserRaw}${
+    assistantContextText ? `\n\nResumo recente das respostas:\n${assistantContextText}` : ''
+  }`;
+
+  const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
+  for (const model of models) {
+    try {
+      const resp = await runWithAbortTimeout(
+        (signal) =>
+          ai.models.generateContent({
+            model,
+            contents: [{ role: 'user', parts: [{ text: promptText }] }],
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              maxOutputTokens: 28,
+              abortSignal: signal,
+            },
+          }),
+        3200
+      );
+
+      const rawTitle = String(resp?.text || '')
+        .split(/\r?\n/)[0]
+        .replace(/^["'`*#\-•\d.)\s]+|["'`*#.…:!?-]+$/g, '')
+        .replace(/\?+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      const cleanTitle = fitTitleMaxWords(rawTitle, 4, 38).replace(/\?+$/g, '').trim();
+      const isGeneric = /^(?:d[úu]vida\s+geral|ajuda|conversa|nova\s+conversa|pergunta|assunto|resumo)$/i.test(cleanTitle);
+      if (cleanTitle.length >= 3 && !isGeneric && !(nonTrivialAll.length > 0 && isTrivialTitleMessage(cleanTitle))) {
+        return res.json({ title: cleanTitle });
+      }
+    } catch {}
+  }
+
+  return res.json({ title: fallback });
 });
 
 // Interactive Flashcards & Quiz Generator Endpoint
@@ -7233,7 +7903,7 @@ async function startServer() {
           ? `\n\n[CONTINUIDADE DA CONVERSA DE VOZ]\nVocês já estavam conversando agora mesmo. Continue naturalmente de onde pararam sem repetir saudações:\n${priorTranscript}`
           : '';
 
-        const systemInstruction = `Você é o GearOn, criado pela empresa NexusBye, em uma conversa de voz em tempo real em português do Brasil. Espelhe naturalmente a energia do usuário: se ele falar animado e bem-humorado, seja animado, empolgado e engraçado; se falar calmo ou sério, seja claro, acolhedor e natural.
+        const systemInstruction = `Você é o GearOn em uma conversa de voz em tempo real em português do Brasil. Só mencione a empresa NexusBye se o usuário perguntar diretamente quem te criou ou de qual empresa você é — nunca cite a NexusBye espontaneamente. Espelhe naturalmente a energia do usuário: se ele falar animado e bem-humorado, seja animado, empolgado e engraçado; se falar calmo ou sério, seja claro, acolhedor e natural.
 ${userName ? `O usuário se chama ${userName}.` : ''}
 Você entende perfeitamente gírias brasileiras${slangList.length > 0 ? ` (incluindo expressões como ${slangList.join(', ')})` : ''}, mas SÓ use gírias se o usuário falar gírias com você na conversa — e mesmo assim fale apenas de vez em quando, com bastante moderação, nunca em todas as falas. Se o usuário falar sem gírias, responda também sem gírias.
 ${personaLine}

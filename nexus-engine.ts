@@ -375,15 +375,30 @@ export function analyzeFreshnessAndTemporalIntent(
 export function getSearchCacheTtlMs(analysis: FreshnessAnalysis): number {
   switch (analysis.volatility) {
     case 'realtime':
-      return 60_000; // 1 min for live scores, FX, crypto, weather, breaking news
+      return 90_000; // 90s fresh (stale-while-revalidate refreshes silently in background)
     case 'high':
-      return 180_000; // 3 min for daily news, prices, ratings, stocks
+      return 180_000; // 3 min fresh for daily news, prices, ratings, stocks
     case 'medium':
-      return 900_000; // 15 min for releases, software versions, officeholders
+      return 1_200_000; // 20 min fresh for releases, software versions, officeholders
     case 'low':
-      return 2_700_000; // 45 min for slow-changing factual references
+      return 21_600_000; // 6 hours fresh for evergreen facts, concepts, history, recipes
     default:
       return 300_000;
+  }
+}
+
+export function getSearchCacheStaleWindowMs(analysis: FreshnessAnalysis): number {
+  switch (analysis.volatility) {
+    case 'realtime':
+      return 240_000; // serve stale up to 4m while refreshing in background
+    case 'high':
+      return 600_000; // serve stale up to 10m while refreshing in background
+    case 'medium':
+      return 7_200_000; // 2h SWR
+    case 'low':
+      return 86_400_000; // 24h SWR
+    default:
+      return 900_000;
   }
 }
 
@@ -396,6 +411,7 @@ export function classifyIntelligenceLevel(
     useSearch?: boolean;
     referenceDate?: Date;
     precomputedFreshness?: FreshnessAnalysis;
+    conversationLane?: 'technical' | 'research' | 'casual' | 'general';
   } = {}
 ): IntelligenceClassification {
   const raw = String(query || '').trim();
@@ -515,6 +531,18 @@ export function classifyIntelligenceLevel(
     score += 1.0;
     signals.push('dev_persona');
   }
+  if (
+    options.conversationLane === 'technical' &&
+    raw.length >= 24 &&
+    !hasExtremeSignals &&
+    !/^(?:oi|ol[aá]|opa|valeu|obrigado|blz|tchau)\b/i.test(raw)
+  ) {
+    score += 1.1;
+    signals.push('lane:technical');
+  } else if (options.conversationLane === 'research' && freshness.needsSearch) {
+    score += 0.4;
+    signals.push('lane:research');
+  }
 
   // Simple short definitions ("o que é X?", "quem foi X?", "capital do X?") stay Level 1 — ONLY when timeless
   const isSimpleFactOrDef =
@@ -528,6 +556,12 @@ export function classifyIntelligenceLevel(
       raw
     );
 
+  // Auto-escalate to Level 3 when prompt involves doubt/conflicts, root-cause debugging, tradeoffs, or sizable code
+  const needsAutoEscalation =
+    /\b(?:por\s*que\s+n[aã]o\s+funciona|causa\s+raiz|depurar|debug(?:ar)?|stack\s*trace|exception|erro\s+(?:estranho|intermitente|cr[ií]tico)|otimiz(?:e|ar)\s+(?:o\s+|a\s+)?(?:c[oó]digo|algoritmo|banco|consulta|performance)|qual\s+[eé]\s+(?:melhor|mais\s+indicado)\s+entre|pr[oó]s\s+e\s+contras|trade[\s-]?offs?|contradiz|conflito\s+entre|fontes\s+divergem|n[aã]o\s+tenho\s+certeza|como\s+garantir)\b/i.test(
+      raw
+    ) || (hasProgramming && raw.length >= 220);
+
   // Map score to Level 1..4
   let level: IntelligenceLevel;
   if (isSimpleFactOrDef && !options.hasNonAudioMedia) {
@@ -537,11 +571,13 @@ export function classifyIntelligenceLevel(
     level = 4;
   } else if (
     score >= 2.2 ||
+    needsAutoEscalation ||
     (hasMath && raw.length >= 55) ||
     (hasProgramming && raw.length >= 80) ||
     (freshness.contradictionCheck && freshness.temporalScope === 'mixed')
   ) {
     level = 3;
+    if (needsAutoEscalation) signals.push('auto_escalated');
   } else if (
     score >= 1.0 ||
     hasAnalysisOrComparison ||

@@ -117,7 +117,7 @@ export async function playAudioBase64ViaContext(
       if (options.isCancelled()) return false;
 
       if (ctx.state === 'running') {
-        const cleanB64 = audioBase64.replace(/^data:[^;]+;base64,/, '');
+        const cleanB64 = audioBase64.replace(/^data:[^,]*;base64,/, '');
         const binary = atob(cleanB64);
         const bytes = new Uint8Array(binary.length);
         for (let i = 0; i < binary.length; i++) {
@@ -236,7 +236,7 @@ export function getVoicePreviewSampleText(voiceId: AiVoiceId): string {
 
 export function base64ToPlayableUrl(audioBase64: string, mimeType = 'audio/wav'): { url: string; isBlob: boolean } {
   try {
-    const cleanB64 = audioBase64.replace(/^data:[^;]+;base64,/, '');
+    const cleanB64 = audioBase64.replace(/^data:[^,]*;base64,/, '');
     const binary = atob(cleanB64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {

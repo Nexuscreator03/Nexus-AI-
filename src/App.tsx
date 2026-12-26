@@ -409,21 +409,25 @@ function buildConciseLocalTitle(raw: string, attachments?: Attachment[]): string
   }
   const withoutGreeting = clean
     .replace(
-      /^(?:(?:oi+|ol[aá]+|eae|e\s+a[ií]|tudo\s+(?:bem|bom)|td\s+bem|como\s+vai|bom\s+dia|boa\s+tarde|boa\s+noite|salve|opa|fala|ei|nexus|por\s+favor|pfv)\b[\s,!:.-]*)+/i,
+      /^(?:(?:oi+|ol[aá]+|eae|e\s+a[ií]|tudo\s+(?:bem|bom)|td\s+bem|como\s+vai|bom\s+dia|boa\s+tarde|boa\s+noite|salve|opa|fala|ei|gearon|nexus|por\s+favor|pfv)\b[\s,!:.-]*)+/i,
       ''
     )
-    .replace(/[.…,:;!-]+$/g, '')
+    .replace(
+      /^(?:me\s+(?:diz|diga|fala|fale|explica|explique|conta|conte|ajuda\s+com|ajuda\s+a|mostra|mostre|d[aá]|passa|resume|resuma)|pode\s+(?:me\s+)?(?:dizer|falar|explicar|buscar|pesquisar|ver|ajudar\s+com)|quero\s+(?:saber|entender|ver|aprender|fazer)\s*(?:sobre|como)?|busca(?:r)?\s+(?:sobre|por|na\s+internet)?|pesquisa(?:r)?\s+(?:sobre|por|na\s+internet)?|o\s+que\s+(?:[eé]|eh|s[aã]o|significa)|quais\s+(?:s[aã]o|foram)|qual\s+(?:[eé]|o|a)|quanto\s+(?:[eé]|custa|t[aá]|vale)|como\s+(?:est[aá]|t[aá]|fazer|funciona|resolver|criar|evitar)|por\s*qu[eê]|quem\s+(?:[eé]|foi)|onde\s+(?:fica|est[aá]))\b[\s,?:.-]*/i,
+      ''
+    )
+    .replace(/[.…,:;!?\-]+$/g, '')
+    .replace(/\?+/g, '')
     .trim();
 
-  const candidate = withoutGreeting.length >= 3 ? withoutGreeting : clean;
+  const candidate = withoutGreeting.length >= 3 ? withoutGreeting : clean.replace(/\?+/g, '');
   const capitalized = candidate.charAt(0).toUpperCase() + candidate.slice(1);
-  let fitted = fitWordsLocal(capitalized, 54).replace(/[.…,:;!-]+$/, '').trim();
-  if (capitalized.length > 54) {
-    const danglingRegex =
-      /\s+(?:a|o|as|os|e|ou|de|da|do|das|dos|em|na|no|nas|nos|para|pra|pro|por|pelo|pela|com|sem|que|como|se|ao|aos|à|às|um|uma|uns|umas)$/i;
-    while (danglingRegex.test(fitted) && fitted.includes(' ')) {
-      fitted = fitted.replace(danglingRegex, '').trim();
-    }
+  const words = capitalized.split(/\s+/).filter(Boolean).slice(0, 4).join(' ');
+  let fitted = fitWordsLocal(words, 36).replace(/[.…,:;!?\-]+$/, '').trim();
+  const danglingRegex =
+    /\s+(?:a|o|as|os|e|ou|de|da|do|das|dos|em|na|no|nas|nos|para|pra|pro|por|pelo|pela|com|sem|que|como|se|ao|aos|à|às|um|uma|uns|umas)$/i;
+  while (danglingRegex.test(fitted) && fitted.includes(' ')) {
+    fitted = fitted.replace(danglingRegex, '').trim();
   }
   return fitted || 'Nova conversa';
 }
@@ -1771,30 +1775,31 @@ export default function App() {
         showMemorizeToast('Informação memorizada');
       }
 
-      if (!existingConv.isCustomTitle) {
-        void fetch('/api/chat/title', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            currentTitle: existingConv.title,
-            messages: updatedMessages.slice(-10).map((m) => ({ role: m.role, content: m.content })),
-          }),
+      void fetch('/api/chat/title', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentTitle: existingConv.title,
+          messages: (updatedMessages.length <= 16
+            ? updatedMessages
+            : [...updatedMessages.slice(0, 2), ...updatedMessages.slice(-14)]
+          ).map((m) => ({ role: m.role, content: m.content })),
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          const smartTitle = typeof data?.title === 'string' ? data.title.trim() : '';
+          if (!smartTitle || smartTitle.length < 2) return;
+          setConversations((prev) =>
+            prev.map((c) => {
+              if (c.id !== existingConv.id || c.title === smartTitle) return c;
+              const renamed = { ...c, title: smartTitle, isCustomTitle: false };
+              syncConvToCloud(renamed);
+              return renamed;
+            })
+          );
         })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data) => {
-            const smartTitle = typeof data?.title === 'string' ? data.title.trim() : '';
-            if (!smartTitle || smartTitle.length < 2) return;
-            setConversations((prev) =>
-              prev.map((c) => {
-                if (c.id !== existingConv.id || c.isCustomTitle || c.title === smartTitle) return c;
-                const renamed = { ...c, title: smartTitle };
-                syncConvToCloud(renamed);
-                return renamed;
-              })
-            );
-          })
-          .catch(() => {});
-      }
+        .catch(() => {});
     } else {
       const newId = 'conv-' + now + '-' + Math.random().toString(36).slice(2, 5);
       const firstUserText = savedTurns.find((t) => t.role === 'user')?.text || savedTurns[0].text;
@@ -1819,7 +1824,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           currentTitle: newConv.title,
-          messages: newMsgs.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+          messages: newMsgs.slice(-14).map((m) => ({ role: m.role, content: m.content })),
         }),
       })
         .then((r) => (r.ok ? r.json() : null))
@@ -1828,8 +1833,8 @@ export default function App() {
           if (smartTitle) {
             setConversations((prev) =>
               prev.map((c) => {
-                if (c.id !== newId || c.isCustomTitle || c.title === smartTitle) return c;
-                const renamed = { ...c, title: smartTitle };
+                if (c.id !== newId || c.title === smartTitle) return c;
+                const renamed = { ...c, title: smartTitle, isCustomTitle: false };
                 syncConvToCloud(renamed);
                 return renamed;
               })
@@ -1869,17 +1874,6 @@ export default function App() {
     if (authUser) {
       deleteCloudConversation(authUser.uid, id).catch(() => {});
     }
-  };
-
-  const handleRenameConversation = (id: string, newTitle: string) => {
-    setConversations((prev) =>
-      prev.map((c) => {
-        if (c.id !== id) return c;
-        const updated = { ...c, title: newTitle, isCustomTitle: true, updatedAt: Date.now() };
-        syncConvToCloud(updated);
-        return updated;
-      })
-    );
   };
 
   const handleToggleFavorite = (id: string) => {
@@ -2720,6 +2714,38 @@ export default function App() {
           dueFormatted: r.dueAt ? formatReminderDue(r.dueAt) : undefined,
         }));
 
+      // Continuous lightweight style learning persisted locally across conversations
+      let stylePrefsPayload: { brevity?: 'concise' | 'detailed'; techLevel?: 'simple' | 'technical'; playfulBias?: boolean } | undefined;
+      try {
+        const STYLE_KEY = 'gearon_style_prefs_v1';
+        const rawStyle = safeGetItem(STYLE_KEY);
+        const counts = rawStyle ? JSON.parse(rawStyle) : { concise: 0, detailed: 0, technical: 0, simple: 0, playful: 0 };
+        const txt = String(finalContent || '');
+        if (/\b(resum[ao]|curt[ao]|diret[ao]|rapidinh[ao]|sem\s+enrola[çc][aã]o|bem\s+brevemente)\b/i.test(txt)) {
+          counts.concise = (counts.concise || 0) + 1;
+        }
+        if (/\b(detalhad[ao]|complet[ao]|aprofundad[ao]|passo\s+a\s+passo|explica\s+tudo|bem\s+explicado)\b/i.test(txt)) {
+          counts.detailed = (counts.detailed || 0) + 1;
+        }
+        if (/(?:```|\b(c[oó]digo|api|sql|typescript|javascript|python|react|node\.?js|arquitetura|docker|algoritmo|debug)\b)/i.test(txt)) {
+          counts.technical = (counts.technical || 0) + 1;
+        }
+        if (/\b(explica\s+f[aá]cil|como\s+se\s+eu\s+tivesse|linguagem\s+simples|bem\s+simples|leigo)\b/i.test(txt)) {
+          counts.simple = (counts.simple || 0) + 1;
+        }
+        if (/(?:k{3,}|hahaha|rsrs|[😂🤣🤪😜😆]|piada|zoeira|abuebe|xablau)/i.test(txt)) {
+          counts.playful = (counts.playful || 0) + 1;
+        }
+        safeSetItem(STYLE_KEY, JSON.stringify(counts));
+        const derived: { brevity?: 'concise' | 'detailed'; techLevel?: 'simple' | 'technical'; playfulBias?: boolean } = {};
+        if ((counts.concise || 0) >= 2 && (counts.concise || 0) > (counts.detailed || 0)) derived.brevity = 'concise';
+        else if ((counts.detailed || 0) >= 2 && (counts.detailed || 0) > (counts.concise || 0)) derived.brevity = 'detailed';
+        if ((counts.technical || 0) >= 3 && (counts.technical || 0) > (counts.simple || 0)) derived.techLevel = 'technical';
+        else if ((counts.simple || 0) >= 2 && (counts.simple || 0) > (counts.technical || 0)) derived.techLevel = 'simple';
+        if ((counts.playful || 0) >= 2) derived.playfulBias = true;
+        if (Object.keys(derived).length > 0) stylePrefsPayload = derived;
+      } catch {}
+
       const requestBody = JSON.stringify({
         messages: formattedHistory,
         useSearch: effectiveSearch,
@@ -2729,6 +2755,7 @@ export default function App() {
         clientLocation,
         userProfile: updatedProfile,
         responsePrefs,
+        stylePrefs: stylePrefsPayload,
         reminders: activeRemindersPayload,
         globalMemoryContext,
         hasPastConversations,
@@ -3009,17 +3036,21 @@ export default function App() {
       }
 
       const latestConvBeforeModel = latestConversationsRef.current.find((c) => c.id === activeConvKey);
-      const isCustomTitledConv = Boolean(latestConvBeforeModel?.isCustomTitle);
       const currentTitleForSummary = latestConvBeforeModel?.title || convSnapshot?.title || '';
       const baseMsgsForTitle = currentMessages.map((m) =>
         m.id === userMsg.id
           ? { role: m.role, content: resolvedUserContentForTitle }
           : { role: m.role, content: m.content }
       );
-      const msgsForTitleSummary = [
+      const allMsgsForTitle = [
         ...baseMsgsForTitle,
         { role: modelMsg.role, content: modelMsg.content },
-      ].slice(-10);
+      ];
+      // Preserve opening main topic + newest evolving questions so titles never lose context
+      const msgsForTitleSummary =
+        allMsgsForTitle.length <= 16
+          ? allMsgsForTitle
+          : [...allMsgsForTitle.slice(0, 2), ...allMsgsForTitle.slice(-14)];
 
       let savedConvForMemory: Conversation | null = null;
       setConversations((prev) =>
@@ -3076,7 +3107,10 @@ export default function App() {
           resolvedUserContentForTitle.trim()
         );
 
-      if (!isCustomTitledConv && msgsForTitleSummary.length > 0 && !(isTrivialUserTurnForTitle && hasMeaningfulTitle)) {
+      if (msgsForTitleSummary.length > 0 && !(isTrivialUserTurnForTitle && hasMeaningfulTitle)) {
+        const reqStamp = Date.now();
+        (window as any).__gearonTitleSeq = (window as any).__gearonTitleSeq || {};
+        (window as any).__gearonTitleSeq[activeConvKey] = reqStamp;
         void (async () => {
           try {
             const titleRes = await fetch('/api/chat/title', {
@@ -3089,13 +3123,15 @@ export default function App() {
             });
             if (!titleRes.ok) return;
             const titleData = await titleRes.json();
+            // Drop stale response if a newer message already triggered a newer title summary
+            if ((window as any).__gearonTitleSeq?.[activeConvKey] !== reqStamp) return;
             const smartTitle = typeof titleData?.title === 'string' ? titleData.title.trim() : '';
             if (!smartTitle || smartTitle.length < 2) return;
             setConversations((prev) =>
               prev.map((c) => {
-                if (c.id !== activeConvKey || c.isCustomTitle) return c;
-                if (c.title === smartTitle) return c;
-                const updated = { ...c, title: smartTitle };
+                if (c.id !== activeConvKey) return c;
+                if (c.title === smartTitle && !c.isCustomTitle) return c;
+                const updated = { ...c, title: smartTitle, isCustomTitle: false };
                 syncConvToCloud(updated);
                 return updated;
               })
@@ -3767,7 +3803,6 @@ export default function App() {
         onSelectConversation={handleSelectConversationWithSearch}
         onNewConversation={handleNewConversation}
         onDeleteConversation={handleDeleteConversation}
-        onRenameConversation={handleRenameConversation}
         onToggleFavorite={handleToggleFavorite}
         onToggleArchive={handleToggleArchive}
         onSetProject={handleSetProject}

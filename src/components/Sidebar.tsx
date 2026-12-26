@@ -5,7 +5,6 @@ import {
   Trash2,
   X,
   Search,
-  Edit2,
   Check,
   Star,
   Archive,
@@ -38,7 +37,6 @@ interface SidebarProps {
   onSelectConversation: (id: string, targetMessageId?: string) => void;
   onNewConversation: () => void;
   onDeleteConversation: (id: string) => void;
-  onRenameConversation: (id: string, newTitle: string) => void;
   onToggleFavorite: (id: string) => void;
   onToggleArchive: (id: string) => void;
   onSetProject: (id: string, projectId?: string) => void;
@@ -71,7 +69,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectConversation,
   onNewConversation,
   onDeleteConversation,
-  onRenameConversation,
   onToggleFavorite,
   onToggleArchive,
   onSetProject,
@@ -98,8 +95,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [activeTab, setActiveTab] = useState<TabMode>('all');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editTitle, setEditTitle] = useState('');
 
   const [quickPanelConvId, setQuickPanelConvId] = useState<string | null>(null);
   const quickPanelTimerRef = useRef<number | null>(null);
@@ -156,22 +151,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setSelectedConvIdsForProject((prev) =>
       prev.includes(convId) ? prev.filter((id) => id !== convId) : [...prev, convId]
     );
-  };
-
-  const startRename = (conv: Conversation, e: React.MouseEvent) => {
-    e.stopPropagation();
-    dismissQuickPanel();
-    setAssigningConvId(null);
-    setEditingId(conv.id);
-    setEditTitle(conv.title);
-  };
-
-  const saveRename = (id: string, e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (editTitle.trim()) {
-      onRenameConversation(id, editTitle.trim());
-    }
-    setEditingId(null);
   };
 
   const handleCreateProjectSubmit = (e: React.FormEvent) => {
@@ -606,7 +585,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
             filteredConversations.map((conv) => {
               const isActive = conv.id === activeId;
-              const isEditing = editingId === conv.id;
               const isQuickOpen = quickPanelConvId === conv.id;
               const project = projects.find((p) => p.id === conv.projectId);
               const msgMatch = messageMatchesByConvId.get(conv.id);
@@ -641,82 +619,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         isActive ? colors.accent : 'text-slate-500 group-hover:text-slate-300'
                       }`}
                     />
-                    {isEditing ? (
-                      <form
-                        onSubmit={(e) => saveRename(conv.id, e)}
-                        onClick={(e) => e.stopPropagation()}
-                        className="flex-1 flex items-center gap-1"
-                      >
-                        <input
-                          type="text"
-                          value={editTitle}
-                          onChange={(e) => setEditTitle(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
-                              e.preventDefault();
-                              setEditingId(null);
-                            }
-                          }}
-                          onBlur={() => saveRename(conv.id)}
-                          autoFocus
-                          className="w-full bg-black/60 border border-cyan-400 px-1.5 py-0.5 rounded text-xs text-white focus:outline-none"
-                        />
-                        <button type="submit" className="p-1 hover:text-emerald-400 text-cyan-300">
-                          <Check className="w-3.5 h-3.5" />
-                        </button>
-                      </form>
-                    ) : (
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="block text-[11px] sm:text-xs font-medium leading-tight break-words">
-                            {conv.title}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="block text-[11px] sm:text-xs font-medium leading-tight truncate">
+                          {conv.title}
+                        </span>
+                        {conv.isFavorite && (
+                          <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
+                        )}
+                        {conv.isMemorized && (
+                          <span title="Informação memorizada" className="inline-flex shrink-0">
+                            <BookmarkCheck className="w-3 h-3 text-emerald-400" />
                           </span>
-                          {conv.isFavorite && (
-                            <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
-                          )}
-                          {conv.isMemorized && (
-                            <span title="Informação memorizada" className="inline-flex shrink-0">
-                              <BookmarkCheck className="w-3 h-3 text-emerald-400" />
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2 text-[10px] text-slate-500 font-mono">
-                          <span>
-                            {conv.messages.length}{' '}
-                            {conv.messages.length === 1 ? 'msg' : 'msgs'}
-                          </span>
-                          {project && (
-                            <span
-                              className="px-1 py-0.5 rounded text-[9px] border border-slate-700 truncate max-w-[80px]"
-                              style={{ color: project.color }}
-                            >
-                              {project.name}
-                            </span>
-                          )}
-                          {msgMatch && msgMatch.totalHits > 0 && (
-                            <span className="text-[9px] text-cyan-300/90">
-                              • {msgMatch.totalHits} {msgMatch.totalHits === 1 ? 'trecho' : 'trechos'}
-                            </span>
-                          )}
-                        </div>
-                        {msgMatch && (
-                          <div className="mt-1 px-1.5 py-1 rounded-md bg-black/45 border border-cyan-500/20 text-[10px] font-mono text-slate-300 leading-snug break-words">
-                            <span className="text-cyan-400/90 mr-1">
-                              {msgMatch.role === 'user' ? 'Você:' : 'IA:'}
-                            </span>
-                            <span>{msgMatch.prefix}</span>
-                            <span className="bg-cyan-400/25 text-cyan-200 px-0.5 rounded font-semibold">
-                              {msgMatch.match}
-                            </span>
-                            <span>{msgMatch.suffix}</span>
-                          </div>
                         )}
                       </div>
-                    )}
+                      <div className="flex items-center gap-2 text-[10px] text-slate-500 font-mono">
+                        <span>
+                          {conv.messages.length}{' '}
+                          {conv.messages.length === 1 ? 'msg' : 'msgs'}
+                        </span>
+                        {project && (
+                          <span
+                            className="px-1 py-0.5 rounded text-[9px] border border-slate-700 truncate max-w-[80px]"
+                            style={{ color: project.color }}
+                          >
+                            {project.name}
+                          </span>
+                        )}
+                        {msgMatch && msgMatch.totalHits > 0 && (
+                          <span className="text-[9px] text-cyan-300/90">
+                            • {msgMatch.totalHits} {msgMatch.totalHits === 1 ? 'trecho' : 'trechos'}
+                          </span>
+                        )}
+                      </div>
+                      {msgMatch && (
+                        <div className="mt-1 px-1.5 py-1 rounded-md bg-black/45 border border-cyan-500/20 text-[10px] font-mono text-slate-300 leading-snug break-words">
+                          <span className="text-cyan-400/90 mr-1">
+                            {msgMatch.role === 'user' ? 'Você:' : 'IA:'}
+                          </span>
+                          <span>{msgMatch.prefix}</span>
+                          <span className="bg-cyan-400/25 text-cyan-200 px-0.5 rounded font-semibold">
+                            {msgMatch.match}
+                          </span>
+                          <span>{msgMatch.suffix}</span>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {/* 3-Second Quick-Action Floating Panel */}
-                  {!isEditing && isQuickOpen && (
+                  {isQuickOpen && (
                     <div
                       onClick={(e) => e.stopPropagation()}
                       className="absolute right-1.5 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1 px-1.5 py-1 rounded-xl bg-[#040e22]/95 border border-cyan-400/70 shadow-[0_0_18px_rgba(6,182,212,0.45)] backdrop-blur-md animate-fadeIn"
@@ -777,7 +729,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
                   )}
 
-                  {!isEditing && !isQuickOpen && (
+                  {!isQuickOpen && (
                     <div
                       className={`flex items-center gap-0.5 transition-opacity shrink-0 ${
                         isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
@@ -799,18 +751,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         title="Vincular a um Projeto"
                       >
                         <Folder className="w-3 h-3" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          cyberAudio.playTab();
-                          startRename(conv, e);
-                        }}
-                        className="p-1 rounded text-slate-400 hover:text-cyan-300 transition-colors"
-                        title="Renomear"
-                      >
-                        <Edit2 className="w-3 h-3" />
                       </button>
 
                       <button

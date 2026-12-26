@@ -709,15 +709,17 @@ export function reorderAttemptsByLiveSpeed<T extends { model: string; search?: b
       if (measuredCount >= 2) {
         const originalFirst = lightTier[0];
         const originalFirstScore = score(originalFirst);
-        // Assign unmeasured models a neutral-slow sentinel (1800ms) so fast measured models always win,
-        // while a stalling model (>2200ms) lets an unmeasured model try ahead of it
+        // Keep unmeasured fast Flash-Lite models competitive (1900ms) while keeping unmeasured heavier
+        // fallback models (e.g., gemini-helium, gemini-4-hydrogen) behind healthy Flash-Lite models (4500ms)
+        const unmeasuredSentinel = (a: T): number =>
+          /flash-lite/i.test(String(a.model || '')) ? 1900 : 4500;
         const effScore = (a: T): number => {
           const s = score(a);
-          return Number.isFinite(s) ? s : 1800;
+          return Number.isFinite(s) ? s : unmeasuredSentinel(a);
         };
         const sorted = [...lightTier].sort((a, b) => effScore(a) - effScore(b));
         const bestScore = effScore(sorted[0]);
-        if (sorted[0] !== originalFirst && bestScore < (Number.isFinite(originalFirstScore) ? originalFirstScore : 1800) - 200) {
+        if (sorted[0] !== originalFirst && bestScore < (Number.isFinite(originalFirstScore) ? originalFirstScore : unmeasuredSentinel(originalFirst)) - 200) {
           return [...head, ...searchGroup, ...sorted, ...heavyTier];
         }
       }
