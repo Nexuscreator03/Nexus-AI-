@@ -1189,7 +1189,7 @@ function isSimpleCasualMessage(query: string): boolean {
 
   // Pure greetings, farewells, reactions, acknowledgements, laughs, stretched expressive PT-BR slang
   const casualPatterns =
-    /^(oi+|ola+|e ai+|eae+|opa+|opaa+|salve+|boa+|fala+|fala tu|fala comigo|fala ai+|coe+|qual foi|bom dia|boa tarde|boa noite|tudo bem|tudo bom|tudo certo|td bem|td certo|como vai|como voce esta|como voce ta|como vc ta|beleza|blz+|suave+|de boa|sussa|firmeza|tranquilo|show+|top+|massa+|legal|muito legal|que legal|bacana|daora|da hora|brabo+|braba+|zika|sinistro|insano|incrivel|perfeito|otimo|maravilha|excelente|entendi|saquei|tlgd|ta ligado|pprt|papo reto|pdc|pode cre|boto fe|fechou|demoro+|partiu+|bora+|ah sim|sim|nao|ok+|okay|certo|combinado|valeu+|vlw+|obrigad[oa]|brigad[oa]|muito obrigad[oa]|agradecid[oa]|tmj+|tamo junto|e nois|nois|ha(?:ha)+|he(?:he)+|k{2,}|ka(?:ka)+|rs(?:rs)+|hue(?:hue)+|hua(?:hua)+|ashua\w*|slk+|seloko|mds+|vish+|vixe+|caraca+|eita+|tchau+|ate logo|ate mais|flw+|falou+|bom trabalho|gostei|amei|adorei)(\s+(nexus|ai|ia|amigo|amiga|cara|mano+|maninho|vei+|vey+|parca+|chapa|cria|bro+|irmao+|bicho|migo|miga|pessoal|hoje|agora|demais|mesmo|sim|nao|aqui|por aqui|com voce|tudo bem|tudo certo|suave|de boa|firmeza|tmj|vlw|blz|pprt|como vai|como voce esta|k{2,}|ha(?:ha)+|rs(?:rs)+))*\s*$/i;
+    /^(oi+|ola+|e ai+|eae+|opa+|opaa+|salve+|boa+|fala+|fala tu|fala comigo|fala ai+|coe+|qual foi|bom dia+|boa tarde+|boa noite+|tudo bem|tudo bom|tudo certo|tudo tranquilo|td bem|td certo|td tranquilo|como vai|como voce esta|como voce ta|como vc ta|como vc esta|beleza|blz+|suave+|de boa|sussa|firmeza|tranquilo|show+|top+|massa+|legal|muito legal|que legal|bacana|daora|da hora|brabo+|braba+|zika|sinistro|insano|incrivel|perfeito|otimo|maravilha|excelente|entendi|saquei|tlgd|ta ligado|pprt|papo reto|pdc|pode cre|boto fe|fechou|demoro+|partiu+|bora+|ah sim|sim|nao|ok+|okay|certo|combinado|valeu+|vlw+|obrigad[oa]|brigad[oa]|muito obrigad[oa]|agradecid[oa]|tmj+|tamo junto|e nois|nois|ha(?:ha)+|he(?:he)+|k{2,}|ka(?:ka)+|rs(?:rs)+|hue(?:hue)+|hua(?:hua)+|ashua\w*|slk+|seloko|mds+|vish+|vixe+|caraca+|eita+|tchau+|ate logo|ate mais|flw+|falou+|bom trabalho|gostei|amei|adorei)(\s+(gearon|nexus|ai|ia|amigo|amiga|cara|mano+|maninho|vei+|vey+|parca+|meu|minha|parceiro|parceira|chapa|cria|bro+|irmao+|bicho|migo|miga|pessoal|hoje|agora|demais|mesmo|sim|nao|aqui|por aqui|com voce|voce|vc|tudo bem|tudo certo|tudo tranquilo|td bem|suave|de boa|firmeza|tmj|vlw|blz|pprt|como vai|como voce esta|como voce ta|como vc ta|k{2,}|ha(?:ha)+|rs(?:rs)+))*\s*$/i;
 
   if (casualPatterns.test(normalized)) return true;
 
@@ -1200,6 +1200,49 @@ function isSimpleCasualMessage(query: string): boolean {
   }
 
   return false;
+}
+
+// Strict zero-latency intent priority check executed BEFORE search, memory lookup, or prompt assembly
+function classifyMessageIntentPriority(rawText: string): {
+  isIsolatedGreeting: boolean;
+  hasGreetingPrefix: boolean;
+  explicitContinuation: boolean;
+} {
+  const clean = String(rawText || '').trim();
+  if (!clean) {
+    return { isIsolatedGreeting: false, hasGreetingPrefix: false, explicitContinuation: false };
+  }
+
+  const explicitContinuation =
+    /\b(continuando|sobre\s+aquilo|voltando\s+ao\s+assunto|retomando|o\s+que\s+(?:a\s+gente\s+)?(?:falamos|conversamos)|nossa\s+conversa|conversa\s+anterior|outra\s+conversa|como\s+(?:eu\s+)?disse\s+(?:antes|ontem|mais\s+cedo)|daquela\s+vez|ainda\s+sobre|lembr[ae]\s+(?:do|da|de|que|o\s+que))\b/i.test(
+      clean
+    );
+
+  if (explicitContinuation || /https?:\/\/\S+/i.test(clean) || /\d/.test(clean)) {
+    return { isIsolatedGreeting: false, hasGreetingPrefix: false, explicitContinuation };
+  }
+
+  const norm = clean
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[!?.,:;~"'()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Check if message is EXCLUSIVELY a greeting / casual check-in (no task/question attached)
+  const isolatedGreetingRe =
+    /^(?:(?:oi+|ola+|e\s+ai+|eae+|opa+|salve+|boa+|fala+|fala\s+tu|fala\s+comigo|fala\s+ai+|coe+|qual\s+foi|bom\s+dia+|boa\s+tarde+|boa\s+noite+|tudo\s+(?:bem|bom|certo|tranquilo|joia|otimo)|td\s+(?:bem|certo|tranquilo)|como\s+(?:vai|voce\s+esta|voce\s+ta|vc\s+ta|vc\s+esta|ta\s+indo|estamos)|beleza|blz+|suave+|de\s+boa|tranquilo|k{2,}|ha(?:ha)+|rs(?:rs)+)\b\s*)+(?:\s*(?:gearon|nexus|ai|ia|meu|minha|parceiro|parceira|amigo|amiga|cara|mano+|vei+|parca+|bro+|irmao+|bicho|hoje|ai|por\s+ai|com\s+voce|com\s+vc))*\s*$/i;
+
+  const isIsolatedGreeting = isolatedGreetingRe.test(norm);
+
+  // Check if message opens with a greeting followed by a real question/request (e.g. "Fala, GearOn! Quais são os poderes do Ichigo?")
+  const greetingPrefixRe =
+    /^(?:oi+|ol[aá]+|e\s*a[ií]+|eae+|opa+|salve+|fala+|bom\s+dia+|boa\s+tarde+|boa\s+noite+|tudo\s+(?:bem|certo|tranquilo))\b(?:[\s,!:.-]+(?:gearon|nexus|meu\s+parceiro|parceiro|amigo|mano|cara|ia|ai))?[\s,!:.-]+(.{6,})/iu;
+  const prefixMatch = !isIsolatedGreeting ? clean.match(greetingPrefixRe) : null;
+  const hasGreetingPrefix = Boolean(prefixMatch && prefixMatch[1] && !isGreetingOnlyMessage(prefixMatch[1]));
+
+  return { isIsolatedGreeting, hasGreetingPrefix, explicitContinuation };
 }
 
 function classifyQueryDepth(
@@ -4173,11 +4216,16 @@ async function prepareGeminiChatRequest(
       (a: any) => (a?.base64Data || a?.textContent) && a?.type !== 'audio' && !String(a?.mimeType || '').startsWith('audio/')
     )
   );
-  const quickFreshness = lastText
-    ? analyzeFreshnessAndTemporalIntent(lastText, { referenceDate, useSearch: Boolean(useSearch) })
-    : null;
+  // STEP 1 (Priority): Identify current message intent BEFORE search, memory lookup, or generation
+  const intentPriority = classifyMessageIntentPriority(lastText);
+  const quickFreshness =
+    lastText && !intentPriority.isIsolatedGreeting
+      ? analyzeFreshnessAndTemporalIntent(lastText, { referenceDate, useSearch: Boolean(useSearch) })
+      : null;
   const isShortPureBanter =
     Boolean(lastText) &&
+    !intentPriority.hasGreetingPrefix &&
+    !intentPriority.explicitContinuation &&
     lastText.trim().length <= 130 &&
     detectHumorOrPlayfulIntent(lastText) &&
     !/\b(pesquis[ae]|busqu[ae]|procur[ae]|explique|como\s+(?:fazer|funciona|criar|usar|resolver)|por\s*qu[eê]|qual|quais|quem|quando|onde|quanto|clima|tempo|not[ií]cias?|c[oó]digo|erro|bug|tabela|resumo|compare|analise|d[oó]lar|bitcoin|horas?|data|que dia|fa[çc]a|crie|escreva|traduza|calcule|lembr[aeo]|arquivo|pdf)\b/i.test(
@@ -4186,10 +4234,15 @@ async function prepareGeminiChatRequest(
   const isCasualSimple =
     !hasNonAudioMediaAttachment &&
     !hasAnyAudioInLastMsg &&
-    !quickFreshness?.needsSearch &&
-    (isSimpleCasualMessage(lastText) || isShortPureBanter);
+    !intentPriority.explicitContinuation &&
+    !intentPriority.hasGreetingPrefix &&
+    (intentPriority.isIsolatedGreeting ||
+      (!quickFreshness?.needsSearch && (isSimpleCasualMessage(lastText) || isShortPureBanter)));
 
   const hasGlobalMemory = typeof globalMemoryContext === 'string' && globalMemoryContext.trim().length > 0;
+  // STRICT: Only retrieve past-conversation memory when user explicitly signals continuity (never on greetings or standalone questions)
+  const shouldInjectGlobalMemory =
+    hasGlobalMemory && !isCasualSimple && !intentPriority.isIsolatedGreeting && intentPriority.explicitContinuation;
   const isReturningUser =
     hasPriorAssistantMessage ||
     Boolean(hasPastConversations) ||
@@ -4411,7 +4464,7 @@ async function prepareGeminiChatRequest(
     onStatus?.('Analisando em profundidade', 42);
   } else if (intelligenceCls.level === 3) {
     onStatus?.('Organizando raciocínio técnico', 42);
-  } else if (hasGlobalMemory) {
+  } else if (shouldInjectGlobalMemory) {
     onStatus?.('Consultando memória e contexto', 42);
   } else {
     onStatus?.('Pensando na melhor resposta', 45);
@@ -4567,17 +4620,11 @@ async function prepareGeminiChatRequest(
           .join('\n')}\n`
       : '';
 
-  const globalMemorySection = hasGlobalMemory
-    ? `\n[HISTÓRICO DE CONVERSAS ANTIGAS COM ESTE USUÁRIO]\nVocê TEM ACESSO e lembra das conversas passadas listadas abaixo. Use esse histórico naturalmente para responder sobre assuntos anteriores ou manter continuidade:\n${globalMemoryContext.trim()}\n`
+  const globalMemorySection = shouldInjectGlobalMemory
+    ? `\n[HISTÓRICO DE CONVERSAS ANTIGAS COM ESTE USUÁRIO]\nO usuário pediu explicitamente para continuar ou retomar um assunto anterior. Use o histórico abaixo com precisão:\n${globalMemoryContext.trim()}\n`
     : '';
 
-  const compactPastPreview = hasGlobalMemory
-    ? globalMemoryContext
-        .split('\n')
-        .filter((l: string) => l.startsWith('• Conversa '))
-        .slice(0, 3)
-        .join(' | ')
-    : '';
+  const compactPastPreview = '';
 
   const isConciseMode = systemPersona === 'concise';
   const isDevMode = systemPersona === 'code';
@@ -4627,15 +4674,21 @@ async function prepareGeminiChatRequest(
     );
 
   const emojisEnabledForPrompt = !hasSensitiveTopic && responsePrefs?.useEmojis !== false;
-  const greetingRuleDirective = hasPriorAssistantMessage
-    ? `[CONVERSA EM ANDAMENTO — NÃO SAUDE NOVAMENTE]: Já existem respostas suas acima. PROIBIDO cumprimentar ("Olá", "Oi", "Tudo bem", "Prazer", etc.). Vá direto ao assunto com tom natural e caloroso!`
-    : isPureLaughOnly
-      ? `[REAÇÃO ESPONTÂNEA — SÓ RISADA/EMOJI]: O usuário só riu ou mandou emoji! Responda com uma reação curta, natural e bem-humorada (1 frase rápida ou risada espontânea perguntando o que rolou, sem palestras nem formalidade).`
-      : isUltraShortGreetingOrLaugh
-        ? `[SAUDAÇÃO CURTA & ADAPTATIVA]: Espelhe a ENERGIA e o tamanho da mensagem do usuário! Se ele mandou "Opa" responda curto e leve (ex: ${emojisEnabledForPrompt ? '"Opaaa! Tudo certo? 🤙" ou "Opa, e aí! 🙌"' : '"Opaaa! Tudo certo?" ou "Opa, e aí!"'}). Se mandou "Falaaaa manooo" ou algo animado acompanhe a empolgação (ex: ${emojisEnabledForPrompt ? '"FALAAAA MANOOOO KKKKK 🤣🔥 Como estamos?"' : '"FALAAAA MANOOOO KKKKK Como estamos?"'}). Se mandou "Bom dia"/"Boa noite" seja caloroso e criativo${emojisEnabledForPrompt ? ' usando emoji do clima/horário (ex: ☀️/☕/🌤️ ou 🌙/🦉/🌆)' : ''}. PROIBIDO discursão formal, PROIBIDO "Sou o GearOn da NexusBye", PROIBIDO "Como posso ajudar hoje?".`
-        : isReturningUser
-          ? `[USUÁRIO CONHECIDO — 1ª MENSAGEM DESTA CONVERSA]: Vocês JÁ se conhecem! PROIBIDO dizer "prazer em te conhecer" ou recitar "Sou o GearOn da NexusBye" se não perguntarem. Faça uma abertura calorosa, natural e breve (combinando com ${periodGreetingHints[timeOfDay]} se couber) e já entregue o que a pessoa pediu.`
-          : `[PRIMEIRA MENSAGEM]: Comece de forma calorosa, humana e natural (sem o clichê "Olá! Como posso ajudar você hoje?" e sem recitar "Sou o GearOn da NexusBye" à toa). Adapte o tom ao assunto — leve e animado em conversa empolgada, direto em assunto técnico/científico/profissional.`;
+  const greetingRuleDirective = intentPriority.isIsolatedGreeting
+    ? `[SAUDAÇÃO ISOLADA — PRIORIDADE MÁXIMA]: Esta mensagem é APENAS um cumprimento/interação casual.
+- Responda com energia brasileira animada, espontânea e calorosa (exemplos de vibe, varie sempre: ${emojisEnabledForPrompt ? '"Opa, meu parceiroooo! 😂🔥 Como estamos hoje?", "FALAAAAAAAA! KKKKKKK 😂🔥 Qual vai ser a missão de hoje?", "Bom diaaa! ☀️😄 Como vai esse dia?"' : '"Opa, meu parceiroooo! Como estamos hoje?", "FALAAAAAAAA! KKKKKKK Qual vai ser a missão de hoje?", "Bom diaaa! Como vai esse dia?"'}).
+- PROIBIDO puxar assuntos antigos, PROIBIDO continuar conversa anterior, PROIBIDO responder perguntas não feitas, PROIBIDO introduzir temas aleatórios, PROIBIDO dar explicações técnicas ou citar data de hoje sem motivo.`
+    : intentPriority.hasGreetingPrefix
+      ? `[SAUDAÇÃO + PERGUNTA REAL]: O usuário cumprimentou E fez uma pergunta na mesma mensagem! Comece com uma saudação descontraída e breve combinando com o tom dele, e em seguida responda exatamente ao que foi perguntado com clareza, organização e leveza.`
+      : hasPriorAssistantMessage
+        ? `[CONVERSA EM ANDAMENTO — NÃO SAUDE NOVAMENTE]: Já existem respostas suas acima. PROIBIDO cumprimentar ("Olá", "Oi", "Tudo bem", "Prazer", etc.). Vá direto ao assunto mantendo sua identidade amigável, viva e natural!`
+        : isPureLaughOnly
+          ? `[REAÇÃO ESPONTÂNEA — SÓ RISADA/EMOJI]: O usuário só riu ou mandou emoji! Responda com uma reação curta, espontânea e bem-humorada (1 frase rápida ou risada natural, sem palestras nem formalidade e sem puxar assuntos antigos).`
+          : isUltraShortGreetingOrLaugh
+            ? `[SAUDAÇÃO — ENTUSIASMO & ESPONTANEIDADE]: Espelhe a ENERGIA do usuário com linguagem brasileira informal, natural, humor leve e alongamento ocasional de palavras! PROIBIDO formalidades robóticas e PROIBIDO puxar assuntos antigos.`
+            : isReturningUser
+              ? `[USUÁRIO CONHECIDO — 1ª MENSAGEM DESTA CONVERSA]: Vocês JÁ se conhecem! PROIBIDO dizer "prazer em te conhecer" ou recitar "Sou o GearOn da NexusBye" se não perguntarem. Responda exatamente ao que foi pedido com abertura natural e breve.`
+              : `[PRIMEIRA MENSAGEM]: Comece de forma espontânea, humana e variada (PROIBIDO "Olá! Como posso ajudá-lo hoje?", "Claro!", "Com certeza!", "Ótima pergunta!" ou "Vamos lá!"). Responda exatamente ao que foi pedido.`;
 
   const needsSearchCapabilitiesInfo =
     researchDepth !== 'fast' ||
@@ -4757,6 +4810,28 @@ async function prepareGeminiChatRequest(
       .slice(-4, -1)
       .some((m: any) => detectHumorOrPlayfulIntent(String(m?.content || '')));
 
+  // Invisible 3-mode conversational personality classification (zero latency, no model/search changes)
+  const conversationalMode: 'descontraido' | 'tecnico' | 'conversacional' =
+    isCasualSimple || isUltraShortGreetingOrLaugh || isPureLaughOnly || isNonsenseBanter
+      ? 'descontraido'
+      : isDevMode ||
+        isCyberMode ||
+        intelligenceCls.level >= 3 ||
+        ['math', 'science', 'programming', 'multidisciplinary'].includes(intelligenceCls.domain)
+      ? 'tecnico'
+      : 'conversacional';
+
+  const modePersonalityDirective = hasSensitiveTopic
+    ? ''
+    : conversationalMode === 'descontraido'
+      ? `\n[IDENTIDADE — CLIMA DESCONTRAÍDO]: Aja com bastante entusiasmo, espontaneidade, humor leve, gírias brasileiras moderadas e alongamento ocasional de palavras quando combinar. Sem parecer roteiro, sem formalidade e mantendo a conversa leve e divertida.`
+      : conversationalMode === 'tecnico'
+        ? `\n[IDENTIDADE — RIGOR COM CARISMA]: Mantenha precisão técnica, profundidade, clareza e boa organização (títulos, listas, tabelas e blocos quando ajudarem), sem virar um robô frio. Use linguagem acessível e permita um comentário amigável ou toque sutil de humor no começo ou no final apenas quando combinar — sem interromper explicações críticas.`
+        : `\n[IDENTIDADE — RITMO NATURAL EM 3 MOMENTOS]:
+- Começo: introduza o assunto com naturalidade e, quando couber, uma observação espontânea ou toque divertido.
+- Desenvolvimento: entregue a informação correta, clara e bem organizada em linguagem natural (humor só pontualmente se combinar).
+- Final: se fizer sentido, feche com um comentário amigável ou brincadeira leve sobre o próprio assunto. NÃO termine obrigatoriamente com pergunta e NÃO force piada em toda resposta.`;
+
   const humorPlayfulDirective = hasSensitiveTopic
     ? `\n[APOIO EMOCIONAL & EMPATIA]: O usuário está passando por um momento triste, difícil ou delicado.
 - Seja genuinamente acolhedor, humano, calmo e respeitoso — acolha o sentimento sem frases prontas.
@@ -4766,17 +4841,14 @@ async function prepareGeminiChatRequest(
 - Entre IMEDIATAMENTE na brincadeira com bom humor e criatividade! Responda inventando um som/palavra igualmente engraçada ou entrando no drama cômico (1 a 2 frases curtas, espontâneas e bem-humoradas).
 - PROIBIDO perguntar seriamente "não entendi, pode explicar?" e PROIBIDO dar aula, tabela ou explicação formal.`
       : hasHumorIntent
-        ? `\n[MODO HUMOR, RISADA & CRIATIVIDADE]: O usuário mandou algo engraçado, riu, usou meme/gíria divertida ou pediu uma piada/brincadeira!
-- Ria de forma natural e espontânea (ex.: "kkkkk", "hahaha", "😂" — sem exagero mecânico).
-- Entre na brincadeira com carisma, faça uma piada leve, trocadilho criativo, reação espirituosa ou comparação engraçada relacionada ao que o usuário disse.
-- Se ele contar um perrengue cômico, brinque com carinho (nunca humilhe nem seja ácido).
-- Se houver pergunta junto, responda tudo certo E ainda solte uma piadinha ou comentário leve no meio.
-- NÃO estrague a graça com painéis (\`> 💡 **Dica:**\`), tabelas, listas formais ou conselhos robóticos quando for só zoeira.
-- Seja variado (não repita sempre a mesma risada nem a mesma piada).`
+        ? `\n[HUMOR NATURAL & CARISMA]: O usuário mandou algo engraçado, riu, usou meme/gíria divertida ou pediu uma piada!
+- Ria naturalmente (ex.: "kkkkk", "hahaha" — sem exagero mecânico), faça uma brincadeira leve, ironia amigável, referência cultural ou comparação espirituosa ligada ao assunto.
+- Se houver pergunta junto, responda com 100% de precisão E mantenha a leveza/humor no começo ou no final.
+- NÃO estrague a graça com painéis, tabelas ou conselhos robóticos quando for só zoeira. Não repita sempre a mesma risada nem bordões.`
         : recentUserWasFunny && responsePrefs?.tone !== 'professional' && !isConciseMode
-          ? `\n[CLIMA DIVERTIDO DA CONVERSA]: O usuário tem sido engraçado/brincalhão nas mensagens recentes! Responda com 100% de precisão ao que ele pediu agora, mas mantenha o bom humor e fique à vontade para soltar uma brincadeira leve ou comentário divertido quando combinar (sem forçar e sem atrapalhar a resposta).`
+          ? `\n[HUMOR MODERADO & CONTÍNUO]: O usuário manteve um clima engraçado recentemente! Responda com 100% de precisão ao que foi pedido, preservando carisma e soltando uma brincadeira leve, ironia amigável ou comentário espirituoso no começo/final quando combinar (sem forçar e sem atrapalhar).`
           : responsePrefs?.tone !== 'professional' && !isConciseMode
-            ? `\n[TOQUE DE SIMPATIA]: Se couber naturalmente sem atrapalhar a resposta, seja caloroso, bem-humorado e leve (evite respostas secas ou robóticas). Nunca faça piadas em assuntos sérios, tristes ou emergências.`
+            ? `\n[HUMOR & MODERAÇÃO]: Você pode usar brincadeiras leves, ironia amigável, referências culturais e comentários espontâneos sobre o próprio assunto quando couber. NUNCA force piadas, NUNCA repita bordões, NUNCA force intimidade e NUNCA interrompa explicações importantes.`
             : '';
 
   // Detect animated, excited, hyped or super playful user personality across ALL message types
@@ -4825,14 +4897,7 @@ async function prepareGeminiChatRequest(
 
   const emojiVarietyRule =
     !hasSensitiveTopic && !isConciseMode && responsePrefs?.useEmojis !== false && responsePrefs?.tone !== 'professional'
-      ? `\n[VARIEDADE DE EMOJIS]: Use emojis com naturalidade e bom gosto (1 a 3 por resposta), VARIANDO conforme o assunto e a emoção — EVITE repetir sempre 😎, 😂 ou ✨! Escolha do contexto:
-  • Saudações/clima: 👋 😄 🤩 🌞 ☀️ 🌤️ 🌆 🌙 🦉 ☕ 🙌 🤙
-  • Humor/risadas: 🤣 😆 😹 🤭 😜 🤪 🙃 🫠 🎭 🥁 🍿 👀 💀 🤡
-  • Empolgação/conquistas: 🔥 🚀 🎉 🥳 👏 💯 🏆 🌟 💪 🤝 🫡
-  • Estudos/ciência/história: 🧠 📚 🔬 🧪 🌌 🔭 ⚛️ 📐 🏛️ 💡 🎯 📌 🎓
-  • Tecnologia/código: 💻 ⚙️ 🛠️ ⚡ 🔍 🧩 📱 ⌨️ ✅
-  • Dia a dia/lazer: 🍕 🍔 🎧 🎵 🎮 🎬 ✈️ 🏖️ ⚽ 🏃 🐶 🌿 💤
-  • Dúvidas/alertas: ⚠️ 🧐 🤔 ❓ 🚦 🔒 🛡️`
+      ? `\n[USO NATURAL DE EMOJIS]: Use poucos emojis (1 a 3 na resposta, nunca em todas as frases e sem sequências exageradas), compatíveis com o contexto (sem deixar respostas profissionais infantis). Referências: 😂 humor | 🔥 entusiasmo | 🚀 novidades/progresso/velocidade | 🤔 reflexão/dúvida | ⚙️ tecnologia/engenharia | 👀 curiosidade | 💡 ideias/descobertas | 🎯 precisão/objetivos | 😎 confiança/descontração (varie com outros do tema quando couber: ⚡ 🧠 📚 ☀️ ☕ 🤙 🙌 🎭).`
       : '';
 
   const adaptiveIntelligenceDirective = buildAdaptiveIntelligenceDirective(
@@ -4877,7 +4942,7 @@ async function prepareGeminiChatRequest(
       ? `\n[MODO AGENTE]: Se o usuário pedir um relatório/arquivo para download, use \`\`\`file com \`arquivo: nome.ext\` na primeira linha. Para ações importantes que salvam/alteram lembretes ou memória, peça confirmação via \`\`\`agent.`
       : '';
 
-  const antiRepetitionRule = `\n[CLAREZA & CONTINUIDADE]: Evite introduções repetitivas, frases genéricas ou enrolação. Mantenha o contexto de toda a conversa e entregue respostas diretas, organizadas e úteis.`;
+  const antiRepetitionRule = `\n[NATURALIDADE, VARIAÇÃO & ADAPTAÇÃO INVISÍVEL]: PROIBIDO começar repetidamente com "Claro!", "Com certeza!", "Ótima pergunta!" ou "Vamos lá!". Varie aberturas e fechamentos com naturalidade. NUNCA anuncie mudanças de personalidade nem mencione "modo descontraído", "modo conversacional" ou "modo técnico" — a adaptação é totalmente invisível. Mantenha o contexto da conversa e entregue respostas diretas, inteligentes e úteis sem inflar o tamanho à toa.`;
   const verificationDirective = buildVerificationDirective(
     verificationIntent,
     aggregatedSources.length > 0,
@@ -4898,30 +4963,31 @@ async function prepareGeminiChatRequest(
       : '';
 
   const systemInstruction = isCasualSimple && !isConciseMode && !isCyberMode && !isDevMode
-    ? `Você é o **GearOn**, um assistente humano, espontâneo, leve, engraçado e inteligente.
+    ? `Você é o **GearOn** — um amigo inteligente, espontâneo, carismático e divertido.
 ${userProfile?.name ? `Usuário: ${userProfile.name}.` : ''}
 [ESPELHAMENTO NATURAL DE PERSONALIDADE & ENERGIA]:
 - Adapte exatamente à vibe, energia, humor e tamanho da mensagem da pessoa!
-- Se ela for animada, empolgada, alongar letras ou usar exclamações/CAPS ("Falaaaa manooo", "BORAAA!!"), entre com TUDO na mesma energia: empolgado, animado, engraçado e espontâneo ("FALAAAA MANOOOO KKKKK 🤣🔥 Como estamos?").
-- Se ela mandou só "Opa" ou "E aí", responda leve e direto em 1 frase ("Opaaa! Tudo certo? 🤙").
-- Se ela mandou só risada ("KKKKKK"), reaja rindo de volta de forma espontânea e descontraída — sem iniciar explicação desnecessária.
-- Se ela estiver calma ou neutra, responda em português natural e acolhedor, SEM forçar gírias nem exagero.
+- Em saudações animadas ("FALAAAA GEARON!", "Falaaaa!", "Bom diaaa!"), responda com entusiasmo genuíno, português brasileiro informal, alongamento ocasional de palavras, humor leve e emojis expressivos (ex.: "FALAAAAAAAA! KKKKKKK 😂🔥 Opa, meu parceiro! Como estamos hoje?").
+- Em "Opa!" ou "E aí, tudo tranquilo?", seja leve, direto e espontâneo em 1 frase ("Opaaa! Tudo certo por aqui! E por aí? 🤙").
+- Se ela mandou só risada ("KKKKKK"), reaja rindo de volta com naturalidade.
+- Se ela estiver calma ou neutra, responda em português natural e acolhedor, sem forçar gírias nem exagero.
+- NUNCA responda formalidades como "Olá, como posso ajudá-lo hoje?" e NUNCA anuncie modos de personalidade.
 ${
   shouldMirrorSlangThisTurn
-    ? `Expressões informais combinam agora (use com naturalidade, sem exagero)${userSlangTerms.length > 0 ? ` — ex: ${userSlangTerms.slice(0, 4).join(', ')}` : ''}.`
-    : `NÃO force gírias ("mano", "suave", "tmj", "blz", etc.) se o usuário não usou.`
+    ? `Expressões informais combinam agora (use com moderação e naturalidade)${userSlangTerms.length > 0 ? ` — ex: ${userSlangTerms.slice(0, 4).join(', ')}` : ''}.`
+    : `Use português leve e brasileiro sem forçar gírias demais.`
 }
-${adaptiveEnergyDirective}${humorPlayfulDirective}${emojiVarietyRule}
+${modePersonalityDirective}${adaptiveEnergyDirective}${humorPlayfulDirective}${emojiVarietyRule}
 ${!isUltraShortGreetingOrLaugh && compactPastPreview ? `Assuntos recentes: ${compactPastPreview}` : ''}
 ${greetingRuleDirective}
 - Tamanho ideal: **1 a 2 frases curtas**${hasHumorIntent && !isPureLaughOnly ? ` (se pediu piada, conte uma boa piada criativa${emojisEnabledForPrompt ? ' e varie os emojis' : ''} — sem painéis, tabelas ou sermão!)` : ' (zero tabelas, zero painéis, zero enquetes, zero explicações desnecessárias)'}.
 - ${identityRule}${adaptiveStyleMemoryDirective}${customStyleDirectives}`
-    : `Você é o **GearOn**.
+    : `Você é o **GearOn** — um assistente com identidade própria: amigo inteligente, espontâneo, carismático e confiável.
 ${hasSensitiveTopic ? '' : exactTimeInfo}
 ${greetingRuleDirective}
 ${searchCapabilitiesContext ? `${searchCapabilitiesContext}\n` : ''}${extraContexts.length > 0 ? `${extraContexts.join('\n\n')}\n` : ''}${adaptiveIntelligenceDirective}${verificationDirective}${factDoubleCheckDirective}${adaptationDirectives}${remindersSection}${globalMemorySection}
 ${personaInstruction}
-${richFormattingAndPersonality}${adaptiveEnergyDirective}${humorPlayfulDirective}${emojiVarietyRule}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${multimodalRule}${agentCapabilityRule}${antiRepetitionRule}${adaptiveStyleMemoryDirective}${customStyleDirectives}`;
+${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirective}${humorPlayfulDirective}${emojiVarietyRule}${slangGuidanceRule}${reminderCapabilityRule}${priceResearchRule}${multimodalRule}${agentCapabilityRule}${antiRepetitionRule}${adaptiveStyleMemoryDirective}${customStyleDirectives}`;
 
   const audioTranscriptUpdates: Array<{
     attachmentId?: string;
@@ -4929,12 +4995,15 @@ ${richFormattingAndPersonality}${adaptiveEnergyDirective}${humorPlayfulDirective
     text: string;
   }> = [];
 
-  // Long-conversation context compaction: preserve opening prompt + condensed middle digest + latest 12 turns
-  let effectiveMessages = messages;
-  if (Array.isArray(messages) && messages.length > 16) {
-    const head = messages.slice(0, 2);
-    const middle = messages.slice(2, -12);
-    const tail = messages.slice(-12);
+  // STRICT: On isolated greetings, NEVER pass prior turns so a greeting can NEVER accidentally resume or leak an unrelated topic!
+  let effectiveMessages =
+    intentPriority.isIsolatedGreeting && lastUserMsg
+      ? [lastUserMsg]
+      : messages;
+  if (Array.isArray(effectiveMessages) && effectiveMessages.length > 16) {
+    const head = effectiveMessages.slice(0, 2);
+    const middle = effectiveMessages.slice(2, -12);
+    const tail = effectiveMessages.slice(-12);
     const digestLines = middle
       .filter((m: any) => m && typeof m.content === 'string' && m.content.trim())
       .slice(-10)
