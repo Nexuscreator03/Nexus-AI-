@@ -15,6 +15,22 @@ export interface AppUpdateEntry {
  */
 export const BUILTIN_APP_UPDATES: AppUpdateEntry[] = [
   {
+    id: 'upd-2026-12-26-intent-priority-isolation',
+    title: 'Prioridade de intenção e fim de assuntos aleatórios nas saudações',
+    summary:
+      'Nova verificação instantânea de intenção (zero chamadas extras de API) antes de pesquisar, recuperar memória ou gerar resposta. Saudações isoladas como "Opa!" ou "Bom dia!" agora ignoram busca na web e não puxam conversas anteriores nem o contexto antigo da conversa atual; mensagens com saudação + pergunta respondem os dois naturalmente; e o histórico de conversas passadas só é resgatado quando o usuário pede explicitamente para continuar um assunto anterior.',
+    category: 'fix',
+    createdAt: Date.parse('2026-12-26T15:15:00-08:00'),
+  },
+  {
+    id: 'upd-2026-12-26-three-mode-personality',
+    title: 'Sistema de personalidade conversacional adaptativa em 3 climas',
+    summary:
+      'Evolução da identidade do GearOn sem alterar modelos, pesquisa, raciocínio, memória ou velocidade. Adaptação invisível entre clima descontraído (saudações animadas, espontâneas e com alongamento ocasional de palavras), conversacional (começo natural, resposta clara e fechamento amigável sem forçar piadas) e técnico (rigor e organização com leveza pontual), além de empatia total em temas delicados, uso contextual de emojis e fim de aberturas repetitivas como "Claro!" e "Ótima pergunta!".',
+    category: 'feature',
+    createdAt: Date.parse('2026-12-26T15:11:00-08:00'),
+  },
+  {
     id: 'upd-2026-12-26-dynamic-summary-titles',
     title: 'Títulos automáticos curtos no histórico ("resumo do resumo")',
     summary:
