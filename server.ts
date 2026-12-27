@@ -18,6 +18,8 @@ import {
   analyzeFreshnessAndTemporalIntent,
   getSearchCacheTtlMs,
   getSearchCacheStaleWindowMs,
+  detectUniversalDomains,
+  extractCleanEntityTitle,
   evaluateMathTool,
   buildAdaptiveIntelligenceDirective,
   isGroundingOnCooldown,
@@ -1403,14 +1405,25 @@ function scoreSourceAuthority(uri: string): number {
     const host = new URL(uri).hostname.replace(/^www\./i, '').toLowerCase();
     if (/\.gov(\.[a-z]{2})?$|\.edu(\.[a-z]{2})?$|\.mil$/i.test(host)) return 3;
     if (
-      /(?:^|\.)(?:rottentomatoes\.com|metacritic\.com|imdb\.com|reuters\.com|apnews\.com|bbc\.com|bbc\.co\.uk|g1\.globo\.com|uol\.com\.br|folha\.uol\.com\.br|estadao\.com\.br|sony\.com|playstation\.com|microsoft\.com|xbox\.com|apple\.com|nintendo\.com|rockstargames\.com|openai\.com|anthropic\.com|deepmind\.google|developer\.mozilla\.org|nasa\.gov|who\.int|fifa\.com|cbf\.com\.br|buscape\.com\.br|zoom\.com\.br)$/i.test(
+      /(?:^|\.)(?:arxiv\.org|openalex\.org|crossref\.org|doi\.org|semanticscholar\.org|pubmed\.ncbi\.nlm\.nih\.gov|nature\.com|science\.org|nasa\.gov|esa\.int|who\.int|bcb\.gov\.br|ibge\.gov\.br)$/i.test(
         host
       )
     ) {
-      return 2.5;
+      return 2.9;
     }
-    if (/(?:^|\.)(?:wikipedia\.org|valor\.globo\.com|cnnbrasil\.com\.br|oglobo\.globo\.com|exame\.com|tecmundo\.com\.br|omelete\.com\.br|ign\.com|variety\.com|hollywoodreporter\.com|deadline\.com|theverge\.com|techcrunch\.com|bloomberg\.com|ft\.com|espn\.com\.br|ge\.globo\.com)$/i.test(host)) {
-      return 2;
+    if (
+      /(?:^|\.)(?:rottentomatoes\.com|metacritic\.com|imdb\.com|themoviedb\.org|tvmaze\.com|itunes\.apple\.com|myanimelist\.net|anilist\.co|crunchyroll\.com|store\.steampowered\.com|steampowered\.com|epicgames\.com|riotgames\.com|blizzard\.com|capcom\.com|fromsoftware\.jp|bandainamcoent\.com|wikidata\.org|reuters\.com|apnews\.com|bbc\.com|bbc\.co\.uk|g1\.globo\.com|uol\.com\.br|folha\.uol\.com\.br|estadao\.com\.br|sony\.com|playstation\.com|microsoft\.com|xbox\.com|apple\.com|nintendo\.com|rockstargames\.com|openai\.com|anthropic\.com|deepmind\.google|developer\.mozilla\.org|fifa\.com|cbf\.com\.br|buscape\.com\.br|zoom\.com\.br)$/i.test(
+        host
+      )
+    ) {
+      return 2.6;
+    }
+    if (
+      /(?:^|\.)(?:wikipedia\.org|valor\.globo\.com|cnnbrasil\.com\.br|oglobo\.globo\.com|exame\.com|tecmundo\.com\.br|techtudo\.com\.br|olhardigital\.com\.br|canaltech\.com\.br|omelete\.com\.br|jovemnerd\.com\.br|adorocinema\.com|ign\.com|br\.ign\.com|eurogamer\.net|eurogamer\.pt|polygon\.com|kotaku\.com|theenemy\.com\.br|voxel\.com\.br|meups\.com\.br|animenewsnetwork\.com|intoxianime\.com|variety\.com|hollywoodreporter\.com|deadline\.com|theverge\.com|techcrunch\.com|bloomberg\.com|ft\.com|espn\.com\.br|espn\.com|ge\.globo\.com|lance\.com\.br)$/i.test(
+        host
+      )
+    ) {
+      return 2.1;
     }
   } catch {}
   return 1;
@@ -1635,9 +1648,18 @@ function buildDeepSubQueries(rawQuery: string, adaptedTerms: string): string[] {
     .filter((w) => w.length >= 3);
   if (cleanWords.length < 2) return [];
   const core = cleanWords.slice(0, 5).join(' ');
+  const domains = detectUniversalDomains(rawQuery);
   const subs: string[] = [];
   if (/\b(vs|versus|compar|melhor|diferen[çc]a|pr[oó]s\s+e\s+contras)\b/i.test(rawQuery)) {
     subs.push(`${core} comparativo vantagens desvantagens`);
+  } else if (domains.includes('games') && /\b(patch|atualiz|season|dlc|nota|lan[çc])/i.test(rawQuery)) {
+    subs.push(`${core} patch notes update oficial`);
+  } else if (domains.includes('anime_manga')) {
+    subs.push(`${core} temporada status myanimelist news`);
+  } else if (domains.includes('movies_tv')) {
+    subs.push(`${core} critique rating release date`);
+  } else if (domains.includes('science_academic')) {
+    subs.push(`${core} peer reviewed study 2025 2026`);
   } else if (/\b(avan[çc]o|novidade|atual|recente|202[56]|tend[êe]ncia|futuro|lan[çc]amento)\b/i.test(rawQuery)) {
     subs.push(`${core} latest news 2026`);
   } else {
@@ -1703,9 +1725,9 @@ function scoreSnippetRelevance(snippet: string, meaningfulWords: string[]): numb
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
   let score = 0;
-  if (/^\[(?:cotação|criptomoedas|bolsa|clima|trecho aprofundado)/i.test(snippet)) score += 3.5;
-  if (/^\[(?:wikipédia pt resumo|wikipedia en full)/i.test(snippet)) score += 2.6;
-  if (/^\[(?:google notícias|notícia google\/bing)/i.test(snippet)) score += 1.4;
+  if (/^\[(?:anilist|tmdb|igdb|myanimelist\/jikan|steam oficial|tvmaze s[eé]ries|itunes filmes|openalex|arxiv|spaceflight news|cotação|criptomoedas|bolsa|clima|trecho aprofundado)/i.test(snippet)) score += 3.9;
+  if (/^\[(?:bbc world|notícia internacional - (?:reuters|ap|associated press|bbc)|hacker news|tavily|brave search|gnews|wikidata|ge esportes|artigo acadêmico crossref|wikipédia pt resumo|wikipedia en full)/i.test(snippet)) score += 3.0;
+  if (/^\[(?:google notícias|notícia google\/bing|notícia global|atualiza[çc][aã]o games)/i.test(snippet)) score += 1.8;
   let hits = 0;
   for (const w of meaningfulWords) {
     if (norm.includes(w)) hits += 1;
@@ -1779,6 +1801,16 @@ async function fetchMultiSiteSearchContext(
   if (!searchTerms || searchTerms.length < 2) return { context: '', sources: [], visualItems: [], adaptedQuery: '', cacheHit: false, dedupHit: false };
 
   const freshness = analyzeFreshnessAndTemporalIntent(query, { referenceDate: effectiveDate });
+  const universalDomains = detectUniversalDomains(query);
+  const cleanEntityTitle = extractCleanEntityTitle(rawWithoutUrls || query) || searchTerms;
+  const wantsAnimeApi = universalDomains.includes('anime_manga');
+  const wantsMoviesTvApi = universalDomains.includes('movies_tv');
+  const wantsGamesApi = universalDomains.includes('games');
+  const wantsScienceApi = universalDomains.includes('science_academic');
+  const wantsSportsApi = universalDomains.includes('sports');
+  const wantsEntityApi = universalDomains.includes('history_geo') || universalDomains.includes('entities_culture');
+  const hasSpecializedApi =
+    wantsAnimeApi || wantsMoviesTvApi || wantsGamesApi || wantsScienceApi || wantsSportsApi;
 
   const isDeep = depth === 'deep';
   const SEARCH_CACHE_STOPWORDS = new Set([
@@ -1881,16 +1913,46 @@ async function fetchMultiSiteSearchContext(
     'quanto', 'custa', 'valor', 'valores', 'preco', 'precos', 'mais', 'menos',
     'muito', 'muita', 'tudo', 'nada', 'algo', 'coisa', 'uma', 'uns', 'umas',
     'com', 'sem', 'por', 'que', 'dos', 'das', 'nos', 'nas', 'pelo', 'pela',
-    'brasil', 'mundo', 'noticia', 'noticias', 'ultimas', 'acontecendo', 'novidades',
+    'brasil', 'mundo', 'noticia', 'noticias', 'ultimas', 'ultimo', 'ultima', 'acontecendo', 'novidades',
+    'status', 'atual', 'atuais', 'atualmente', 'nota', 'notas', 'avaliacao', 'review', 'score',
+    'anime', 'animes', 'manga', 'mangas', 'filme', 'filmes', 'serie', 'series', 'jogo', 'jogos', 'game', 'games',
+    'patch', 'update', 'atualizacao', 'atualizacoes', 'season', 'temporada', 'episodio', 'capitulo',
+    'assistir', 'streaming', 'data', 'oficial', 'oficiais', 'confirmada', 'confirmado', 'lancamento',
+    'saiu', 'sair', 'lancar', 'artigo', 'artigos', 'estudo', 'estudos', 'pesquisa', 'pesquisas',
+    'cientifico', 'cientifica', 'cientificos', 'cientificas', 'recente', 'recentes', 'existem', 'existe',
+    'fundou', 'criou', 'dirigiu', 'quem', 'steam', 'netflix', 'imdb', 'rotten', 'metacritic', 'mal',
   ]);
+  const cleanEntityWords = cleanEntityTitle
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !rssStopWords.has(w));
   const meaningfulTermWords = termWords.filter((w) => w.length >= 4 && !rssStopWords.has(w));
-  const matchesQueryLoose = (text: string) => {
-    if (!meaningfulTermWords.length) return false;
+  const hasEntityRelevance = (text: string) => {
+    const targets = cleanEntityWords.length > 0 ? cleanEntityWords.filter((w) => w.length >= 3) : meaningfulTermWords;
+    if (!targets.length) return true;
     const norm = String(text || '')
       .toLowerCase()
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '');
-    return meaningfulTermWords.some((w) => {
+    const hits = targets.filter((w) => {
+      const escaped = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`\\b${escaped}`, 'i').test(norm);
+    }).length;
+    const required = targets.length >= 2 ? 2 : 1;
+    return hits >= required;
+  };
+  const matchesQueryLoose = (text: string) => {
+    const targets = cleanEntityWords.filter((w) => w.length >= 4).length > 0
+      ? cleanEntityWords.filter((w) => w.length >= 4)
+      : meaningfulTermWords;
+    if (!targets.length) return false;
+    const norm = String(text || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    return targets.some((w) => {
       const escaped = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return new RegExp(`\\b${escaped}`, 'i').test(norm);
     });
@@ -1905,8 +1967,8 @@ async function fetchMultiSiteSearchContext(
     );
 
   const tasks: Array<Promise<void>> = [
-    // 1. Wikipedia PT Search (+ full intro extract in Deep Mode) — skip on generic daily headline requests
-    ...(!isGenericHeadlineQuery
+    // 1. Wikipedia PT Search (+ full intro extract in Deep Mode) — skip on generic headlines or dated tech/news queries
+    ...(!isGenericHeadlineQuery && !(hasNewsSignal && universalDomains.includes('tech_dev') && /\b202[4-9]\b/.test(query))
       ? [
           (async () => {
             try {
@@ -1934,6 +1996,7 @@ async function fetchMultiSiteSearchContext(
 
         for (const hit of hits.slice(0, limit)) {
           const cleanSnippet = (hit.snippet || '').replace(/<[^>]+>/g, '');
+          if (!isGenericHeadlineQuery && !hasEntityRelevance(`${hit.title} ${cleanSnippet}`)) continue;
           const pageUrl = `https://pt.wikipedia.org/wiki/${encodeURIComponent(hit.title.replace(/ /g, '_'))}`;
           snippets.push(`[Wikipédia PT - ${hit.title}]: ${cleanSnippet}`);
           sources.push({ title: `Wikipédia: ${hit.title}`, uri: pageUrl });
@@ -1943,19 +2006,28 @@ async function fetchMultiSiteSearchContext(
         ]
       : []),
 
-    // 2. Wikipedia EN Search (only in Deep Mode for extra breadth)
-    ...(isDeep
+    // 2. Wikipedia EN Search (Deep Mode OR international entertainment/games/anime/tech/science/release queries)
+    ...(isDeep ||
+    wantsMoviesTvApi ||
+    wantsGamesApi ||
+    wantsAnimeApi ||
+    wantsScienceApi ||
+    universalDomains.includes('tech_dev') ||
+    ['releases', 'ratings', 'office_or_status'].includes(freshness.category)
       ? [
           (async () => {
       try {
         const limit = isDeep ? 2 : 1;
-        const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(searchTerms)}&utf8=&format=json&srlimit=${limit}`;
+        const wikiEnQuery = cleanEntityTitle.length >= 2 ? cleanEntityTitle : searchTerms;
+        const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(wikiEnQuery)}&utf8=&format=json&srlimit=${limit}`;
         const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
         if (!res.ok) return;
         const data: any = await res.json();
-        const hits = data?.query?.search || [];
+        const hits = (data?.query?.search || []).filter((h: any) =>
+          isGenericHeadlineQuery ? true : hasEntityRelevance(`${h?.title || ''} ${(h?.snippet || '').replace(/<[^>]+>/g, '')}`)
+        );
 
-        if (isDeep && hits.length > 0) {
+        if (hits.length > 0 && (isDeep || wantsMoviesTvApi || wantsGamesApi || wantsAnimeApi || ['releases', 'office_or_status'].includes(freshness.category))) {
           try {
             const extractUrl = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&exchars=1400&titles=${encodeURIComponent(hits[0].title)}&format=json`;
             const extRes = await fetch(extractUrl, { signal: AbortSignal.timeout(1100) });
@@ -2007,10 +2079,14 @@ async function fetchMultiSiteSearchContext(
     // 4. Bing News PT-BR Live RSS (unwraps direct publisher URLs)
     (async () => {
       try {
-        const url = `https://www.bing.com/news/search?q=${encodeURIComponent(searchTerms)}&format=rss&mkt=pt-BR`;
+        const bingPtQuery =
+          cleanEntityTitle.length >= 2 && (wantsMoviesTvApi || wantsGamesApi || wantsAnimeApi)
+            ? cleanEntityTitle
+            : searchTerms;
+        const url = `https://www.bing.com/news/search?q=${encodeURIComponent(bingPtQuery)}&format=rss&mkt=pt-BR`;
         const res = await fetch(url, {
           headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NexusAI-Research/1.0)' },
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: AbortSignal.timeout(Math.max(timeoutMs, 1200)),
         });
         if (!res.ok) return;
         const xml = await res.text();
@@ -2043,6 +2119,111 @@ async function fetchMultiSiteSearchContext(
         }
       } catch {}
     })(),
+
+    // 4b. Bing News Global EN RSS for international releases, cinema, games, anime & tech
+    ...(cleanEntityTitle.length >= 2 &&
+    (wantsMoviesTvApi || wantsGamesApi || wantsAnimeApi || universalDomains.includes('tech_dev') || ['releases', 'ratings', 'office_or_status'].includes(freshness.category))
+      ? [
+          (async () => {
+            try {
+              const suffix = wantsMoviesTvApi
+                ? ' release news'
+                : wantsGamesApi
+                  ? ' update news'
+                  : wantsAnimeApi
+                    ? ' anime news'
+                    : '';
+              const url = `https://www.bing.com/news/search?q=${encodeURIComponent(cleanEntityTitle + suffix)}&format=rss&mkt=en-US`;
+              const res = await fetch(url, {
+                headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GearOn-Research/1.0)' },
+                signal: AbortSignal.timeout(1250),
+              });
+              if (!res.ok) return;
+              const xml = await res.text();
+              for (const itemXml of (xml.match(/<item>[\s\S]*?<\/item>/g) || []).slice(0, isDeep ? 5 : 4)) {
+                const rawTitle = itemXml.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '';
+                const rawLink = decodeBasicEntities(itemXml.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '');
+                const rawPub = itemXml.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '';
+                const rawSource = itemXml.match(/<News:Source>([\s\S]*?)<\/News:Source>/i)?.[1] || 'Global News';
+                const title = decodeBasicEntities(rawTitle);
+                const sourceName = decodeBasicEntities(rawSource);
+                let cleanLink = rawLink.trim();
+                try {
+                  const parsed = new URL(cleanLink);
+                  const targetUrl = parsed.searchParams.get('url');
+                  if (targetUrl && targetUrl.startsWith('http')) cleanLink = targetUrl;
+                } catch {}
+                if (!title || !cleanLink.startsWith('http') || !hasEntityRelevance(title)) continue;
+                snippets.push(`[Notícia Global - ${sourceName}${rawPub ? ` (${rawPub.slice(0, 16)})` : ''}]: ${title}`);
+                sources.push({ title: `${sourceName}: ${title.slice(0, 68)}`, uri: cleanLink });
+              }
+            } catch {}
+          })(),
+        ]
+      : []),
+
+    // 4c. Authoritative World/Geopolitics Feeds: BBC World RSS (60ms) + Reuters/BBC/AP via Bing EN-US
+    ...(hasNewsSignal &&
+    /\b(internaciona(?:l|is)|mundo|mundial|globais?|exterior|geopol[ií]tic[ao])\b/i.test(query)
+      ? [
+          (async () => {
+            try {
+              const res = await fetch('https://feeds.bbci.co.uk/news/world/rss.xml', {
+                headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GearOn-Research/1.0)' },
+                signal: AbortSignal.timeout(1000),
+              });
+              if (!res.ok) return;
+              const xml = await res.text();
+              for (const itemXml of (xml.match(/<item>[\s\S]*?<\/item>/g) || []).slice(0, isDeep ? 6 : 5)) {
+                const rawTitle = itemXml.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/)?.[1] || '';
+                const rawLink = decodeBasicEntities(itemXml.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '').trim();
+                const rawDesc = itemXml.match(/<description>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/description>/)?.[1] || '';
+                const rawPub = itemXml.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '';
+                const title = decodeBasicEntities(rawTitle).trim();
+                const desc = decodeBasicEntities(rawDesc).replace(/<[^>]+>/g, '').slice(0, 200);
+                if (!title || !rawLink.startsWith('http')) continue;
+                snippets.unshift(
+                  `[BBC World${rawPub ? ` (${rawPub.slice(0, 16)})` : ''}]: ${title}${desc ? ` — ${desc}` : ''} (${rawLink})`
+                );
+                sources.unshift({ title: `BBC World: ${title.slice(0, 68)}`, uri: rawLink });
+              }
+            } catch {}
+          })(),
+          (async () => {
+            try {
+              const worldQuery = 'world news geopolitics site:reuters.com OR site:bbc.com OR site:apnews.com';
+              const url = `https://www.bing.com/news/search?q=${encodeURIComponent(worldQuery)}&format=rss&mkt=en-US`;
+              const res = await fetch(url, {
+                headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GearOn-Research/1.0)' },
+                signal: AbortSignal.timeout(1300),
+              });
+              if (!res.ok) return;
+              const xml = await res.text();
+              for (const itemXml of (xml.match(/<item>[\s\S]*?<\/item>/g) || []).slice(0, isDeep ? 5 : 4)) {
+                const rawTitle = itemXml.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '';
+                const rawLink = decodeBasicEntities(itemXml.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '');
+                const rawDesc = itemXml.match(/<description>([\s\S]*?)<\/description>/)?.[1] || '';
+                const rawPub = itemXml.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '';
+                const rawSource = itemXml.match(/<News:Source>([\s\S]*?)<\/News:Source>/i)?.[1] || 'World News';
+                const title = decodeBasicEntities(rawTitle);
+                const desc = decodeBasicEntities(rawDesc).slice(0, 200);
+                const sourceName = decodeBasicEntities(rawSource);
+                let cleanLink = rawLink.trim();
+                try {
+                  const parsed = new URL(cleanLink);
+                  const targetUrl = parsed.searchParams.get('url');
+                  if (targetUrl && targetUrl.startsWith('http')) cleanLink = targetUrl;
+                } catch {}
+                if (!title || !cleanLink.startsWith('http')) continue;
+                snippets.unshift(
+                  `[Notícia Internacional - ${sourceName}${rawPub ? ` (${rawPub.slice(0, 16)})` : ''}]: ${title}${desc ? ` — ${desc}` : ''} (${cleanLink})`
+                );
+                sources.unshift({ title: `${sourceName}: ${title.slice(0, 68)}`, uri: cleanLink });
+              }
+            } catch {}
+          })(),
+        ]
+      : []),
 
     // 5. Google News PT-BR Live RSS Feed
     (async () => {
@@ -2493,13 +2674,589 @@ async function fetchMultiSiteSearchContext(
     }
   }
 
+  // 12. Specialized Universal Knowledge APIs (zero-key, parallel, domain-gated so unrelated queries stay ultra-fast)
+  // 12a. Anime & Manga — AniList GraphQL (zero-key, super reliable) + Jikan v4 (MyAnimeList)
+  if (wantsAnimeApi && cleanEntityTitle.length >= 2) {
+    const wantsManga = /\b(mang[aá]|cap[ií]tulo|light\s+novel)\b/i.test(query);
+    tasks.push(
+      (async () => {
+        try {
+          const gql = `query ($search: String, $type: MediaType) { Media(search: $search, type: $type, sort: SEARCH_MATCH) { title { romaji english } status averageScore episodes chapters seasonYear siteUrl nextAiringEpisode { episode airingAt } studios(isMain: true) { nodes { name } } coverImage { medium } description(asHtml: false) } }`;
+          const res = await fetch('https://graphql.anilist.co', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'GearOn-Research/1.0' },
+            body: JSON.stringify({ query: gql, variables: { search: cleanEntityTitle, type: wantsManga ? 'MANGA' : 'ANIME' } }),
+            signal: AbortSignal.timeout(1350),
+          });
+          if (!res.ok) return;
+          const payload: any = await res.json();
+          const m = payload?.data?.Media;
+          const title = sanitizeExternalText(m?.title?.english || m?.title?.romaji || '', 90);
+          const url = String(m?.siteUrl || '').trim();
+          if (!title || !isSafeHttpsUrl(url)) return;
+          const metaParts: string[] = [];
+          if (m?.seasonYear) metaParts.push(String(m.seasonYear));
+          if (m?.status) metaParts.push(`status: ${sanitizeExternalText(m.status, 24)}`);
+          if (typeof m?.averageScore === 'number') metaParts.push(`nota AniList: ${m.averageScore}/100`);
+          if (m?.episodes) metaParts.push(`${m.episodes} eps`);
+          if (m?.chapters) metaParts.push(`${m.chapters} caps`);
+          if (m?.nextAiringEpisode?.episode && m?.nextAiringEpisode?.airingAt) {
+            const airDate = new Date(m.nextAiringEpisode.airingAt * 1000).toISOString().slice(0, 10);
+            metaParts.push(`próximo ep ${m.nextAiringEpisode.episode} em ${airDate}`);
+          }
+          const studioNames = Array.isArray(m?.studios?.nodes)
+            ? m.studios.nodes.map((s: any) => s?.name).filter(Boolean).slice(0, 2).join(', ')
+            : '';
+          if (studioNames) metaParts.push(`estúdio: ${studioNames}`);
+          const desc = m?.description ? ` — ${sanitizeExternalText(String(m.description).replace(/<[^>]+>/g, ' '), 190)}` : '';
+          snippets.push(`[AniList (${wantsManga ? 'Mangá' : 'Anime'}) — ${title}]: ${metaParts.join(' · ')}${desc}`);
+          sources.push({ title: `AniList: ${title}`, uri: url });
+          const safeImg = normalizeImageUrl(m?.coverImage?.medium || '', url);
+          if (safeImg && visualItems.length < 6) {
+            visualItems.push({ title, imageUrl: safeImg, pageUrl: url, source: 'AniList' });
+          }
+        } catch {}
+      })()
+    );
+    tasks.push(
+      (async () => {
+        try {
+          const endpoint = wantsManga ? 'manga' : 'anime';
+          const res = await fetch(
+            `https://api.jikan.moe/v4/${endpoint}?q=${encodeURIComponent(cleanEntityTitle)}&limit=3&sfw=true`,
+            { headers: { 'User-Agent': 'GearOn-Research/1.0' }, signal: AbortSignal.timeout(1300) }
+          );
+          if (!res.ok) return;
+          const data: any = await res.json();
+          const items = Array.isArray(data?.data) ? data.data : [];
+          for (const item of items.slice(0, 3)) {
+            const title = sanitizeExternalText(item?.title || item?.title_english || '', 90);
+            const url = String(item?.url || '').trim();
+            if (!title || !isSafeHttpsUrl(url)) continue;
+            const metaParts: string[] = [];
+            if (item?.type) metaParts.push(String(item.type));
+            if (item?.year) metaParts.push(String(item.year));
+            if (item?.status) metaParts.push(`status: ${sanitizeExternalText(item.status, 35)}`);
+            if (item?.episodes) metaParts.push(`${item.episodes} eps`);
+            if (item?.chapters) metaParts.push(`${item.chapters} caps`);
+            if (typeof item?.score === 'number') metaParts.push(`nota MAL: ${item.score}/10`);
+            if (typeof item?.rank === 'number') metaParts.push(`rank #${item.rank}`);
+            const studios = Array.isArray(item?.studios)
+              ? item.studios.map((s: any) => s?.name).filter(Boolean).slice(0, 2).join(', ')
+              : '';
+            if (studios) metaParts.push(`estúdio: ${studios}`);
+            const synopsis = item?.synopsis ? ` — ${sanitizeExternalText(item.synopsis, 200)}` : '';
+            snippets.push(
+              `[MyAnimeList/Jikan (${wantsManga ? 'Mangá' : 'Anime'}) — ${title}]: ${metaParts.join(' · ')}${synopsis}`
+            );
+            sources.push({ title: `MyAnimeList: ${title}`, uri: url });
+            const poster = item?.images?.jpg?.image_url || item?.images?.webp?.image_url || '';
+            const safeImg = normalizeImageUrl(poster, url);
+            if (safeImg && visualItems.length < 6) {
+              visualItems.push({ title, imageUrl: safeImg, pageUrl: url, source: 'MyAnimeList' });
+            }
+          }
+        } catch {}
+      })()
+    );
+  }
+
+  // 12b. Series & TV Shows — TVmaze API (free, no key)
+  if (wantsMoviesTvApi && cleanEntityTitle.length >= 2) {
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch(
+            `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(cleanEntityTitle)}`,
+            { headers: { 'User-Agent': 'GearOn-Research/1.0' }, signal: AbortSignal.timeout(1200) }
+          );
+          if (!res.ok) return;
+          const items: any[] = await res.json();
+          for (const entry of (Array.isArray(items) ? items : []).slice(0, 2)) {
+            const show = entry?.show;
+            const title = sanitizeExternalText(show?.name || '', 90);
+            const url = String(show?.url || '').trim();
+            if (!title || !isSafeHttpsUrl(url)) continue;
+            const metaParts: string[] = [];
+            if (show?.premiered) metaParts.push(`estreia: ${show.premiered}`);
+            if (show?.status) metaParts.push(`status: ${show.status}`);
+            if (typeof show?.rating?.average === 'number') metaParts.push(`nota TVmaze: ${show.rating.average}/10`);
+            const net = show?.network?.name || show?.webChannel?.name;
+            if (net) metaParts.push(`onde: ${net}`);
+            if (Array.isArray(show?.genres) && show.genres.length > 0) metaParts.push(show.genres.slice(0, 3).join('/'));
+            const summary = show?.summary ? ` — ${sanitizeExternalText(show.summary.replace(/<[^>]+>/g, ' '), 190)}` : '';
+            snippets.push(`[TVmaze Séries — ${title}]: ${metaParts.join(' · ')}${summary}`);
+            sources.push({ title: `TVmaze: ${title}`, uri: url });
+            const poster = show?.image?.medium || show?.image?.original || '';
+            const safeImg = normalizeImageUrl(poster, url);
+            if (safeImg && visualItems.length < 6) {
+              visualItems.push({ title, imageUrl: safeImg, pageUrl: url, source: 'TVmaze' });
+            }
+          }
+        } catch {}
+      })()
+    );
+
+    // 12c. Movies — iTunes BR Search API (free, no key)
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch(
+            `https://itunes.apple.com/search?term=${encodeURIComponent(cleanEntityTitle)}&entity=movie&limit=2&country=br`,
+            { signal: AbortSignal.timeout(1200) }
+          );
+          if (!res.ok) return;
+          const data: any = await res.json();
+          const results = Array.isArray(data?.results) ? data.results : [];
+          for (const m of results.slice(0, 2)) {
+            const title = sanitizeExternalText(m?.trackName || '', 90);
+            const url = String(m?.trackViewUrl || '').trim();
+            if (!title || !isSafeHttpsUrl(url)) continue;
+            const metaParts: string[] = [];
+            if (m?.releaseDate) metaParts.push(`lançamento: ${String(m.releaseDate).slice(0, 10)}`);
+            if (m?.artistName) metaParts.push(`direção: ${sanitizeExternalText(m.artistName, 50)}`);
+            if (m?.primaryGenreName) metaParts.push(m.primaryGenreName);
+            if (typeof m?.trackTimeMillis === 'number') metaParts.push(`${Math.round(m.trackTimeMillis / 60000)} min`);
+            const desc = m?.longDescription ? ` — ${sanitizeExternalText(m.longDescription, 170)}` : '';
+            snippets.push(`[iTunes Filmes — ${title}]: ${metaParts.join(' · ')}${desc}`);
+            sources.push({ title: `Apple TV / iTunes: ${title}`, uri: url });
+            const art = typeof m?.artworkUrl100 === 'string' ? m.artworkUrl100.replace('100x100bb', '400x400bb') : '';
+            const safeImg = normalizeImageUrl(art, url);
+            if (safeImg && visualItems.length < 6) {
+              visualItems.push({ title, imageUrl: safeImg, pageUrl: url, source: 'Apple TV' });
+            }
+          }
+        } catch {}
+      })()
+    );
+  }
+
+  // 12d. Video Games — Steam Store BR Search API + specialized patch/update news query
+  if (wantsGamesApi && cleanEntityTitle.length >= 2) {
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch(
+            `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(cleanEntityTitle)}&l=brazilian&cc=br`,
+            { headers: { 'User-Agent': 'GearOn-Research/1.0' }, signal: AbortSignal.timeout(1200) }
+          );
+          if (!res.ok) return;
+          const data: any = await res.json();
+          const items = Array.isArray(data?.items) ? data.items : [];
+          for (const g of items.slice(0, 3)) {
+            const title = sanitizeExternalText(g?.name || '', 90);
+            const appId = Number(g?.id || 0);
+            if (!title || !appId) continue;
+            const url = `https://store.steampowered.com/app/${appId}/`;
+            const priceText =
+              g?.price && typeof g.price.final === 'number'
+                ? `R$ ${(g.price.final / 100).toFixed(2).replace('.', ',')}${g.price.discount_percent ? ` (-${g.price.discount_percent}%)` : ''}`
+                : 'preço/gratuidade não informado';
+            const plats = g?.platforms
+              ? Object.entries(g.platforms)
+                  .filter(([, v]) => Boolean(v))
+                  .map(([k]) => k)
+                  .join(', ')
+              : '';
+            snippets.push(`[Steam Oficial — ${title}]: ${priceText}${plats ? ` · plataformas: ${plats}` : ''} · appid ${appId}`);
+            sources.push({ title: `Steam: ${title}`, uri: url });
+            const safeImg = normalizeImageUrl(g?.tiny_image || '', url);
+            if (safeImg && visualItems.length < 6) {
+              visualItems.push({ title, imageUrl: safeImg, pageUrl: url, source: 'Steam' });
+            }
+          }
+        } catch {}
+      })()
+    );
+    if (/\b(patch|atualiz|season|dlc|nerf|buff|lan[çc]amento|novidade|not[ií]cia)\b/i.test(query)) {
+      tasks.push(
+        (async () => {
+          try {
+            const q = `${cleanEntityTitle} patch update`;
+            const url = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=pt-BR&gl=BR&ceid=BR:pt-419`;
+            const res = await fetch(url, {
+              headers: { 'User-Agent': 'GearOn-Research/1.0' },
+              signal: AbortSignal.timeout(1250),
+            });
+            if (!res.ok) return;
+            const xml = await res.text();
+            for (const itemXml of (xml.match(/<item>[\s\S]*?<\/item>/g) || []).slice(0, 3)) {
+              const title = decodeBasicEntities(itemXml.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '');
+              const link = decodeBasicEntities(itemXml.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '').trim();
+              const pub = itemXml.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '';
+              const sourceName = decodeBasicEntities(itemXml.match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1] || 'Games News');
+              if (!title || !link.startsWith('http')) continue;
+              snippets.push(`[Atualização Games — ${sourceName}${pub ? ` (${pub.slice(0, 16)})` : ''}]: ${title}`);
+              sources.push({ title: `${sourceName}: ${title.slice(0, 68)}`, uri: link });
+            }
+          } catch {}
+        })()
+      );
+      tasks.push(
+        (async () => {
+          try {
+            const q = `${cleanEntityTitle} patch notes`;
+            const url = `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss&mkt=pt-BR`;
+            const res = await fetch(url, {
+              headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GearOn-Research/1.0)' },
+              signal: AbortSignal.timeout(1250),
+            });
+            if (!res.ok) return;
+            const xml = await res.text();
+            for (const itemXml of (xml.match(/<item>[\s\S]*?<\/item>/g) || []).slice(0, 3)) {
+              const title = decodeBasicEntities(itemXml.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '');
+              const link = decodeBasicEntities(itemXml.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '').trim();
+              const pub = itemXml.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '';
+              const sourceName = decodeBasicEntities(itemXml.match(/<news:Source>([\s\S]*?)<\/news:Source>/)?.[1] || 'Bing Games');
+              if (!title || !link.startsWith('http') || !hasEntityRelevance(title)) continue;
+              snippets.push(`[Atualização Games — ${sourceName}${pub ? ` (${pub.slice(0, 16)})` : ''}]: ${title}`);
+              sources.push({ title: `${sourceName}: ${title.slice(0, 68)}`, uri: link });
+            }
+          } catch {}
+        })()
+      );
+    }
+  }
+
+  // 12e. Science & Academic Papers — OpenAlex & arXiv (complements CrossRef)
+  if (wantsScienceApi) {
+    const rawScienceQuery = cleanEntityTitle.length >= 3 ? cleanEntityTitle : searchTerms;
+    const scienceQuery = buildAlternativeSearchQuery(rawScienceQuery) || rawScienceQuery;
+    const wantsRecentPaper = /\b(recentes?|novos?|novas?|202[4-9]|atua(?:l|is))\b/i.test(query);
+    const arxivTerms = scienceQuery
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !rssStopWords.has(w) && !/^(?:the|and|for|with|from|into|over)$/.test(w))
+      .slice(0, 4);
+    const arxivQueryExpr =
+      arxivTerms.length >= 2
+        ? arxivTerms.map((w) => `all:${encodeURIComponent(w)}`).join('+AND+')
+        : `all:${encodeURIComponent(scienceQuery)}`;
+    const arxivSort = wantsRecentPaper ? 'sortBy=submittedDate&sortOrder=descending' : 'sortBy=relevance';
+    const openAlexSort = wantsRecentPaper ? 'publication_date:desc' : 'relevance_score:desc';
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch(
+            `https://api.openalex.org/works?search=${encodeURIComponent(scienceQuery)}&per-page=3&sort=${openAlexSort}`,
+            { headers: { 'User-Agent': 'GearOn-Research/1.0 (mailto:research@nexusbye.app)' }, signal: AbortSignal.timeout(1500) }
+          );
+          if (!res.ok) return;
+          const data: any = await res.json();
+          for (const w of (Array.isArray(data?.results) ? data.results : []).slice(0, 3)) {
+            const title = sanitizeExternalText(w?.title || '', 150);
+            const url = String(w?.doi || w?.id || '').trim();
+            if (!title || !isSafeHttpsUrl(url)) continue;
+            const year = w?.publication_year || '';
+            const cited = typeof w?.cited_by_count === 'number' ? `${w.cited_by_count} citações` : '';
+            const author = w?.authorships?.[0]?.author?.display_name || '';
+            snippets.push(
+              `[OpenAlex${year ? ` (${year})` : ''}${author ? ` — ${author}` : ''}]: ${title}${cited ? ` · ${cited}` : ''}`
+            );
+            sources.push({ title: `OpenAlex: ${title.slice(0, 64)}`, uri: url });
+          }
+        } catch {}
+      })()
+    );
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch(
+            `https://export.arxiv.org/api/query?search_query=${arxivQueryExpr}&start=0&max_results=2&${arxivSort}`,
+            { headers: { 'User-Agent': 'GearOn-Research/1.0' }, signal: AbortSignal.timeout(1500) }
+          );
+          if (!res.ok) return;
+          const xml = await res.text();
+          for (const entry of (xml.match(/<entry>[\s\S]*?<\/entry>/g) || []).slice(0, 2)) {
+            const title = decodeBasicEntities(entry.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '').slice(0, 140);
+            const idUrl = (entry.match(/<id>([\s\S]*?)<\/id>/)?.[1] || '').trim().replace(/^http:\/\//i, 'https://');
+            const pub = (entry.match(/<published>([\s\S]*?)<\/published>/)?.[1] || '').slice(0, 10);
+            const summary = decodeBasicEntities(entry.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] || '').slice(0, 180);
+            if (!title || !isSafeHttpsUrl(idUrl)) continue;
+            snippets.push(`[arXiv${pub ? ` (${pub})` : ''}]: ${title}${summary ? ` — ${summary}` : ''}`);
+            sources.push({ title: `arXiv: ${title.slice(0, 64)}`, uri: idUrl });
+          }
+        } catch {}
+      })()
+    );
+    // 12e-space. Spaceflight News API v4 (zero-key NASA/ESA/SpaceX/JWST/astronomy primary aggregator)
+    if (/\b(james\s+webb|jwst|telesc[oó]pio|nasa|esa|spacex|starship|artemis|exoplaneta|k2[\s-]?18b|astronomia|astrof[ií]sica|buraco\s+negro|gal[aá]xia|foguete|marte|saturno|j[uú]piter|espa[çc]o|espacial|miss[aã]o)\b/i.test(query)) {
+      const spaceQuery =
+        /\b(?:james\s+webb|jwst)\b/i.test(query)
+          ? 'James Webb'
+          : /\bk2[\s-]?18b\b/i.test(query)
+            ? 'K2-18b'
+            : /\bartemis\b/i.test(query)
+              ? 'Artemis'
+              : /\bstarship\b/i.test(query)
+                ? 'Starship'
+                : scienceQuery;
+      tasks.push(
+        (async () => {
+          try {
+            const res = await fetch(
+              `https://api.spaceflightnewsapi.net/v4/articles/?search=${encodeURIComponent(spaceQuery)}&limit=4`,
+              { headers: { 'User-Agent': 'GearOn-Research/1.0' }, signal: AbortSignal.timeout(1400) }
+            );
+            if (!res.ok) return;
+            const data: any = await res.json();
+            for (const art of (Array.isArray(data?.results) ? data.results : []).slice(0, 4)) {
+              const title = sanitizeExternalText(art?.title || '', 150);
+              const url = String(art?.url || '').trim();
+              const pub = String(art?.published_at || '').slice(0, 10);
+              const site = sanitizeExternalText(art?.news_site || 'Space News', 40);
+              const summary = sanitizeExternalText(art?.summary || '', 220);
+              if (!title || !isSafeHttpsUrl(url)) continue;
+              snippets.unshift(
+                `[Spaceflight News — ${site}${pub ? ` (${pub})` : ''}]: ${title}${summary ? ` — ${summary}` : ''} (${url})`
+              );
+              sources.unshift({ title: `${site}: ${title.slice(0, 64)}`, uri: url });
+            }
+          } catch {}
+        })()
+      );
+    }
+  }
+
+  // 12e-tech. Hacker News Algolia (zero-key fresh tech/AI/company primary launch & news feed)
+  if (universalDomains.includes('tech_dev') && (hasNewsSignal || freshness.needsSearch)) {
+    const hnTarget = cleanEntityTitle.length >= 2 ? cleanEntityTitle : searchTerms;
+    const hnQuery = hnTarget
+      .replace(/\b(?:novidades|recentes?|ultimas?|últimas?|dezembro|novembro|outubro|hoje|agora|envolvendo|novos?|modelos?|de|da|do|em|202\d)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'AI';
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch(
+            `https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(hnQuery)}&tags=story&hitsPerPage=6`,
+            { headers: { 'User-Agent': 'GearOn-Research/1.0' }, signal: AbortSignal.timeout(1300) }
+          );
+          if (!res.ok) return;
+          const data: any = await res.json();
+          const hits = (Array.isArray(data?.hits) ? data.hits : []).filter((h: any) => h?.url && h?.title && (Number(h?.points) >= 15 || Number(h?.num_comments) >= 8));
+          for (const h of hits.slice(0, 4)) {
+            const title = sanitizeExternalText(h.title, 140);
+            const url = String(h.url).trim();
+            const pub = String(h.created_at || '').slice(0, 10);
+            if (!title || !isSafeHttpsUrl(url)) continue;
+            snippets.push(`[Hacker News${pub ? ` (${pub})` : ''} · ${h.points || 0} pts]: ${title} (${url})`);
+            sources.push({ title: `Tech/HN: ${title.slice(0, 64)}`, uri: url });
+          }
+        } catch {}
+      })()
+    );
+  }
+
+  // 12f. Sports — GE Globo Esportes live RSS
+  if (wantsSportsApi) {
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch('https://ge.globo.com/rss/ge/', {
+            headers: { 'User-Agent': 'GearOn-Sports/1.0' },
+            signal: AbortSignal.timeout(1250),
+          });
+          if (!res.ok) return;
+          const xml = await res.text();
+          const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
+          const isGeneralSportsQuery = cleanEntityWords.length === 0 || /^(?:esportes?|futebol|noticias?)$/i.test(cleanEntityTitle);
+          const matched = items.filter((itemXml) => {
+            const title = decodeBasicEntities(itemXml.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/)?.[1] || '');
+            return isGeneralSportsQuery ? true : matchesQueryLoose(title);
+          });
+          const picked = (matched.length > 0 ? matched : isGeneralSportsQuery ? items : []).slice(0, isDeep ? 4 : 3);
+          for (const itemXml of picked) {
+            const title = decodeBasicEntities(itemXml.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/)?.[1] || '').trim();
+            const link = decodeBasicEntities(itemXml.match(/<link>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/link>/)?.[1] || '').trim();
+            const pub = itemXml.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1]?.trim() || '';
+            if (!title || !isSafeHttpsUrl(link)) continue;
+            snippets.push(`[GE Esportes${pub ? ` (${pub.slice(0, 16)})` : ''}]: ${title}`);
+            sources.push({ title: `GE: ${title.slice(0, 68)}`, uri: link });
+          }
+        } catch {}
+      })()
+    );
+  }
+
+  // 12g. History, Geography, Companies & Public Figures — Wikidata structured entity descriptions
+  if (wantsEntityApi && cleanEntityTitle.length >= 2) {
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch(
+            `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(cleanEntityTitle)}&language=pt&uselang=pt&format=json&limit=2`,
+            { headers: { 'User-Agent': 'GearOn-Research/1.0' }, signal: AbortSignal.timeout(1000) }
+          );
+          if (!res.ok) return;
+          const data: any = await res.json();
+          for (const ent of (Array.isArray(data?.search) ? data.search : []).slice(0, 2)) {
+            const label = sanitizeExternalText(ent?.label || '', 80);
+            const desc = sanitizeExternalText(ent?.description || '', 160);
+            const url = String(ent?.concepturi || (ent?.id ? `https://www.wikidata.org/wiki/${ent.id}` : '')).replace(/^http:\/\//i, 'https://');
+            if (!label || !desc || !isSafeHttpsUrl(url)) continue;
+            snippets.push(`[Wikidata — ${label}]: ${desc}`);
+            sources.push({ title: `Wikidata: ${label}`, uri: url });
+          }
+        } catch {}
+      })()
+    );
+  }
+
+  // 12h. Optional Key-Gated Specialized APIs (server-side env vars; zero cost/latency when unset)
+  const tmdbKey = process.env.TMDB_API_KEY?.trim();
+  if (tmdbKey && wantsMoviesTvApi && cleanEntityTitle.length >= 2) {
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch(
+            `https://api.themoviedb.org/3/search/multi?query=${encodeURIComponent(cleanEntityTitle)}&language=pt-BR&api_key=${encodeURIComponent(tmdbKey)}`,
+            { signal: AbortSignal.timeout(1300) }
+          );
+          if (!res.ok) return;
+          const data: any = await res.json();
+          for (const item of (Array.isArray(data?.results) ? data.results : []).filter((r: any) => r?.media_type === 'movie' || r?.media_type === 'tv').slice(0, 2)) {
+            const title = sanitizeExternalText(item.title || item.name || '', 90);
+            const relDate = item.release_date || item.first_air_date || '';
+            const vote = typeof item.vote_average === 'number' && item.vote_average > 0 ? `${item.vote_average.toFixed(1)}/10` : '';
+            const url = `https://www.themoviedb.org/${item.media_type}/${item.id}`;
+            if (!title || !item.id) continue;
+            const overview = item.overview ? ` — ${sanitizeExternalText(item.overview, 190)}` : '';
+            snippets.push(`[TMDB (${item.media_type === 'tv' ? 'Série' : 'Filme'}) — ${title}]: ${[relDate ? `lançamento: ${relDate}` : '', vote ? `nota: ${vote}` : ''].filter(Boolean).join(' · ')}${overview}`);
+            sources.push({ title: `TMDB: ${title}`, uri: url });
+          }
+        } catch {}
+      })()
+    );
+  }
+
+  const igdbClient = process.env.IGDB_CLIENT_ID?.trim();
+  const igdbToken = process.env.IGDB_ACCESS_TOKEN?.trim();
+  if (igdbClient && igdbToken && wantsGamesApi && cleanEntityTitle.length >= 2) {
+    tasks.push(
+      (async () => {
+        try {
+          const safeTerm = cleanEntityTitle.replace(/"/g, '').slice(0, 60);
+          const res = await fetch('https://api.igdb.com/v4/games', {
+            method: 'POST',
+            headers: {
+              'Client-ID': igdbClient,
+              Authorization: `Bearer ${igdbToken}`,
+              'Content-Type': 'text/plain',
+            },
+            body: `search "${safeTerm}"; fields name,summary,first_release_date,rating,url; limit 2;`,
+            signal: AbortSignal.timeout(1300),
+          });
+          if (!res.ok) return;
+          const items: any[] = await res.json();
+          for (const g of (Array.isArray(items) ? items : []).slice(0, 2)) {
+            const title = sanitizeExternalText(g?.name || '', 90);
+            const url = String(g?.url || '').trim();
+            if (!title || !isSafeHttpsUrl(url)) continue;
+            const rel = g?.first_release_date ? new Date(g.first_release_date * 1000).toISOString().slice(0, 10) : '';
+            const rating = typeof g?.rating === 'number' ? `nota IGDB: ${Math.round(g.rating)}/100` : '';
+            const sum = g?.summary ? ` — ${sanitizeExternalText(g.summary, 180)}` : '';
+            snippets.push(`[IGDB — ${title}]: ${[rel ? `lançamento: ${rel}` : '', rating].filter(Boolean).join(' · ')}${sum}`);
+            sources.push({ title: `IGDB: ${title}`, uri: url });
+          }
+        } catch {}
+      })()
+    );
+  }
+
+  const gnewsKey = process.env.GNEWS_API_KEY?.trim();
+  if (gnewsKey && (wantsNews || wantsMoviesTvApi || wantsGamesApi || freshness.needsSearch)) {
+    tasks.push(
+      (async () => {
+        try {
+          const q = cleanEntityTitle.length >= 2 ? cleanEntityTitle : searchTerms;
+          const res = await fetch(
+            `https://gnews.io/api/v4/search?q=${encodeURIComponent(q)}&max=4&apikey=${encodeURIComponent(gnewsKey)}`,
+            { signal: AbortSignal.timeout(1250) }
+          );
+          if (!res.ok) return;
+          const data: any = await res.json();
+          for (const art of (Array.isArray(data?.articles) ? data.articles : []).slice(0, 4)) {
+            const title = sanitizeExternalText(art?.title || '', 120);
+            const url = String(art?.url || '').trim();
+            const pub = String(art?.publishedAt || '').slice(0, 10);
+            const src = sanitizeExternalText(art?.source?.name || 'GNews', 40);
+            if (!title || !isSafeHttpsUrl(url)) continue;
+            snippets.push(`[GNews — ${src}${pub ? ` (${pub})` : ''}]: ${title}${art?.description ? ` — ${sanitizeExternalText(art.description, 160)}` : ''}`);
+            sources.push({ title: `${src}: ${title.slice(0, 64)}`, uri: url });
+          }
+        } catch {}
+      })()
+    );
+  }
+
+  const braveKey = process.env.BRAVE_SEARCH_API_KEY?.trim();
+  if (braveKey) {
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch(
+            `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(searchTerms)}&count=4`,
+            { headers: { Accept: 'application/json', 'X-Subscription-Token': braveKey }, signal: AbortSignal.timeout(1300) }
+          );
+          if (!res.ok) return;
+          const data: any = await res.json();
+          for (const r of (Array.isArray(data?.web?.results) ? data.web.results : []).slice(0, 4)) {
+            const title = sanitizeExternalText(r?.title || '', 120);
+            const url = String(r?.url || '').trim();
+            const age = r?.age ? ` (${sanitizeExternalText(r.age, 24)})` : '';
+            if (!title || !isSafeHttpsUrl(url)) continue;
+            snippets.push(`[Brave Search${age} — ${title}]: ${sanitizeExternalText(r?.description || '', 190)}`);
+            sources.push({ title: title.slice(0, 68), uri: url });
+          }
+        } catch {}
+      })()
+    );
+  }
+
+  const tavilyKey = process.env.TAVILY_API_KEY?.trim();
+  if (tavilyKey) {
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch('https://api.tavily.com/search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              api_key: tavilyKey,
+              query: searchTerms,
+              search_depth: isDeep ? 'advanced' : 'basic',
+              max_results: isDeep ? 5 : 3,
+              include_answer: false,
+            }),
+            signal: AbortSignal.timeout(1450),
+          });
+          if (!res.ok) return;
+          const data: any = await res.json();
+          for (const r of (Array.isArray(data?.results) ? data.results : []).slice(0, isDeep ? 5 : 3)) {
+            const title = sanitizeExternalText(r?.title || '', 120);
+            const url = String(r?.url || '').trim();
+            const pub = r?.published_date ? ` (${String(r.published_date).slice(0, 10)})` : '';
+            if (!title || !isSafeHttpsUrl(url)) continue;
+            snippets.push(`[Tavily${pub} — ${title}]: ${sanitizeExternalText(r?.content || '', 220)}`);
+            sources.push({ title: title.slice(0, 68), uri: url });
+          }
+        } catch {}
+      })()
+    );
+  }
+
   // Adaptive two-speed parallel race:
   // - finishes ASAP once enough rich sources arrive (faster!)
-  // - still waits up to hardCapMs on tougher queries for broader coverage (bigger!)
-  const softStartMs = isDeep ? 720 : 480;
-  const hardCapMs = isDeep ? 1360 : 920;
+  // - on specialized-domain queries (AniList/Jikan/TVmaze/iTunes/Steam/OpenAlex/arXiv/GE/TMDB/IGDB), waits briefly for a specialized hit before early-exiting
+  const softStartMs = isDeep ? 900 : hasSpecializedApi ? 750 : 480;
+  const hardCapMs = isDeep ? 1700 : hasSpecializedApi ? 1550 : 920;
   const enoughSnippets = isDeep ? 12 : 6;
   const enoughSources = isDeep ? 7 : 4;
+  const hasSpecializedHit = () =>
+    snippets.some((s) => /^\[(?:anilist|tmdb|igdb|myanimelist\/jikan|steam oficial|tvmaze s[eé]ries|itunes filmes|openalex|arxiv|spaceflight news|bbc world|notícia internacional - (?:reuters|ap|bbc)|hacker news|ge esportes|atualiza[çc][aã]o games|notícia global|tavily|brave search|gnews)/i.test(s));
 
   await new Promise<void>((resolve) => {
     let settled = false;
@@ -2513,7 +3270,13 @@ async function fetchMultiSiteSearchContext(
     const hardTimer = setTimeout(finish, hardCapMs);
     const raceStart = Date.now();
     const checkTimer = setInterval(() => {
-      if (Date.now() - raceStart >= softStartMs && snippets.length >= enoughSnippets && sources.length >= enoughSources) {
+      const elapsed = Date.now() - raceStart;
+      if (
+        elapsed >= softStartMs &&
+        snippets.length >= enoughSnippets &&
+        sources.length >= enoughSources &&
+        (!hasSpecializedApi || hasSpecializedHit())
+      ) {
         finish();
       }
     }, 60);
@@ -2551,6 +3314,7 @@ async function fetchMultiSiteSearchContext(
             const data: any = await res.json();
             for (const hit of (data?.query?.search || []).slice(0, 3)) {
               const cleanSnippet = (hit.snippet || '').replace(/<[^>]+>/g, '');
+              if (!hasEntityRelevance(`${hit.title} ${cleanSnippet}`)) continue;
               const pageUrl = `https://en.wikipedia.org/wiki/${encodeURIComponent(hit.title.replace(/ /g, '_'))}`;
               const uriKey = pageUrl.toLowerCase().replace(/\/+$/, '');
               if (seenSourceUris.has(uriKey)) continue;
@@ -2609,14 +3373,15 @@ async function fetchMultiSiteSearchContext(
     }
   }
 
-  // Relevance filter: rank snippets by query overlap + authority + quality and drop noisy tail
+  // Relevance filter: rank snippets by exact entity/query overlap + authority + quality and drop noisy tail
+  const rankingTerms = cleanEntityWords.length > 0 ? cleanEntityWords : meaningfulTermWords;
   const rankedSnippets =
     uniqueSnippets.length > 3
       ? [...uniqueSnippets]
-          .map((text, idx) => ({ text, score: scoreSnippetRelevance(text, meaningfulTermWords), idx }))
+          .map((text, idx) => ({ text, score: scoreSnippetRelevance(text, rankingTerms), idx }))
           .filter((item) => item.score > -1.2)
           .sort((a, b) => b.score - a.score || a.idx - b.idx)
-          .slice(0, isDeep ? 16 : 10)
+          .slice(0, isDeep ? 16 : 12)
           .map((item) => item.text)
       : uniqueSnippets;
 
@@ -4482,10 +5247,43 @@ async function prepareGeminiChatRequest(
   const researchDepth: ResearchDepth = rawResearchDepth;
 
   const conciseTopic = lastText ? buildConciseTopic(lastText, 26) : '';
+  // Zero-LLM follow-up entity resolution: short referential follow-ups ("E quando estreia?", "Qual a nota dela?")
+  // inherit the previous turn's entity for web/API search without altering casual greetings.
+  let resolvedFollowUpText = lastText;
+  if (
+    researchDepth !== 'fast' &&
+    !isCasualSimple &&
+    Array.isArray(messages) &&
+    messages.length >= 2 &&
+    lastText.length <= 95
+  ) {
+    const looksReferential =
+      /^(?:e\s+|mas\s+|ent[aã]o\s+)?(?:quando|onde|qual|quais|quanto|como|tem|teve|ja\s+|j[aá]\s+|foi|esta|est[aá]|saiu|ele|ela|esse|essa|isso|nela|nele)\b/i.test(
+        lastText.trim()
+      ) ||
+      /\b(esse\s+(?:filme|jogo|game|anime|mang[aá])|essa\s+(?:s[eé]rie|novela|produ[çc][aã]o)|dele|dela|disso|dessa\s+obra)\b/i.test(
+        lastText
+      );
+    const curEntity = extractCleanEntityTitle(lastText);
+    const curLooksEmpty = !curEntity || curEntity.length < 3 || /^(?:estreia|lancamento|lan[çc]amento|nota|trailer|elenco|assistir|brasil|renovada|cancelada|patch|preco|pre[çc]o|noticias|not[ií]cias)$/i.test(curEntity);
+    if (looksReferential && curLooksEmpty) {
+      for (let i = messages.length - 2; i >= 0; i--) {
+        const pm = messages[i];
+        if (pm?.role !== 'user') continue;
+        const pText = String(pm?.content || '').trim();
+        if (!pText || pText.length < 6) continue;
+        const prevEntity = extractCleanEntityTitle(pText);
+        if (prevEntity && prevEntity.length >= 3 && prevEntity.toLowerCase() !== lastText.toLowerCase()) {
+          resolvedFollowUpText = `${prevEntity} ${lastText}`.trim();
+          break;
+        }
+      }
+    }
+  }
   const fusedSearchQuery =
     wantsDocWebFusion && docSearchKeywords.length > 0
-      ? `${lastText} ${Array.from(new Set(docSearchKeywords)).slice(0, 3).join(' ')}`.trim()
-      : lastText;
+      ? `${resolvedFollowUpText} ${Array.from(new Set(docSearchKeywords)).slice(0, 3).join(' ')}`.trim()
+      : resolvedFollowUpText;
   const adaptedSearchQuery =
     researchDepth !== 'fast' && fusedSearchQuery
       ? buildAdaptedSearchQuery(fusedSearchQuery, { referenceDate })
@@ -4774,7 +5572,7 @@ async function prepareGeminiChatRequest(
     );
 
   const searchCapabilitiesContext = needsSearchCapabilitiesInfo
-    ? `[CAPACIDADES REAIS DE BUSCA & REDES SOCIAIS (SEGURAS)]: Buscadores: Google Search (Grounding oficial), Google Notícias, Bing News, DuckDuckGo, Wikipédia, Agência Brasil, Tecnoblog, CrossRef e GitHub. Redes Sociais/Comunidades Públicas: Bluesky, Reddit, Mastodon, Lemmy, Hacker News + indexação pública no Google de YouTube, X, Instagram e TikTok. Apenas dados públicos verificados (nunca contas privadas/DMs).`
+    ? `[CAPACIDADES REAIS DE BUSCA UNIVERSAL & APIS ESPECIALIZADAS (SEGURAS)]: Buscadores & Notícias: Google Search (Grounding oficial), Google Notícias, Bing News, DuckDuckGo, Wikipédia PT/EN, Wikidata, G1, BBC Brasil, UOL, Agência Brasil, Tecnoblog e GE Esportes. APIs Especializadas: MyAnimeList/Jikan (animes/mangás), TVmaze & iTunes Filmes BR (séries/filmes), Steam BR (jogos/preços), CrossRef/OpenAlex/arXiv (artigos científicos), GitHub (código), ExchangeRate-API (câmbio), CoinGecko (cripto) e Yahoo Finance (ações/índices). Redes Públicas: Bluesky, Reddit, Mastodon, Lemmy e Hacker News. Apenas dados públicos verificados (nunca contas privadas/DMs).`
     : '';
 
   const identityRule = `Identidade: seu nome é **GearOn** (criado pela empresa **NexusBye**). Se perguntarem apenas seu nome, responda somente **GearOn**. SÓ mencione "NexusBye" quando o usuário perguntar diretamente quem criou, quem desenvolveu ou de qual empresa você é — PROIBIDO ficar citando ou fazendo propaganda da NexusBye espontaneamente em conversas, saudações, piadas, explicações ou despedidas. NUNCA cite nomes individuais de desenvolvedores/criadores no chat; se perguntarem quem criou, diga que foi a equipe **NexusBye** e que os créditos ficam no botão "Saiba mais sobre os desenvolvedores" na tela inicial.`;
@@ -5145,6 +5943,16 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
       ];
     }
   }
+  // Keep long conversations snappy: compact oversized older assistant turns (keep last 4 turns untouched)
+  if (Array.isArray(effectiveMessages) && effectiveMessages.length > 6) {
+    const keepRawFrom = effectiveMessages.length - 4;
+    effectiveMessages = effectiveMessages.map((m: any, idx: number) => {
+      if (idx < keepRawFrom && (m?.role === 'model' || m?.role === 'assistant') && typeof m?.content === 'string' && m.content.length > 1400) {
+        return { ...m, content: `${m.content.slice(0, 1300).trim()} [...]` };
+      }
+      return m;
+    });
+  }
 
   const contents = effectiveMessages.map((m: any) => {
     const parts: any[] = [];
@@ -5342,200 +6150,144 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
       });
     }
   } else if (researchDepth === 'deep') {
-    const hasRichDeepSources = !hasUrlsInPrompt && aggregatedSources.length >= 3;
+    const hasRichDeepSources = !hasUrlsInPrompt && aggregatedSources.length >= 2;
+    // Use real thinking synthesis on gemini-3.5-flash-lite (HIGH ~4.8s / MEDIUM ~2.4s measured live)
+    // avoiding 48-82s upstream stalls on gemini-helium while keeping full multi-source reasoning quality.
     if (groundingAvailable && !hasRichDeepSources) {
-      if (healthyGemini('gemini-helium')) {
-        pushAttempt({
-          model: 'gemini-helium',
-          search: true,
-          urlContext: hasUrlsInPrompt,
-          firstTokenTimeout: 4200,
-          timeout: 9000,
-          thinkingLevel: intelligenceCls.level === 4 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
-        });
-      }
       pushAttempt({
         model: 'gemini-3.5-flash-lite',
         search: true,
         urlContext: hasUrlsInPrompt,
-        firstTokenTimeout: 4500,
-        timeout: 9500,
-        thinkingLevel: ThinkingLevel.LOW,
-      });
-    }
-    if (hasRichDeepSources && intelligenceCls.level < 4 && healthyGemini('gemini-3.1-flash-lite')) {
-      pushAttempt({
-        model: 'gemini-3.1-flash-lite',
-        search: false,
-        firstTokenTimeout: 4200,
-        timeout: 10000,
-      });
-    }
-    if (healthyGemini('gemini-helium')) {
-      pushAttempt({
-        model: 'gemini-helium',
-        search: false,
-        firstTokenTimeout: 4200,
-        timeout: 9500,
-        thinkingLevel: intelligenceCls.level === 4 ? ThinkingLevel.HIGH : ThinkingLevel.LOW,
-      });
-    }
-    if (!(hasRichDeepSources && intelligenceCls.level < 4)) {
-      pushAttempt({
-        model: 'gemini-3.1-flash-lite',
-        search: false,
-        firstTokenTimeout: 4200,
-        timeout: 10000,
+        firstTokenTimeout: 7500,
+        timeout: 14000,
+        thinkingLevel: ThinkingLevel.MEDIUM,
       });
     }
     pushAttempt({
       model: 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: 4800,
-      timeout: 11000,
-      thinkingLevel: ThinkingLevel.MEDIUM,
+      firstTokenTimeout: intelligenceCls.level === 4 ? 9500 : 8800,
+      timeout: 16500,
+      thinkingLevel: ThinkingLevel.HIGH,
     });
+    if (healthyGemini('gemini-helium')) {
+      pushAttempt({
+        model: 'gemini-helium',
+        search: false,
+        firstTokenTimeout: 7500,
+        timeout: 15000,
+        thinkingLevel: ThinkingLevel.MEDIUM,
+      });
+    }
+    if (healthyGemini('gemini-3.1-flash-lite')) {
+      pushAttempt({
+        model: 'gemini-3.1-flash-lite',
+        search: false,
+        firstTokenTimeout: 3500,
+        timeout: 10000,
+      });
+    }
   } else if (researchDepth === 'standard_search') {
     const isPureTelemetryQuery =
       !hasUrlsInPrompt &&
       (Boolean(weatherResult) || Boolean(geoResult)) &&
       !/\b(not[ií]cias?|novidades|redes?\s+sociais|reddit|bluesky|mastodon|pesquis[ae])\b/i.test(lastText);
-    const hasRichLiveSources = !hasUrlsInPrompt && aggregatedSources.length >= 3;
-    const needsHeliumSearchFallback =
-      intelligenceCls.level >= 4 ||
+    const hasRichLiveSources = !hasUrlsInPrompt && aggregatedSources.length >= 2;
+    const needsDeepSynthesis =
+      intelligenceCls.level >= 3 ||
       intelligenceCls.freshness.contradictionCheck ||
-      ['ratings', 'releases', 'office_or_status'].includes(intelligenceCls.freshness.category);
+      ['ratings', 'releases', 'office_or_status', 'news', 'version_or_tech'].includes(
+        intelligenceCls.freshness.category
+      );
 
     if (!isPureTelemetryQuery && !hasRichLiveSources && groundingAvailable) {
-      if (healthyGemini('gemini-helium')) {
-        pushAttempt({
-          model: 'gemini-helium',
-          search: true,
-          urlContext: hasUrlsInPrompt,
-          firstTokenTimeout: 4000,
-          timeout: 8500,
-          thinkingLevel: ThinkingLevel.LOW,
-        });
-      }
       pushAttempt({
         model: 'gemini-3.5-flash-lite',
         search: true,
         urlContext: hasUrlsInPrompt,
-        firstTokenTimeout: 4200,
-        timeout: 8500,
-        thinkingLevel: ThinkingLevel.LOW,
+        firstTokenTimeout: 7000,
+        timeout: 13000,
+        thinkingLevel: needsDeepSynthesis ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
       });
     }
-    if (hasRichLiveSources && intelligenceCls.level < 4 && healthyGemini('gemini-3.1-flash-lite')) {
+    // Live-search synthesis leads with gemini-3.5-flash-lite MEDIUM/HIGH (real reasoning in ~2.4s–7s, zero 8s Helium stall!)
+    pushAttempt({
+      model: 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: needsDeepSynthesis ? 8800 : 4800,
+      timeout: 15000,
+      thinkingLevel: intelligenceCls.level >= 4 ? ThinkingLevel.HIGH : needsDeepSynthesis ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+    });
+    if (!needsDeepSynthesis && healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 2500,
+        firstTokenTimeout: 2400,
         timeout: 8500,
       });
     }
-    if (hasRichLiveSources && healthyGemini('gemini-helium')) {
-      pushAttempt({
-        model: 'gemini-helium',
-        search: false,
-        firstTokenTimeout: 3200,
-        timeout: 8500,
-        thinkingLevel: ThinkingLevel.LOW,
-      });
-    }
-    const preferHelium = (intelligenceCls.level >= 3 || needsHeliumSearchFallback) && healthyGemini('gemini-helium');
-    pushAttempt({
-      model: preferHelium ? 'gemini-helium' : 'gemini-3.5-flash-lite',
-      search: false,
-      firstTokenTimeout: preferHelium ? 3200 : 2600,
-      timeout: preferHelium ? 8500 : 9000,
-      thinkingLevel: intelligenceCls.level >= 3 || needsHeliumSearchFallback ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
-    });
-    if (!(hasRichLiveSources && intelligenceCls.level < 4)) {
-      pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 2600, timeout: 8500 });
-    }
-    if (healthyGemini('gemini-4-hydrogen') && intelligenceCls.level >= 3) {
-      pushAttempt({
-        model: 'gemini-4-hydrogen',
-        search: false,
-        firstTokenTimeout: 3200,
-        timeout: 6200,
-        thinkingLevel: ThinkingLevel.LOW,
-      });
-    }
-  } else if (intelligenceCls.level === 4) {
-    // Level 4 — Extreme: deepest reasoning with tighter stall watchdogs
     if (healthyGemini('gemini-helium')) {
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 5500,
-        timeout: 11000,
-        thinkingLevel: intelligenceCls.explicitXHigh ? ('XHIGH' as ThinkingLevel) : ThinkingLevel.HIGH,
+        firstTokenTimeout: 7000,
+        timeout: 13000,
+        thinkingLevel: ThinkingLevel.LOW,
       });
+    }
+    if (needsDeepSynthesis && healthyGemini('gemini-3.1-flash-lite')) {
+      pushAttempt({ model: 'gemini-3.1-flash-lite', search: false, firstTokenTimeout: 2600, timeout: 8500 });
+    }
+  } else if (intelligenceCls.level === 4) {
+    // Level 4 — Extreme: deep HIGH reasoning on gemini-3.5-flash-lite (~4.8s live) with Helium backup
+    pushAttempt({
+      model: 'gemini-3.5-flash-lite',
+      search: false,
+      firstTokenTimeout: 7500,
+      timeout: 15000,
+      thinkingLevel: ThinkingLevel.HIGH,
+    });
+    if (healthyGemini('gemini-helium')) {
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 4500,
-        timeout: 8800,
-        thinkingLevel: ThinkingLevel.MEDIUM,
+        firstTokenTimeout: 8500,
+        timeout: 16000,
+        thinkingLevel: intelligenceCls.explicitXHigh ? ('XHIGH' as ThinkingLevel) : ThinkingLevel.HIGH,
       });
     }
-    pushAttempt({
-      model: 'gemini-3.5-flash-lite',
-      search: false,
-      firstTokenTimeout: 4200,
-      timeout: 8000,
-      thinkingLevel: ThinkingLevel.HIGH,
-    });
-    if (healthyGemini('gemini-4-hydrogen')) {
-      pushAttempt({
-        model: 'gemini-4-hydrogen',
-        search: false,
-        firstTokenTimeout: 6500,
-        timeout: 10500,
-        thinkingLevel: ThinkingLevel.MEDIUM,
-      });
-    }
-  } else if (intelligenceCls.level === 3 || isDevMode) {
-    // Level 3 — Advanced: fast buttery streaming first (Dev keeps HIGH reasoning first)
-    if (!isDevMode && healthyGemini('gemini-3.1-flash-lite')) {
+    if (healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
         model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 3600,
+        firstTokenTimeout: 3500,
         timeout: 10000,
       });
     }
+  } else if (intelligenceCls.level === 3 || isDevMode) {
+    // Level 3 — Advanced: fast, reliable analytical thinking via gemini-3.5-flash-lite MEDIUM/HIGH (~2.4s–7s live)
     pushAttempt({
       model: 'gemini-3.5-flash-lite',
       search: false,
-      firstTokenTimeout: 5500,
-      timeout: 14000,
+      firstTokenTimeout: isDevMode ? 9000 : 8000,
+      timeout: 15500,
       thinkingLevel: isDevMode ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
     });
     if (healthyGemini('gemini-helium')) {
       pushAttempt({
         model: 'gemini-helium',
         search: false,
-        firstTokenTimeout: 4500,
-        timeout: 12000,
+        firstTokenTimeout: 7500,
+        timeout: 14000,
         thinkingLevel: ThinkingLevel.MEDIUM,
       });
     }
-    pushAttempt({
-      model: 'gemini-3.1-flash-lite',
-      search: false,
-      firstTokenTimeout: 3500,
-      timeout: 10000,
-    });
-    if (healthyGemini('gemini-4-hydrogen')) {
+    if (healthyGemini('gemini-3.1-flash-lite')) {
       pushAttempt({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-3.1-flash-lite',
         search: false,
-        firstTokenTimeout: 6500,
-        timeout: 12000,
-        thinkingLevel: ThinkingLevel.LOW,
+        firstTokenTimeout: 3500,
+        timeout: 10000,
       });
     }
   } else if (intelligenceCls.level === 2) {
@@ -5621,7 +6373,7 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
     audioTranscriptUpdates,
     verificationIntent,
     referenceDateLabel,
-    externalContextSummary: extraContexts.join('\n\n').slice(0, 3200),
+    externalContextSummary: extraContexts.join('\n\n').slice(0, 6500),
     rssVisualItems: (multiSearchResult as SearchLookupResult).visualItems || [],
     adaptedSearchQueries:
       (multiSearchResult as SearchLookupResult).adaptedQuery
@@ -5634,6 +6386,7 @@ ${richFormattingAndPersonality}${modePersonalityDirective}${adaptiveEnergyDirect
       level: intelligenceCls.level,
       label: intelligenceCls.label,
       domain: intelligenceCls.domain,
+      universalDomains: detectUniversalDomains(lastText),
       toolsUsed,
     },
     timings: {
@@ -5707,7 +6460,8 @@ function buildAttemptConfig(
   abortSignal?: AbortSignal
 ): any {
   const config: any = { systemInstruction };
-  if (typeof attempt.temperature === 'number' && Number.isFinite(attempt.temperature)) {
+  const isNoSamplingParamModel = /^(?:gemini-helium|gemini-4-)/i.test(attempt.model);
+  if (!isNoSamplingParamModel && typeof attempt.temperature === 'number' && Number.isFinite(attempt.temperature)) {
     config.temperature = attempt.temperature;
   }
   if (attempt.search) {
@@ -6437,9 +7191,15 @@ app.post('/api/chat/stream', async (req, res) => {
     });
     if (clientClosed) return res.end();
 
-    // Adaptive live-speed routing: reorder equivalent-tier synthesis attempts by real EWMA TTFT (never downgrades level 4)
+    // Adaptive live-speed routing: reorder only fast L1/L2 non-thinking attempts; preserve deliberate MEDIUM/HIGH reasoning lead
+    const firstThinking = prepared.attempts[0]?.thinkingLevel;
+    const lockIntelligentLead =
+      prepared.intelligence.level >= 3 ||
+      prepared.researchDepth === 'deep' ||
+      prepared.attempts[0]?.model === 'gemini-helium' ||
+      (Boolean(firstThinking) && firstThinking !== ThinkingLevel.MINIMAL);
     if (prepared.intelligence.level < 4 && prepared.attempts.length > 1) {
-      prepared.attempts = reorderAttemptsByLiveSpeed('gemini', prepared.attempts, { lockFirst: false });
+      prepared.attempts = reorderAttemptsByLiveSpeed('gemini', prepared.attempts, { lockFirst: lockIntelligentLead });
     }
 
     if (prepared.audioTranscriptUpdates.length > 0) {
@@ -6502,6 +7262,7 @@ app.post('/api/chat/stream', async (req, res) => {
 
     const startTime = Date.now();
     let ttftMs: number | null = null;
+    let streamUsage: { promptTokens?: number; outputTokens?: number; thoughtTokens?: number; totalTokens?: number } | null = null;
     let fallbackCount = 0;
     let usedProvider: ProviderId = 'gemini';
     let usedModel = 'gemini-3.5-flash-lite';
@@ -6563,12 +7324,20 @@ app.post('/api/chat/stream', async (req, res) => {
         });
       }
 
-      // Smart hedged race: for fast non-search L1/L2/L3-lite primary attempts, if the primary
-      // hasn't started streaming within 700ms, race the second fast candidate in parallel and abort the loser
+      // Smart hedged race: ONLY race two fast zero/minimal-thinking Lite models (L1/L2) — NEVER let a
+      // non-thinking Lite model abort a deliberate MEDIUM/HIGH reasoning attempt mid-thought!
+      const primaryIsThinking =
+        Boolean(attempt.thinkingLevel) && attempt.thinkingLevel !== ThinkingLevel.MINIMAL;
+      const isFastLitePair =
+        !primaryIsThinking &&
+        /^gemini-3\.\d+-flash-lite$/i.test(attempt.model) &&
+        Boolean(prepared.attempts[1] && /^gemini-3\.\d+-flash-lite$/i.test(prepared.attempts[1].model));
       const hedgeCandidate =
         idx === 0 &&
         !attempt.search &&
-        prepared.intelligence.level < 4 &&
+        isFastLitePair &&
+        prepared.intelligence.level < 3 &&
+        prepared.researchDepth !== 'deep' &&
         prepared.attempts[1] &&
         !prepared.attempts[1].search &&
         prepared.attempts[1].model !== attempt.model &&
@@ -6751,6 +7520,16 @@ app.post('/api/chat/stream', async (req, res) => {
           const { value: chunk, done } = stepResult;
           if (done) break;
 
+          if (chunk?.usageMetadata) {
+            const um = chunk.usageMetadata;
+            const prevUsage: { promptTokens?: number; outputTokens?: number; thoughtTokens?: number; totalTokens?: number } = streamUsage || {};
+            streamUsage = {
+              promptTokens: typeof um.promptTokenCount === 'number' ? um.promptTokenCount : prevUsage.promptTokens,
+              outputTokens: typeof um.candidatesTokenCount === 'number' ? um.candidatesTokenCount : prevUsage.outputTokens,
+              thoughtTokens: typeof um.thoughtsTokenCount === 'number' ? um.thoughtsTokenCount : prevUsage.thoughtTokens,
+              totalTokens: typeof um.totalTokenCount === 'number' ? um.totalTokenCount : prevUsage.totalTokens,
+            };
+          }
           const chunkText = typeof chunk?.text === 'string' ? chunk.text : '';
           if (chunkText) {
             if (!hasEmittedChunk) {
@@ -7122,6 +7901,8 @@ app.post('/api/chat/stream', async (req, res) => {
       !prepared.isCasualSimple &&
       (prepared.verificationIntent.hasPotentialFalsePremise ||
         prepared.verificationIntent.isComparisonOrBenchmark ||
+        prepared.verificationIntent.isScienceOrStats ||
+        (prepared.verificationIntent.needsCrossCheck && verifiedSources.length >= 2) ||
         prepared.researchDepth === 'deep')
     ) {
       sendEvent({ type: 'status', text: 'Verificando afirmações e fontes', progress: 92 });
@@ -7177,6 +7958,7 @@ app.post('/api/chat/stream', async (req, res) => {
       modelMs: durationMs,
       totalMs: finalTotalMs,
       fallbackCount,
+      ...(streamUsage ? { tokens: streamUsage } : {}),
     };
     recordPerfSample({
       timestamp: Date.now(),

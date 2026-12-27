@@ -10,6 +10,19 @@ export type ProblemDomain =
   | 'research'
   | 'multidisciplinary';
 
+export type UniversalKnowledgeDomain =
+  | 'anime_manga'
+  | 'movies_tv'
+  | 'games'
+  | 'science_academic'
+  | 'tech_dev'
+  | 'sports'
+  | 'finance_economy'
+  | 'news_current'
+  | 'history_geo'
+  | 'entities_culture'
+  | 'general';
+
 export type DataVolatility = 'static' | 'low' | 'medium' | 'high' | 'realtime';
 export type TemporalScope = 'past' | 'present' | 'future' | 'mixed' | 'timeless';
 export type FreshnessCategory =
@@ -178,13 +191,13 @@ export function analyzeFreshnessAndTemporalIntent(
   const explicitSearch = /\b(pesquis[ae]r?|busqu[ae]r?|procur[ae]r?|investigu[ae]|na\s+internet|no\s+google|nas\s+redes\s+sociais|verifique\s+online|confir[ae]\s+online|fontes?\s+atuai?s?)\b/i.test(
     norm
   );
-  const hasRatings = /\b(rotten\s*tomatoes|tomatometer|popcornmeter|metacritic|imdb|letterboxd|critica\s+especializada|nota\s+(?:atual|do\s+filme|da\s+serie|do\s+jogo|no\s+rotten|no\s+imdb|no\s+metacritic)|avaliacao\s+(?:atual|dos\s+criticos|do\s+publico)|bilheteria|box\s*office|oscar|emmy|grammy|indicad[oa]s?\s+ao)\b/i.test(
+  const hasRatings = /\b(rotten\s*tomatoes|tomatometer|popcornmeter|metacritic|imdb|letterboxd|myanimelist|\bmal\b|anilist|critica\s+especializada|nota\s+(?:e\s+|atual|dele|dela|disso|do\s+filme|da\s+serie|do\s+anime|do\s+manga|do\s+jogo|no\s+rotten|no\s+imdb|no\s+metacritic|no\s+mal|no\s+myanimelist)|qual\s+(?:[eé]\s+)?a\s+nota\b|avaliacao\s+(?:atual|dos\s+criticos|do\s+publico)|onde\s+assistir|em\s+qual\s+streaming|bilheteria|box\s*office|oscar|emmy|grammy|indicad[oa]s?\s+ao)\b/i.test(
     norm
   );
-  const hasReleases = /\b(estrei[ae]|estreou|estreiam|estreando|lancamento|lancamentos|lancou|lancado|lancada|ja\s+lancou|ja\s+saiu|vai\s+sair|vai\s+lancar|quando\s+(?:estreia|lanca|sai|chega|sera\s+lancad[oa]|vai\s+lancar|vai\s+sair)|data\s+de\s+(?:estreia|lancamento)|previsao\s+de\s+lancamento|adiad[oa]|nova\s+temporada|proximo\s+episodio|temporada\s+\d|trailer\s+oficial|chega\s+(?:aos\s+cinemas|no\s+brasil|na\s+netflix|na\s+hbo|no\s+prime|no\s+disney|no\s+streaming)|catalogo\s+atual|em\s+cartaz)\b/i.test(
+  const hasReleases = /\b(estrei[ae]|estreou|estreiam|estreando|lancamento|lancamentos|lancou|lancado|lancada|ja\s+lancou|ja\s+saiu|ja\s+estreou|vai\s+sair|vai\s+lancar|quando\s+(?:estreia|lanca|sai|chega|sera\s+lancad[oa]|vai\s+lancar|vai\s+sair)|data\s+(?:oficial\s+|confirmada\s+)?de\s+(?:estreia|lancamento)|previsao\s+de\s+lancamento|adiad[oa]|nova\s+temporada|proximo\s+episodio|temporada\s+\d|trailer\s+oficial|chega\s+(?:aos\s+cinemas|no\s+brasil|na\s+netflix|na\s+hbo|no\s+prime|no\s+disney|no\s+streaming)|catalogo\s+atual|em\s+cartaz|filmagens|filmando|em\s+producao|pre[\s-]?producao|pos[\s-]?producao|estagio\s+atual|cena\s+pos[\s-]?creditos)\b/i.test(
     norm
   );
-  const hasNews = /\b(noticias?|manchetes?|ultimas\s+novidades|acontecendo|aconteceu|rolando|hoje\s+em\s+dia|nesta\s+semana|esta\s+semana|neste\s+mes|esse\s+mes|ontem|anteontem|recentemente|ultimamente|trending|em\s+alta|viral|polemica|breaking|ao\s+vivo|tempo\s+real)\b/i.test(
+  const hasNews = /\b(noticias?|manchetes?|ultimas\s+novidades|novidades\s+(?:mais\s+)?recentes?|o\s+que\s+ha\s+de\s+novo|acontecendo|aconteceu|rolando|hoje\s+em\s+dia|nesta\s+semana|esta\s+semana|neste\s+mes|esse\s+mes|ontem|anteontem|recentemente|ultimamente|(?:artigos?|estudos?|pesquisas?|papers?|descobertas?|achados?)\s+(?:cientific[oa]s?\s+)?(?:mais\s+)?recentes?|trending|em\s+alta|viral|polemica|breaking|ao\s+vivo|tempo\s+real)\b/i.test(
     norm
   );
   const hasPrices = /\b(quanto\s+custa|preco|precos|valor\s+(?:atual|medio|de)|quanto\s+(?:ta|esta|sai|vale)|onde\s+comprar|promocao|oferta|salario\s+minimo|gasolina|etanol|aluguel\s+medio|tabela\s+fipe|passagem\s+aerea|plano\s+mais\s+barato|mensalidade|assinatura\s+custa)\b/i.test(
@@ -202,10 +215,10 @@ export function analyzeFreshnessAndTemporalIntent(
   const hasGeo = /\b(coordenadas|onde\s+fica|distancia\s+entre|rota\s+para|minha\s+localizacao|onde\s+estou|perto\s+de\s+mim|endereco\s+de)\b/i.test(
     norm
   );
-  const hasVersionOrTech = /\b(versao\s+(?:atual|mais\s+recente|nova|ultima)|ultima\s+atualizacao|changelog|patch\s*notes?|release\s+notes?|novo\s+modelo|modelo\s+mais\s+recente|ja\s+foi\s+atualizad[oa]|atualizacao\s+d[eoa]|status\s+do\s+servidor|fora\s+do\s+ar|esta\s+caindo)\b/i.test(
+  const hasVersionOrTech = /\b(versao\s+(?:atual|mais\s+recente|nova|ultima)|ultima\s+atualizacao|changelog|patch\s*notes?|release\s+notes?|novo\s+patch|ultimo\s+patch|atualizacao\s+(?:recente|nova|atual)|novo\s+modelo|modelo\s+mais\s+recente|ja\s+foi\s+atualizad[oa]|atualizacao\s+d[eoa]|status\s+(?:atual|do\s+servidor)|fora\s+do\s+ar|esta\s+caindo)\b/i.test(
     norm
   );
-  const hasOfficeOrStatus = /\b(atual\s+(?:presidente|prefeito|governador|papa|ceo|diretor|tecnico|treinador|campeao|lider|ministro|senador|dono)|quem\s+e\s+o\s+(?:atual|novo)\s+|ainda\s+(?:esta\s+vivo|existe|funciona|joga|namora|casad[oa]|no\s+cargo|na\s+empresa)|morreu|faleceu|foi\s+demitid[oa]|se\s+aposentou|renunciou|eleicoes)\b/i.test(
+  const hasOfficeOrStatus = /\b(atual\s+(?:presidente|prefeito|governador|papa|ceo|diretor|tecnico|treinador|campeao|lider|ministro|senador|dono)|quem\s+e\s+o\s+(?:atual|novo)\s+|ainda\s+(?:esta\s+vivo|existe|funciona|joga|namora|casad[oa]|no\s+cargo|na\s+empresa|esta\s+em\s+exibicao|em\s+lancamento|esta\s+saindo)|status\s+atual|estagio\s+atual|ja\s+foi\s+renova|renovad[oa]\s+para|cancelad[oa]|morreu|faleceu|foi\s+demitid[oa]|se\s+aposentou|renunciou|eleicoes)\b/i.test(
     norm
   );
   const hasTemporalAnchorWords = /\b(hoje|agora|atual|atualmente|recente|recentes|ultimo|ultima|ultimos|ultimas|novo|nova|novos|novas|nessa\s+semana|neste\s+ano|esse\s+ano|ano\s+passado|proximo\s+ano|ja\s+(?:aconteceu|saiu|lancou|comecou|terminou|passou)|ainda\s+(?:vai|nao\s+saiu|nao\s+lancou|esta)|em\s+breve|sera\s+que\s+ja)\b/i.test(
@@ -402,6 +415,168 @@ export function getSearchCacheStaleWindowMs(analysis: FreshnessAnalysis): number
   }
 }
 
+/**
+ * Zero-latency universal knowledge domain classifier used ONLY to route specialized
+ * free APIs in parallel when search is already needed (never triggers search by itself).
+ */
+export function detectUniversalDomains(query: string): UniversalKnowledgeDomain[] {
+  const norm = String(query || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!norm) return ['general'];
+
+  const domains: UniversalKnowledgeDomain[] = [];
+
+  if (
+    /\b(anime|animes|manga|mangas|light\s+novel|shonen|seinen|isekai|otaku|crunchyroll|myanimelist|anilist|studio\s+ghibli|mappa|ufotable|toei|episodio|episodios|capitulo|capitulos|ova|dublado|legendado|temporada\s+do\s+anime|one\s+piece|naruto|bleach|dragon\s+ball|jujutsu|frieren|dandadan|solo\s+leveling|attack\s+on\s+titan|shingeki|demon\s+slayer|kimetsu|chainsaw\s+man|my\s+hero|boku\s+no\s+hero|hunter\s+x\s+hunter|death\s+note|fullmetal|vinland\s+saga|blue\s+lock|kaiju|spy\s+x\s+family|sakamoto|bocchi|mob\s+psycho|jojo|berserk|vagabond|tokyo\s+ghoul|steins\s*gate|evangelion|code\s+geass)\b/i.test(
+      norm
+    )
+  ) {
+    domains.push('anime_manga');
+  }
+
+  if (
+    /\b(filme|filmes|serie|series|cinema|cinemas|estreia|estreou|bilheteria|box\s*office|oscar|emmy|golden\s+globe|rotten\s*tomatoes|metacritic|imdb|letterboxd|netflix|hbo|max|prime\s+video|disney\s*\+|apple\s+tv|paramount|elenco|diretor|diretora|temporada|temporadas|episodio|trailer|sinopse|novela|documentario|showrunner|spin[\s-]?off|sequencia|prequela|filmagens|filmando|pre[\s-]?producao|pos[\s-]?producao|em\s+cartaz|cena\s+pos[\s-]?creditos|avengers|vingadores|doomsday|secret\s+wars|marvel|mcu|dc\s+studios|batman|superman|spider[\s-]?man|homem[\s-]?aranha|star\s+wars|jumanji|avatar|dune|duna|lord\s+of\s+the\s+rings|senhor\s+dos\s+aneis|stranger\s+things|severance|the\s+boys|house\s+of\s+the\s+dragon|squid\s+game|round\s+6|jurassic|deadpool|wolverine|mission\s+impossible|missao\s+impossivel|shrek|toy\s+story|frozen|gladiator|gladiador)\b/i.test(
+      norm
+    )
+  ) {
+    domains.push('movies_tv');
+  }
+
+  if (
+    /\b(jogo|jogos|game|games|gamer|steam|playstation|ps4|ps5|xbox|nintendo|switch|epic\s+games|patch|patch\s*notes?|nerf|buff|dlc|expansao|remake|remaster|goty|metacritic|atualizacao\s+do\s+jogo|nova\s+season|passe\s+de\s+batalha|fps|rpg|mmorpg|roguelike|souls[\s-]?like|esports|cblol|major|valorant|league\s+of\s+legends|\blol\b|cs2|counter[\s-]?strike|fortnite|minecraft|roblox|gta|grand\s+theft|elden\s+ring|zelda|god\s+of\s+war|hollow\s+knight|silksong|cyberpunk|witcher|baldur|resident\s+evil|final\s+fantasy|persona|monster\s+hunter|call\s+of\s+duty|ea\s+fc|fifa|baldurs\s+gate|starfield|genshin|honkai|wuthering|helldivers|black\s+myth|wukong|palworld|terrar|stardew|terraria|overwatch|apex\s+legends|dota|half[\s-]?life|portal|the\s+last\s+of\s+us|bloodborne|sekiro|red\s+dead|assassins?\s+creed|mario|pokemon|sonic|halo|diablo|world\s+of\s+warcraft|starcraft|doom|metal\s+gear|silent\s+hill|street\s+fighter|tekken|mortal\s+kombat|bioshock|mass\s+effect|skyrim|fallout|subnautica|hades|celeste|cuphead|undertale|warframe|destiny|valve)\b/i.test(
+      norm
+    )
+  ) {
+    domains.push('games');
+  }
+
+  if (
+    /\b(artigo|artigos|estudo|estudos|paper|papers|pesquisa\s+cientifica|publicacao|doi|arxiv|pubmed|nature|science|evidencia|meta[\s-]?analise|revisao\s+sistematica|fisica|quimica|biologia|astronomia|astrofisica|nasa|esa|spacex|starship|artemis|james\s+webb|jwst|telescopio|galaxia|exoplaneta|k2[\s-]?18b|foguete|buraco\s+negro|genetica|vacina|remedio|cancer|neurociencia|quantica|fusao\s+nuclear|supercondutor|energia\s+escura|materia\s+escura|engenharia|matematica|bateria\s+de\s+estado\s+solido|clima\s+global|mudanca\s+climatica|descoberta|descobertas|cientista|cientistas|laboratorio|experimento)\b/i.test(
+      norm
+    )
+  ) {
+    domains.push('science_academic');
+  }
+
+  if (
+    /\b(software|biblioteca|framework|linguagem|github|open[\s-]?source|api|sdk|llm|modelo\s+de\s+ia|inteligencia\s+artificial|openai|anthropic|gemini|claude|gpt|llama|deepseek|mistral|nvidia|amd|intel|qualcomm|apple|iphone|android|samsung|galaxy|windows|linux|macos|chrome|react|nextjs|node\.?js|python|typescript|rust|docker|kubernetes|versao|changelog|release\s+notes?|benchmark|seguranca\s+cibernetica|vulnerabilidade|cve)\b/i.test(
+      norm
+    )
+  ) {
+    domains.push('tech_dev');
+  }
+
+  if (
+    /\b(futebol|esporte|esportes|placar|jogo\s+de\s+hoje|jogos\s+de\s+hoje|rodada|brasileirao|libertadores|sul[\s-]?americana|copa\s+do\s+brasil|champions\s+league|premier\s+league|la\s+liga|serie\s+a|nba|nfl|mlb|nhl|ufc|mma|boxe|formula\s*1|\bf1\b|motogp|tenis|volei|olimpiadas|copa\s+do\s+mundo|selecao|flamengo|palmeiras|corinthians|sao\s+paulo|santos|gremio|internacional|cruzeiro|atletico|botafogo|vasco|fluminense|bahia|fortaleza|real\s+madrid|barcelona|manchester|liverpool|psg|artilheiro|escalacao|transferencia|contratacao|tecnico|treinador)\b/i.test(
+      norm
+    )
+  ) {
+    domains.push('sports');
+  }
+
+  if (
+    /\b(dolar|usd|euro|eur|libra|gbp|iene|jpy|peso|cambio|cotacao|bitcoin|btc|ethereum|eth|solana|cripto|crypto|ibovespa|b3|bolsa|acao|acoes|dividendo|selic|cdi|ipca|inflacao|pib|juros|economia|banco\s+central|copom|fed|mercado\s+financeiro|fii|tesouro\s+direto|salario\s+minimo)\b/i.test(
+      norm
+    )
+  ) {
+    domains.push('finance_economy');
+  }
+
+  if (
+    /\b(noticia|noticias|manchete|manchetes|governo|presidente|ministro|senado|camara|stf|eleicao|eleicoes|politica|guerra|geopolitica|onu|ue|eua|china|russia|ucrania|israel|oriente\s+medio|brasil|mundo|ultimas|aconteceu|acontecendo)\b/i.test(
+      norm
+    )
+  ) {
+    domains.push('news_current');
+  }
+
+  if (
+    /\b(historia|historico|imperio|revolucao|seculo|guerra\s+mundial|antiguidade|idade\s+media|renascimento|geografia|capital|pais|continente|populacao|territorio|rio|montanha|oceano|fronteira|cultura|mitologia|educacao|enem|vestibular)\b/i.test(
+      norm
+    )
+  ) {
+    domains.push('history_geo');
+  }
+
+  if (
+    /\b(quem\s+(?:e|foi|fundou|criou|dirigiu)|biografia|empresa|companhia|fundador|fundadora|ceo|patrimonio|fortuna|ator|atriz|cantor|cantora|diretor|autor|autora|escritor|youtuber|streamer|influencer|marca|studio|estudio)\b/i.test(
+      norm
+    )
+  ) {
+    domains.push('entities_culture');
+  }
+
+  return domains.length > 0 ? domains : ['general'];
+}
+
+/**
+ * Strips Portuguese question wrappers so specialized entity APIs (Jikan/MAL, TVmaze, iTunes, Steam, Wikidata)
+ * receive the crisp title/entity name (e.g. "Frieren", "Severance", "Elden Ring").
+ */
+export function extractCleanEntityTitle(rawQuery: string): string {
+  // Keep only the first sentence/question clause when followed by metadata sub-clauses (e.g. "Avengers: Doomsday? Filmagens, lançamento...")
+  let clean = String(rawQuery || '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[!?]+(?:\s+|$).*$/s, ' ')
+    .replace(/[.,;"'()[\]{}]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Strip common trailing store/platform/time qualifiers first
+  clean = clean
+    .replace(
+      /\s+(?:na\s+steam|no\s+rotten\s*tomatoes?|no\s+imdb|no\s+metacritic|no\s+myanimelist|no\s+mal|no\s+anilist|na\s+crunchyroll|na\s+netflix|no\s+disney\s*\+|na\s+hbo|no\s+max|no\s+prime\s+video|no\s+ps5|no\s+xbox|no\s+switch|no\s+pc|no\s+brasil|em\s+20\d{2}|hoje|agora|atual|atualmente|oficial|mais\s+recente|recentes?|por\s+favor|pfv)$/gi,
+      ''
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Fast anchor extraction for well-formed PT-BR entity/topic phrases
+  const anchorMatch = clean.match(
+    /(?:(?:sobre|est[aá]gio\s+atual\s+d[eoa]|status\s+atual\s+d[eoa]|situa[çc][aã]o\s+atual\s+d[eoa]|do\s+anime|da\s+s[eé]rie|do\s+mang[aá]|do\s+filme|do\s+jogo|do\s+game|a\s+s[eé]rie|o\s+anime|o\s+mang[aá]|o\s+filme|o\s+jogo|o\s+game|lan[çc]amento\s+d[eoa]|novidades?\s+d[eoa]|patch\s+(?:notes?\s+)?d[eoa]|atualiza[çc][aã]o\s+d[eoa]|not[ií]cias?\s+d[eoa]|fundou\s+(?:a|o)?|criou\s+(?:a|o)?|dirigiu\s+(?:a|o)?)\s+)([A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9\s:'\-+&.]*)$/i
+  );
+  if (anchorMatch?.[1] && anchorMatch[1].trim().length >= 2) {
+    clean = anchorMatch[1].trim();
+  }
+
+  // Strip remaining leading question/meta words iteratively
+  const leadPrefixes = [
+    /^(?:oi+|ol[aá]+|opa+|eae+|e\s+a[ií]+|fala+|salve+|gearon|nexus|por\s+favor|pfv)[\s,]+/i,
+    /^(?:me\s+(?:diz|diga|fala|fale|conta|conte|explica|explique|mostra|mostre)|pode\s+(?:me\s+)?(?:dizer|falar|pesquisar|buscar|verificar|ver)|quero\s+saber|pesquis[ae]r?|busqu[ae]r?|procur[ae]r?|verifiq[ue]|j[aá]\s+saiu|saiu)\s+/i,
+    /^(?:qual|quais|quanto|quando|onde|quem|como|o\s+que)\s+/i,
+    /^(?:[eé]|s[aã]o|foi|custa|t[aá]|est[aá]|vale|estreia|lan[çc]a|sai|chega|assistir|ver|comprar|jogar|existem?|existe|fundou|criou|dirigiu|fez)\s+/i,
+    /^(?:nota|notas|avalia[çc][aã]o|avalia[çc][oõ]es|review|score|ranking|status|est[aá]gio|situa[çc][aã]o|sinopse|data|oficial|confirmad[ao]|pre[çc]o|valor|atualiza[çc][aã]o|patch|patch\s*notes?|pr[oó]xima|nova|novo|novos|novas|[uú]ltima|[uú]ltimo|[uú]ltimas|[uú]ltimos|temporada|epis[oó]dios?|cap[ií]tulos?|bilheteria|lan[çc]amento|estreia|novidades?|not[ií]cias?|informa[çc][oõ]es?|detalhes?|resumo|dados?|artigos?|estudos?|pesquisas?|papers?|cient[ií]fic[oa]s?|recente|recentes|atual|atuais|oficiais?)\s+/i,
+    /^(?:anime|mang[aá]|filme|s[eé]rie|jogo|game|chamado|intitulado)\s+/i,
+    /^(?:e|ou|o|a|os|as|um|uma|d[eoa]s?|sobre|no|na|nos|nas|em|para|por)\s+/i,
+  ];
+  for (let pass = 0; pass < 6; pass++) {
+    let changed = false;
+    for (const re of leadPrefixes) {
+      const next = clean.replace(re, '').trim();
+      if (next && next !== clean) {
+        clean = next;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  // Strip trailing noise again if exposed by anchor extraction
+  clean = clean
+    .replace(
+      /\s+(?:na\s+steam|no\s+rotten\s*tomatoes?|no\s+imdb|no\s+metacritic|no\s+myanimelist|no\s+mal|no\s+anilist|na\s+crunchyroll|na\s+netflix|no\s+disney\s*\+|na\s+hbo|no\s+max|no\s+prime\s+video|no\s+ps5|no\s+xbox|no\s+switch|no\s+pc|no\s+brasil|em\s+20\d{2}|hoje|agora|atual|atualmente|oficial|mais\s+recente|recentes?|por\s+favor|pfv)$/gi,
+      ''
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Cap at 6 words so external search APIs stay sharp
+  const words = clean.split(' ').filter(Boolean);
+  return words.slice(0, 6).join(' ');
+}
+
 export function classifyIntelligenceLevel(
   query: string,
   options: {
@@ -451,11 +626,20 @@ export function classifyIntelligenceLevel(
       raw
     );
   const hasLogicOrPuzzle =
-    /\b(?:charada|enigma|paradoxo|silogismo|fal[aá]cia|contradi[çc][aã]o|demonstre|prove|prova\s+matem[aá]tica|passo\s+a\s+passo|dedu[çc][aã]o|hip[oó]tese|contraexemplo|in[eé]dit[ao]|quantos?\s+.*\s+se\s+|se\s+.*\s+ent[aã]o\s+.*\s+qual|mentem|diz(?:em)?\s+a\s+verdade|cavaleiros?\s+e\s+escravos?|torneira|reservat[oó]rio|velocidade\s+m[eé]dia)\b/i.test(
+    /\b(?:charada|enigma|paradoxo|silogismo|fal[aá]cia|contradi[çc][aã]o|demonstre|prove|prova\s+matem[aá]tica|passo\s+a\s+passo|dedu[çc][aã]o|hip[oó]tese|contraexemplo|in[eé]dit[ao]|quantos?\s+.*\s+se\s+|se\s+.*\s+ent[aã]o\s+.*\s+qual|mentem|diz(?:em)?\s+a\s+verdade|cavaleiros?\s+e\s+escravos?|torneira|reservat[oó]rio|velocidade\s+m[eé]dia|r[oó]tulos?\s+errados?|sem\s+olhar\s+dentro|como\s+descobrir\s+o\s+conte[uú]do|tr[eê]s\s+caixas|moeda\s+falsa|duas\s+portas|pesagens?|racioc[ií]nio\s+l[oó]gico)\b/i.test(
       raw
     );
   const hasAnalysisOrComparison =
-    /\b(?:compar[ae]|diferen[çc]a\s+entre|pr[oó]s\s+e\s+contras|vantagens\s+e\s+desvantagens|trade[\s-]?offs?|analis[ae]|explique|por\s+que|como\s+funciona|resum[ao]|estrat[eé]gia|plano\s+de|planej[ae]|avali[ae]|melhor\s+forma|alternativa)\b/i.test(
+    /\b(?:compar[ae]|diferen[çc]a\s+(?:pr[aá]tica\s+)?entre|pr[oó]s\s+e\s+contras|vantagens\s+e\s+desvantagens|trade[\s-]?offs?|quando\s+usar\s+cada|vale\s+a\s+pena|analis[ae]|explique|por\s+que|como\s+funciona|resum[ao]|estrat[eé]gia|plano\s+de|planej[ae]|avali[ae]|melhor\s+forma|alternativa|rag\b|fine[\s-]?tuning|contexto\s+longo|llm(?:s)?\b|embeddings?\b|transformers?\b)\b/i.test(
+      raw
+    );
+  const hasTechnicalTradeoffComparison =
+    /\b(?:diferen[çc]a\s+(?:pr[aá]tica\s+)?entre|quando\s+usar\s+cada|compar[ae]|trade[\s-]?offs?)\b/i.test(raw) &&
+    /\b(?:rag\b|fine[\s-]?tuning|contexto\s+longo|llm(?:s)?\b|embeddings?\b|banco\s+vetorial|modelo(?:s)?\s+de\s+ia|arquitetura|cache|fila|nosql|sql|rest|graphql|docker|kubernetes)\b/i.test(
+      raw
+    );
+  const hasSynthesisOrCausal =
+    /\b(?:relacion[ae]|se\s+conect(?:ou|a|am)|conex[aã]o\s+entre|impacto\s+(?:de|da|do)|consequ[eê]ncia|causa\s+e\s+efeito|influ[eê]ncia\s+d[eoa]|por\s+tr[aá]s\s+d[eoa]|implica[çc][oõ]es|papel\s+d[eoa]|como\s+.*(?:influenci|afet|transform|ger|lev|provoc))\b/i.test(
       raw
     );
   const hasExtremeSignals =
@@ -477,7 +661,7 @@ export function classifyIntelligenceLevel(
     domain = 'programming';
   } else if (hasLiveSearchSignals) {
     domain = 'research';
-  } else if (hasAnalysisOrComparison || hasLogicOrPuzzle) {
+  } else if (hasAnalysisOrComparison || hasLogicOrPuzzle || hasSynthesisOrCausal) {
     domain = 'analysis';
   }
 
@@ -512,8 +696,16 @@ export function classifyIntelligenceLevel(
     signals.push('logic_puzzle');
   }
   if (hasAnalysisOrComparison) {
-    score += 1;
+    score += 1.3;
     signals.push('analysis');
+  }
+  if (hasTechnicalTradeoffComparison) {
+    score += 1.0;
+    signals.push('tech_tradeoff_comparison');
+  }
+  if (hasSynthesisOrCausal) {
+    score += 1.5;
+    signals.push('synthesis_causal');
   }
   if (hasExtremeSignals) {
     score += 2.6;
@@ -1125,7 +1317,7 @@ export function buildAdaptiveIntelligenceDirective(
     ];
     if (cls.freshness.category === 'ratings') {
       rules.push(
-        `- NOTAS & AVALIAÇÕES (Rotten Tomatoes, IMDb, Metacritic, etc.): informe **somente** números confirmados na pesquisa externa (diferenciando crítica/Tomatometer e público/Popcornmeter quando aplicável). Se não encontrar a nota atual exata, admita claramente que não conseguiu confirmar — NUNCA invente porcentagem ou nota.`
+        `- NOTAS & AVALIAÇÕES (MyAnimeList, Rotten Tomatoes, IMDb, Metacritic, TVmaze, etc.): informe **somente** números confirmados na pesquisa externa (diferenciando crítica/Tomatometer e público/Popcornmeter quando aplicável). Se não encontrar a nota atual exata, admita claramente que não conseguiu confirmar — NUNCA invente porcentagem ou nota.`
       );
     } else if (cls.freshness.category === 'releases') {
       rules.push(
@@ -1134,6 +1326,16 @@ export function buildAdaptiveIntelligenceDirective(
     } else if (cls.freshness.contradictionCheck) {
       rules.push(
         `- VALIDAÇÃO CRUZADA: compare fontes diferentes; se houver contradição (datas, notas, placares, preços ou versões divergentes), **sinalize claramente a divergência** e priorize fontes oficiais e mais recentes.`
+      );
+    }
+    rules.push(
+      `- ESTÁGIO REAL DO CICLO DE VIDA (filmes, séries, jogos, animes, produtos): pelas datas das fontes em relação a **${refLabel}**, classifique com precisão se o projeto está apenas anunciado, em pré-produção, em filmagens/desenvolvimento, em pós-produção, **já lançado/em cartaz/disponível** ou cancelado. NUNCA diga que algo já lançado ainda está "em filmagens" ou "por estrear".`,
+      `- SÍNTESE ANALÍTICA & CONCLUSÃO PRÓPRIA: compreenda e relacione as informações das fontes com seu próprio raciocínio lógico — compare explicações concorrentes, avalie qual tem maior sustentação, explique o contexto, efeitos de segunda ordem e conexões entre os fatos, sem copiar listas cruas de manchetes nem ultrapassar as evidências.`,
+      `- RIGOR EPISTÊMICO: diferencie explicitamente **fato confirmado** (fonte primária/oficial ou múltiplas fontes confiáveis), **hipótese/teoria em aberto**, **previsão/estimativa** e **especulação/rumor**. Considere a data de publicação e sinalize se algum dado for insuficiente ou contraditório.`
+    );
+    if (hasExternalSearchSources) {
+      rules.push(
+        `- REFERÊNCIAS IDENTIFICÁVEIS: ao usar dados pesquisados, cite as principais fontes oficiais/especializadas com datas e **links diretos apenas se constarem literalmente nos resultados recebidos** — nunca invente URLs ou citações.`
       );
     }
     if (!hasExternalSearchSources && options.groundingAvailable === false) {
@@ -1148,20 +1350,20 @@ export function buildAdaptiveIntelligenceDirective(
     const levelNote =
       cls.level === 4
         ? 'Nível 4 (Extremo): máximo rigor analítico, verifique hipóteses, casos-limite, unidades/dimensões, possíveis contraexemplos e alternativas antes de concluir.'
-        : 'Nível 3 (Avançado): estruture o raciocínio em etapas claras, revise coerência lógica e cálculos antes de entregar a resposta.';
+        : 'Nível 3 (Avançado): estruture o raciocínio em etapas claras, revise premissas, coerência lógica e cálculos antes de entregar a resposta.';
     parts.push(
       `[PROTOCOLO INTERNO DE VERIFICAÇÃO — ${levelNote}]:
 Antes de emitir a resposta final (silenciosamente, SEM expor rascunhos privados):
-1. Valide a coerência lógica e cada passagem algébrica ou científica.
-2. Procure contradições, hipóteses ocultas ou casos-limite.
-3. Confirme que a conclusão responde exatamente à pergunta feita.
-4. Se faltar dado ou houver incerteza real, admita explicitamente o que é incerto em vez de chutar.
-5. Nunca invente fontes, estudos, links, resultados de execução ou dados.
-6. Clareza sem enrolação: prefira precisão verificável a textos longos artificiais.`
+1. Analise as **premissas** da pergunta antes de aceitá-las como verdadeiras; se houver premissa falsa, incompleta ou enviesada, corrija com clareza logo no início.
+2. Valide coerência lógica, erros argumentativos, efeitos de segunda ordem e cada passagem científica ou matemática.
+3. Compare explicações concorrentes e aponte qual possui maior sustentação empírica ou lógica.
+4. Separe **fato confirmado**, **hipótese/teoria**, **previsão** e **especulação**; se faltar dado, admita explicitamente em vez de chutar.
+5. Nunca invente fontes, estudos, datas, estatísticas, links ou resultados de execução.
+6. Profundidade real sem enrolação: prefira substância verificável a respostas longas artificiais.`
     );
   } else if (cls.level === 2) {
     parts.push(
-      `[RIGOR ADAPTATIVO — Nível 2 (Intermediário)]: Compare alternativas com clareza, confira cálculos simples, não invente dados e admita quando algo for incerto.`
+      `[RIGOR ADAPTATIVO — Nível 2 (Intermediário)]: Questione premissas duvidosas, compare alternativas com clareza, separe fato de estimativa/rumor, confira cálculos simples e admita quando faltar informação.`
     );
   }
 
@@ -1173,7 +1375,7 @@ Antes de emitir a resposta final (silenciosamente, SEM expor rascunhos privados)
 
   if (hasExternalSearchSources || cls.freshness.needsSearch) {
     parts.push(
-      `[TRANSPARÊNCIA DE FONTES]: Diferencie claramente o que veio de **fontes externas verificadas** do que é conhecimento geral próprio. Cite as fontes/referências consultadas para dados pesquisados e nunca invente links, avaliações ou estatísticas.`
+      `[TRANSPARÊNCIA DE FONTES]: Diferencie claramente o que veio de **fontes externas verificadas** do que é conhecimento geral próprio. Informe quais afirmações foram confirmadas pelas fontes (com data e link direto quando disponível nos resultados) e nunca invente links, avaliações ou estatísticas.`
     );
   }
 

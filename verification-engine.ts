@@ -68,25 +68,25 @@ export function classifySourceAuthority(uri: string): { tier: AuthorityTier; sco
     }
     if (
       /\.edu(\.[a-z]{2})?$/i.test(host) ||
-      /(?:^|\.)(?:arxiv\.org|doi\.org|crossref\.org|pubmed\.ncbi\.nlm\.nih\.gov|nature\.com|science\.org|ieee\.org|acm\.org|sciencedirect\.com|springer\.com|who\.int|nasa\.gov)$/i.test(
+      /(?:^|\.)(?:arxiv\.org|doi\.org|crossref\.org|openalex\.org|semanticscholar\.org|orcid\.org|pubmed\.ncbi\.nlm\.nih\.gov|nature\.com|science\.org|ieee\.org|acm\.org|sciencedirect\.com|springer\.com|who\.int|nasa\.gov|esa\.int)$/i.test(
         host
       )
     ) {
-      return { tier: 'academic', score: 2.8 };
+      return { tier: 'academic', score: 2.85 };
     }
     if (
-      /(?:^|\.)(?:openai\.com|anthropic\.com|deepmind\.google|ai\.google\.dev|developers\.google\.com|developer\.mozilla\.org|docs\.github\.com|github\.com|microsoft\.com|xbox\.com|playstation\.com|sony\.com|apple\.com|nintendo\.com|nvidia\.com|amd\.com|intel\.com|meta\.com|rockstargames\.com|fifa\.com|cbf\.com\.br|rottentomatoes\.com|metacritic\.com|imdb\.com|w3\.org|ietf\.org|python\.org|nodejs\.org|react\.dev|typescriptlang\.org)$/i.test(
+      /(?:^|\.)(?:openai\.com|anthropic\.com|deepmind\.google|ai\.google\.dev|developers\.google\.com|developer\.mozilla\.org|docs\.github\.com|github\.com|microsoft\.com|xbox\.com|playstation\.com|sony\.com|apple\.com|itunes\.apple\.com|nintendo\.com|nvidia\.com|amd\.com|intel\.com|meta\.com|rockstargames\.com|store\.steampowered\.com|steampowered\.com|epicgames\.com|riotgames\.com|blizzard\.com|capcom\.com|ea\.com|ubisoft\.com|fromsoftware\.jp|bandainamcoent\.com|fifa\.com|cbf\.com\.br|rottentomatoes\.com|metacritic\.com|imdb\.com|themoviedb\.org|tvmaze\.com|myanimelist\.net|anilist\.co|crunchyroll\.com|wikidata\.org|bcb\.gov\.br|ibge\.gov\.br|camara\.leg\.br|senado\.leg\.br|stf\.jus\.br|tse\.jus\.br|w3\.org|ietf\.org|python\.org|nodejs\.org|react\.dev|typescriptlang\.org)$/i.test(
         host
       )
     ) {
       return { tier: 'official', score: 2.7 };
     }
     if (
-      /(?:^|\.)(?:reuters\.com|apnews\.com|bbc\.com|bbc\.co\.uk|g1\.globo\.com|uol\.com\.br|folha\.uol\.com\.br|estadao\.com\.br|valor\.globo\.com|oglobo\.globo\.com|cnnbrasil\.com\.br|bloomberg\.com|ft\.com|economist\.com|theverge\.com|techcrunch\.com|arstechnica\.com|wired\.com|variety\.com|hollywoodreporter\.com|deadline\.com|ign\.com|exame\.com|tecmundo\.com\.br|canaltech\.com\.br|ge\.globo\.com|espn\.com\.br|wikipedia\.org|buscape\.com\.br|zoom\.com\.br|lmarena\.ai|artificialanalysis\.ai|huggingface\.co)$/i.test(
+      /(?:^|\.)(?:reuters\.com|apnews\.com|bbc\.com|bbc\.co\.uk|g1\.globo\.com|uol\.com\.br|folha\.uol\.com\.br|estadao\.com\.br|valor\.globo\.com|oglobo\.globo\.com|cnnbrasil\.com\.br|bloomberg\.com|ft\.com|economist\.com|theverge\.com|techcrunch\.com|arstechnica\.com|wired\.com|variety\.com|hollywoodreporter\.com|deadline\.com|ign\.com|br\.ign\.com|eurogamer\.net|eurogamer\.pt|polygon\.com|kotaku\.com|animenewsnetwork\.com|intoxianime\.com|omelete\.com\.br|jovemnerd\.com\.br|adorocinema\.com|theenemy\.com\.br|voxel\.com\.br|meups\.com\.br|exame\.com|tecmundo\.com\.br|canaltech\.com\.br|techtudo\.com\.br|olhardigital\.com\.br|ge\.globo\.com|espn\.com\.br|espn\.com|lance\.com\.br|wikipedia\.org|buscape\.com\.br|zoom\.com\.br|lmarena\.ai|artificialanalysis\.ai|huggingface\.co|spacenews\.com|space\.com|phys\.org|quantamagazine\.org|scientificamerican\.com|newscientist\.com|nasa\.gov|esa\.int)$/i.test(
         host
       )
     ) {
-      return { tier: 'independent', score: 2.2 };
+      return { tier: 'independent', score: 2.3 };
     }
   } catch {}
   return { tier: 'general', score: 1.0 };
@@ -272,19 +272,19 @@ export function analyzeVerificationIntent(
     );
 
   const hasPotentialFalsePremise =
-    /\b(?:[eé]\s+verdade\s+que|existe\s+(?:um|uma|o|a)|j[aá]\s+(?:existe|lan[çc]ou|saiu|anunciou|foi\s+confirmado|inventaram)|foi\s+anunciad[oa]|realmente\s+(?:aconteceu|existe|lan[çc]ou)|fake\s+news|boato|rumor|mito|comprovado\s+que|cura\s+definitiva)\b/i.test(
+    /\b(?:[eé]\s+(?:verdade|fato)\s+que|existe\s+(?:um|uma|o|a)|j[aá]\s+(?:existe|lan[çc]ou|saiu|anunciou|foi\s+confirmado|inventaram)|foi\s+(?:anunciad|confirmad)[oa]|cientistas?\s+confirmaram|nasa\s+(?:confirmou|descobriu)|descobriram\s+vida|realmente\s+(?:aconteceu|existe|lan[çc]ou)|fake\s+news|boato|rumor|mito|comprovado\s+que|cura\s+definitiva|desmentid[oa]|dizem\s+que|segundo\s+um\s+estudo|sempre\s+protege|sempre\s+funciona|garante\s+que)\b/i.test(
       raw
     ) ||
-    /\b(?:gpt[\s-]?(?:[7-9]|\d{2})|iphone\s+(?:2\d|3\d)|playstation\s*[7-9]|ps[7-9]|windows\s+(?:1[3-9]|2\d)|gta\s*(?:7|8|9|vii|viii)|terra\s+plana|vacina\s+causa\s+autismo|chip\s+qu[aâ]ntico\s+de\s+bolso)\b/i.test(
+    /\b(?:gpt[\s-]?(?:[7-9]|\d{2})|iphone\s+(?:2\d|3\d)|playstation\s*[7-9]|ps[7-9]|windows\s+(?:1[3-9]|2\d)|gta\s*(?:7|8|9|vii|viii)|terra\s+plana|vacina\s+causa\s+autismo|chip\s+qu[aâ]ntico\s+de\s+bolso|vida\s+alien[ií]gena\s+inteligente)\b/i.test(
       raw
     );
 
   const isScienceOrStats =
-    /\b(?:estudo\s+cient[ií]fico|artigo\s+cient[ií]fico|pesquisa\s+cient[ií]fica|evid[êe]ncia\s+cient[ií]fica|estat[ií]stica|estat[ií]sticas|porcentagem|taxa\s+de|mortalidade|efic[aá]cia|ensaio\s+cl[ií]nico|meta-?an[aá]lise|paper|descoberta\s+recente|nova\s+descoberta|aquecimento\s+global|ibge|oms|who|cpi|pib|infla[çc][aã]o)\b/i.test(
+    /\b(?:estudo\s+cient[ií]fico|artigo\s+cient[ií]fico|pesquisa\s+cient[ií]fica|evid[êe]ncia\s+cient[ií]fica|estat[ií]stica|estat[ií]sticas|porcentagem|taxa\s+de|mortalidade|efic[aá]cia|ensaio\s+cl[ií]nico|meta-?an[aá]lise|paper|descoberta(?:s)?\s+(?:mais\s+)?recente(?:s)?|nova\s+descoberta|aquecimento\s+global|ibge|oms|who|cpi|pib|infla[çc][aã]o|james\s+webb|jwst|exoplaneta|k2[\s-]?18b|artemis|supercondutor|lk[\s-]?99|fus[aã]o\s+nuclear|energia\s+escura|mat[eé]ria\s+escura)\b/i.test(
       raw
     ) ||
-    (/\b(?:vacina|medicina|sa[uú]de|clima|f[ií]sica|nasa)\b/i.test(raw) &&
-      /\b(?:estudo|estudos|pesquisa|recente|atual|atualmente|202\d|dados|fonte|fontes|comprov|taxa|n[uú]meros?|descobert)\b/i.test(
+    (/\b(?:vacina|medicina|sa[uú]de|clima|f[ií]sica|astronomia|astrof[ií]sica|engenharia|nasa|esa|spacex|starship|buraco\s+negro)\b/i.test(raw) &&
+      /\b(?:estudo|estudos|pesquisa|recente|recentes|atual|atualmente|202\d|dados|fonte|fontes|comprov|confirm|taxa|n[uú]meros?|descobert)\b/i.test(
         raw
       ));
 
@@ -347,7 +347,7 @@ export function buildVerificationDirective(
   }
   if (hasExternalSources) {
     lines.push(
-      `- [VERIFICAÇÃO CRUZADA]: Compare múltiplas fontes externas recebidas. Se houver contradição entre fontes (números, datas, preços ou afirmações divergentes), **sinalize explicitamente a divergência** e priorize fontes oficiais e mais recentes.`
+      `- [VERIFICAÇÃO CRUZADA & DATA]: Compare múltiplas fontes externas recebidas considerando a **data de publicação**. Se houver contradição entre fontes ou informação desatualizada, **sinalize explicitamente** e priorize fontes oficiais, especializadas e mais recentes. Diferencie confirmação oficial de rumor/vazamento.`
     );
   } else {
     lines.push(
@@ -425,20 +425,21 @@ FONTES REALMENTE CONSULTADAS:
 ${sourceListText}
 
 CONTEXTO EXTERNO RECEBIDO:
-${(params.externalContext || '(Sem snippets externos adicionais.)').slice(0, 3200)}
+${(params.externalContext || '(Sem snippets externos adicionais.)').slice(0, 6500)}
 
 RASCUNHO DA RESPOSTA DO NEXUS:
-${params.draftText.slice(0, 4200)}
+${params.draftText.slice(0, 4800)}
 
 Sua tarefa:
-1. Identifique as principais afirmações factuais do rascunho (existência de produtos/modelos/empresas, datas, lançamentos, números, estatísticas, benchmarks, atribuições a fontes).
-2. Verifique se o rascunho:
-   - concordou com uma premissa falsa ou tecnologia/modelo inexistente;
-   - inventou números, porcentagens, scores, autores, datas ou links;
-   - afirmou ter consultado fontes que não constam acima;
-   - omitiu uma contradição relevante entre fontes (inclusive divergências numéricas entre título/URL/snippets);
+1. Identifique as principais afirmações factuais do rascunho (existência de produtos/modelos/empresas, datas, lançamentos, números, estatísticas, benchmarks, achados científicos, atribuições a fontes).
+2. Verifique rigorosamente se o rascunho:
+   - concordou com uma premissa falsa, mito, erro lógico ou tecnologia/evento inexistente/não confirmado;
+   - inventou números, porcentagens, scores, autores, estudos, datas ou links;
+   - afirmou ter consultado fontes ou páginas que não constam acima;
+   - omitiu uma contradição relevante entre fontes ou divergência numérica/temporal;
    - citou uma data de referência antiga/incompatível com ${params.referenceDateLabel};
-   - apresentou especulação/estimativa como fato confirmado.
+   - tratou **hipótese, teoria em aberto, previsão ou especulação/rumor** como **fato confirmado**.
+   - extrapolou conclusões além das evidências disponíveis.
 3. Responda SOMENTE com um JSON válido (sem markdown fora do JSON):
 {
   "verdict": "verified" | "revised" | "uncertain" | "false_premise",
@@ -455,16 +456,16 @@ Sua tarefa:
     const verifierModels = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
     for (const verifierModel of verifierModels) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3800);
+      const timeoutMs = verifierModel === 'gemini-3.5-flash-lite' ? 5500 : 3500;
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
         resp = await params.ai.models.generateContent({
           model: verifierModel,
           contents: [{ role: 'user', parts: [{ text: verifierPrompt }] }],
           config: {
-            temperature: 0.1,
             ...(verifierModel === 'gemini-3.5-flash-lite'
               ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : {}),
+              : { temperature: 0.1 }),
             responseMimeType: 'application/json',
             abortSignal: controller.signal,
           },
